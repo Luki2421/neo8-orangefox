@@ -108,6 +108,7 @@ class Franken(
             copyDonorOverlays(chosen, donorImgs, outSys)
             fixDonorLibs(chosen, outSys)
             disableRearLeds(chosen, outSys)
+            addLightSensorConfig(chosen, outSys)
         }
 
         // --- my_product (dawca + konfiguracja bazy) ---
@@ -822,6 +823,63 @@ class Franken(
         chosen["odm"] = out
         log(tr("diody: odm/$path ${if (old != null) "+ wpisy" else "(nowy)"} - tylne diody wylaczone (brightness/trigger/effectdata/l_type tylko do odczytu). Bez tego Lights HAL Oplusa zapala je przy kazdym dotyku i juz nie gasi",
             "LEDs: odm/$path ${if (old != null) "+ entries" else "(new)"} - rear LEDs off (brightness/trigger/effectdata/l_type read-only). Otherwise the Oplus Lights HAL turns them on at every touch and never off"))
+    }
+
+    /**
+     * Automatyczna jasnosc pod systemem AOSP. Vendor ColorOS nie ma czujnika android.sensor.light, ktorego szuka
+     * DerpFest (na OnePlusie robi go modul LineageOS fusionlight), tylko czujniki Oplusa. Pliki displayconfig ColorOS
+     * (display_id_<id>.xml) sa dla innych identyfikatorow ekranu, niz liczy system AOSP (RMX8899: 4630947144591310483,
+     * w vendorze inne skroty modelu), wiec DisplayManager bierze config.xml i zostaje bez czujnika
+     * (mLightSensor=null). AOSP szuka tez display_port_<port>.xml - z tym portem (najczestszy w plikach ColorOS,
+     * RMX8899: 147) Franken dopisuje plik z mapa jasnosci panelu z pliku ColorOS i czujnikiem tcs3720 High_pwm Light
+     * (qti.sensor.high_pwm_rgb: values[0] = luksy - LineageOS bierze z niego surowe luksy, gdy w odm nie ma profili
+     * fusionlight, jak tu). Reszta (krzywa luksy -> nity, tempo zmian) zostaje z config.xml dawcy.
+     * Sprawdzone na RMX8899 2026-11-29 (podpiety plik: 0 lx -> 5,9 nita, 9 lx -> 89, 590 lx -> 329).
+     */
+    private fun addLightSensorConfig(chosen: MutableMap<String, File>, outSys: File) {
+        val vendor = chosen["vendor"] ?: return
+        if (fsType(vendor) != "erofs") return
+        val names = imgList(vendor, "etc/displayconfig") ?: return
+        val ids = names.mapNotNull { n -> Regex("""display_id_(\d+)\.xml""").matchEntire(n)?.groupValues?.get(1)?.toLongOrNull()?.let { n to it } }
+        if (ids.isEmpty()) return
+        step(tr("automatyczna jasnosc: czujnik swiatla Oplusa", "auto brightness: Oplus light sensor"))
+        val port = ids.groupingBy { (it.second and 0xFF).toInt() }.eachCount().maxByOrNull { it.value }!!.key
+        val name = "display_port_$port.xml"
+        if (name in names) { log(tr("automatyczna jasnosc: vendor ma juz etc/displayconfig/$name - bez zmian", "auto brightness: vendor already has etc/displayconfig/$name - unchanged")); return }
+        var src: String? = null
+        var map: String? = null
+        for ((n, _) in ids) {
+            val t = try { imgCat(vendor, "etc/displayconfig/$n")?.let { String(it) } } catch (_: Exception) { null } ?: continue
+            map = Regex("""<screenBrightnessMap\b.*?</screenBrightnessMap>""", RegexOption.DOT_MATCHES_ALL).find(t)?.value ?: continue
+            src = n
+            break
+        }
+        if (map == null || src == null) { log(tr("automatyczna jasnosc: brak mapy jasnosci w plikach displayconfig ColorOS - pomijam", "auto brightness: no brightness map in ColorOS displayconfig files - skipped")); return }
+        val prop = listOf("vendor", "odm", "my_product").firstOrNull { readProps(chosen[it], listOf("build.prop", "etc/build.prop"))["ro.vendor.oplus.sensor.high_pwm_rgb"] == "true" }
+        val xml = """<?xml version="1.0" encoding="utf-8"?>
+<!-- Franken: automatyczna jasnosc pod systemem AOSP - czujnik swiatla Oplusa (tcs3720 High_pwm Light) i mapa jasnosci
+     panelu z $src. AOSP czyta ten plik, gdy nie ma display_id_<id>.xml dla identyfikatora ekranu (inny niz w ColorOS). -->
+<displayConfiguration>
+  $map
+  <lightSensor>
+    <type>$LIGHT_SENSOR_TYPE</type>
+  </lightSensor>
+</displayConfiguration>
+"""
+        val out = File(outSys, "vendor.img")
+        if (vendor.canonicalPath != out.canonicalPath) copyImage(vendor, out)
+        ErofsPatcher(out).use { p ->
+            p.putFile("etc/displayconfig/$name", xml.toByteArray(), p.templateOf("etc/displayconfig/$src"))
+            p.commit()
+        }
+        checkImage(out)
+        chosen["vendor"] = out
+        log(tr("automatyczna jasnosc: vendor/etc/displayconfig/$name (port ekranu $port) - czujnik $LIGHT_SENSOR_TYPE i mapa jasnosci z $src " +
+                "(${Regex("<point>").findAll(map).count()} punktow); bez tego system AOSP nie ma czujnika swiatla" +
+                (if (prop != null) "; ro.vendor.oplus.sensor.high_pwm_rgb=true w $prop" else ""),
+            "auto brightness: vendor/etc/displayconfig/$name (display port $port) - sensor $LIGHT_SENSOR_TYPE and brightness map from $src " +
+                "(${Regex("<point>").findAll(map).count()} points); without it the AOSP system has no light sensor" +
+                (if (prop != null) "; ro.vendor.oplus.sensor.high_pwm_rgb=true in $prop" else "")))
     }
 
     /**
@@ -1654,6 +1712,9 @@ class Franken(
         const val PRIV_APP = "%PRIV_APP%"
         /** priv_app albo priv_app_<sdk> (1-3 cyfry; nie atrybuty wersji vendora jak priv_app_202504). */
         private val PRIV_APP_TYPE = Regex("""priv_app(_\d{1,3})?""")
+
+        /** Czujnik swiatla Oplusa dla automatycznej jasnosci (tcs3720 High_pwm Light, pod ekranem). */
+        const val LIGHT_SENSOR_TYPE = "qti.sensor.high_pwm_rgb"
 
         /** Usluga dotyku Oplusa (AIDL) - przez nia wlacza sie gesty panelu hbp (nie ma /proc/touchpanel). */
         const val DT2W_SERVICE = "vendor.oplus.hardware.touch.IOplusTouch/default"
