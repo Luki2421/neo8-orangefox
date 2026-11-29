@@ -9,6 +9,8 @@
     <!-- tylko gdy aplikacja jest wbudowana przez Franken jako uprzywilejowana (product/priv-app) -->
     <uses-permission android:name="android.permission.REBOOT" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.RECOVERY" tools:ignore="ProtectedPermissions" />
+    <!-- "Dotknij dwukrotnie, by wybudzic" w miksie Franken (Dt2w.kt) -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
 
@@ -35,5 +37,21 @@
                 android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
                 android:resource="@xml/device_filter" />
         </activity>
+        <!-- "Dotknij dwukrotnie, by wybudzic": tylko jako aplikacja systemowa z dt2w=1 w /product/etc/franken.prop -->
+        <receiver
+            android:name=".Dt2wBoot"
+            android:exported="false"
+            android:directBootAware="true">
+            <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <service
+            android:name=".Dt2wJob"
+            android:exported="false"
+            android:directBootAware="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
     </application>
 </manifest>

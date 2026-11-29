@@ -129,6 +129,13 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(receiver, f)
         log("Franken Flasher ${BuildConfigCompat.version(this)} - fastboot + firmware + OTA + Franken")
+        if (Dt2w.enabled(this)) {
+            // miks Franken z systemem AOSP: gest w panelu Oplusa wedlug przelacznika (gdyby zadanie zniknelo, np. po wymuszonym zatrzymaniu)
+            val r = Dt2w.apply(this)
+            Dt2w.watch(this)
+            log(tr("Dotknij dwukrotnie, by wybudzic (ten telefon): przelacznik ${if (r.on) "wlaczony" else "wylaczony"}, panel: ${if (r.ok) "ustawiony" else "BLAD"} (${r.detail})",
+                "Double tap to wake (this phone): switch ${if (r.on) "on" else "off"}, panel: ${if (r.ok) "set" else "ERROR"} (${r.detail})"))
+        }
         log(tr("Podlacz drugi telefon w trybie fastboot (lub fastbootd) i nacisnij Polacz.", "Connect the second phone in fastboot (or fastbootd) mode and tap Connect."))
         handleIntent(intent)
     }
@@ -353,7 +360,8 @@ class MainActivity : Activity() {
         ui.toggle(cFr, tr("odm: producent/marka dawcy", "odm: donor manufacturer/brand"), { frOpt.patchOdmIdentity }, { frOpt.patchOdmIdentity = it })
         ui.toggle(cFr, tr("app_v2: odblokuj Telefon/Kontakty/SMS", "app_v2: unlock Phone/Contacts/SMS"), { frOpt.unlockAppV2 }, { frOpt.unlockAppV2 = it })
         ui.toggle(cFr, tr("dzwonki z haptic_ringtone do product", "ringtones from haptic_ringtone to product"), { frOpt.ringtones }, { frOpt.ringtones = it })
-        ui.toggle(cFr, tr("Franken Flasher jako aplikacja systemowa (restart bez roota)", "Franken Flasher as system app (reboot without root)"), { frEmbed }, { frEmbed = it })
+        ui.toggle(cFr, tr("Franken Flasher jako aplikacja systemowa (restart bez roota; dawca AOSP: dotknij dwukrotnie, by wybudzic)",
+            "Franken Flasher as system app (reboot without root; AOSP donor: double tap to wake)"), { frEmbed }, { frEmbed = it })
         ui.toggle(cFr, tr("biblioteki my_product/lib64 do product (Aparat)", "my_product/lib64 libraries to product (Camera)"), { frOpt.productLibs }, { frOpt.productLibs = it })
         ui.toggle(cFr, tr("nagrywanie rozmow (flagi regionu, jak modul Callrec)", "call recording (region flags, like the Callrec module)"), { frOpt.callRecording }, { frOpt.callRecording = it })
         ui.toggle(cFr, tr("pomin my_preload", "skip my_preload"), { frOpt.skipMyPreload }, { frOpt.skipMyPreload = it })

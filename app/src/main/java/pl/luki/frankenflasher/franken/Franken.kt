@@ -37,7 +37,8 @@ class Franken(
          *  ktorej vendor bazy nie ma (Aparat: libCombineLutJni.so not found). */
         var productLibs: Boolean = true,
         /** APK tej aplikacji jako uprzywilejowana aplikacja systemowa (product/priv-app) z REBOOT/RECOVERY -
-         *  restart do recovery/bootloader/fastbootd bez roota, jak w custom ROM. */
+         *  restart do recovery/bootloader/fastbootd bez roota, jak w custom ROM. Przy dawcy AOSP i panelu dotyku
+         *  Oplusa (IOplusTouch) aplikacja wlacza tez gest "dotknij dwukrotnie, by wybudzic" (Dt2w.kt). */
         var appApk: File? = null,
         /** Nagrywanie rozmow (jak modul "Mms + call recording lite" / or965): flagi regionu w my_region, my_stock
          *  i my_product (etc/extension), ktore ukrywaja nagrywanie; Wiadomosci (com.android.mms) odblokowuje app_v2. */
@@ -55,6 +56,7 @@ class Franken(
         if (!baseSys.isDirectory) throw IOException(tr("Brak folderu SYSTEM w bazie: $baseSys", "No SYSTEM folder in base: $baseSys"))
         if (!donorSys.isDirectory) throw IOException(tr("Brak folderu SYSTEM w dawcy: $donorSys", "No SYSTEM folder in donor: $donorSys"))
         outDir.mkdirs(); work.deleteRecursively(); work.mkdirs()
+        featuresReady.clear()
         val outSys = File(outDir, "SYSTEM").apply { mkdirs() }
 
         // --- wybor partycji (FrankenBaseHardwareSystem) ---
@@ -90,7 +92,14 @@ class Franken(
                 "Franken: AOSP donor (no my_*) - system/system_ext/product from donor, vendor/odm/boot/firmware from base; " +
                 "my_* kept from base (ColorOS vendor mounts them, AOSP system ignores them); ColorOS fixes skipped"))
             checkFstab(chosen)
-            checkSepolicy(chosen, outSys, donorImgs)
+            // "Dotknij dwukrotnie, by wybudzic": przelacznik AOSP nie dociera do panelu Oplusa - gest wlacza wbudowana aplikacja
+            val features = HashSet<String>()
+            if (hasOplusTouch(chosen)) {
+                if (opt.appApk?.isFile == true) features += FEATURE_DT2W
+                else log(tr("dotknij dwukrotnie: panel dotyku Oplusa (IOplusTouch) - gest wlacza wbudowany Franken Flasher, a ta opcja jest wylaczona - pomijam (dwukrotne stukniecie nie obudzi ekranu)",
+                    "double tap to wake: Oplus touch panel (IOplusTouch) - the gesture is enabled by the embedded Franken Flasher, which is off - skipped (double tap will not wake the screen)"))
+            }
+            checkSepolicy(chosen, outSys, donorImgs, features)
             checkContexts(chosen, outSys)
             fixAudioVolumes(chosen, outSys)
             addDonorVendorProps(chosen, donorImgs, outSys)
@@ -124,8 +133,11 @@ class Franken(
             val prod = chosen["product"]
             if (prod != null && fsType(prod) != "erofs") log(tr("Franken Flasher nie zostanie wbudowany: product dawcy to ${fsType(prod) ?: "nieznany system plikow"}, nie EROFS",
                 "Franken Flasher not embedded: donor product is ${fsType(prod) ?: "an unknown filesystem"}, not EROFS"))
-            else if (prod != null) embedApp(prod, apk, File(outSys, "product.img"))?.let { chosen["product"] = it }
+            else if (prod != null) embedApp(prod, apk, File(outSys, "product.img"), dt2w = FEATURE_DT2W in featuresReady)?.let { chosen["product"] = it }
         }
+        if (aosp && hasOplusTouch(chosen) && opt.appApk?.isFile == true && FEATURE_DT2W !in featuresReady)
+            log(tr("dotknij dwukrotnie: reguly SELinux dla aplikacji nie weszly do polityki (patrz SELinux wyzej) - pomijam",
+                "double tap to wake: SELinux rules for the app did not make it into the policy (see SELinux above) - skipped"))
         // --- my_manifest (baza + wersja dawcy) ---
         if (opt.patchMyManifest && !aosp) {
             val b = baseImgs["my_manifest"]; val d = donorImgs["my_manifest"]
@@ -330,6 +342,15 @@ class Franken(
         }
     }
 
+    /** Funkcje z [HalRules.feature], ktorych reguly weszly w calosci do vendor_sepolicy.cil (checkSepolicy). */
+    private val featuresReady = HashSet<String>()
+
+    /** Usluga dotyku Oplusa [DT2W_SERVICE] w service_contexts odm/vendor bazy. */
+    private fun hasOplusTouch(chosen: Map<String, File>): Boolean =
+        listOf("odm" to "etc/selinux/odm_service_contexts", "vendor" to "etc/selinux/vendor_service_contexts").any { (n, p) ->
+            partFile(chosen, n, p)?.let { b -> String(b).lineSequence().any { it.trim().split(Regex("\\s+")).firstOrNull() == DT2W_SERVICE } } == true
+        }
+
     /**
      * SELinux dawcy AOSP + vendor bazy: kompilacja polityki dokladnie tak jak init przy starcie
      * (precompiled_sepolicy vendora nie pasuje do systemu dawcy, wiec init kompiluje sam):
@@ -344,7 +365,7 @@ class Franken(
      *  - inny blad rozwiazywania nazw -> przerwanie (system by nie wstal)
      * Gdy secilc nie da sie uruchomic - sprawdzenie przyblizone (tylko wersjonowane nazwy).
      */
-    private fun checkSepolicy(chosen: MutableMap<String, File>, outSys: File, donorImgs: Map<String, File> = emptyMap()) {
+    private fun checkSepolicy(chosen: MutableMap<String, File>, outSys: File, donorImgs: Map<String, File> = emptyMap(), features: Set<String> = emptySet()) {
         step(tr("SELinux: kompilacja polityki (dawca + vendor bazy)", "SELinux: compiling policy (donor + base vendor)"))
         fun cat(n: String, vararg paths: String): ByteArray? {
             val img = chosen[n] ?: return null
@@ -422,13 +443,15 @@ class Franken(
         val appRules = app?.rules.orEmpty().toMutableList()
         // HAL-e vendora/odm bazy pod systemem AOSP (BASE_HAL_RULES) - tylko gdy domena i wszystkie typy istnieja
         val halRules = ArrayList<String>()
-        val halDoms = ArrayList<String>()
-        for ((dom, rules) in BASE_HAL_RULES) {
-            if (dom !in declared) continue
-            val ok = rules.filter { r -> typeTokens(r).all { it in declared } }
+        val halSets = ArrayList<HalRules>()
+        for (h in BASE_HAL_RULES) {
+            if (h.feature != null && h.feature !in features) continue
+            if (h.domain !in declared) continue
+            val ok = h.rules.filter { r -> typeTokens(r).all { it in declared } }
             if (ok.isEmpty()) continue
-            halRules += ok; halDoms += dom
+            halRules += ok; halSets += h
         }
+        val halDoms = halSets.map { it.domain }
         val vendBase = String(vend).trimEnd() + "\n"
         val vendLines = vendBase.count { it == '\n' }
         fun vendWithApp(): ByteArray = if (appRules.isEmpty() && halRules.isEmpty()) vend else (vendBase +
@@ -521,14 +544,17 @@ class Franken(
         // reguly HAL-i bazy - tak samo: tylko gdy cala polityka z nimi sie skompilowala
         val halOk = compiled && verdict == null && halRules.isNotEmpty()
         if (halDoms.isNotEmpty()) {
-            if (halOk) log(tr("SELinux: HAL-e bazy pod systemem AOSP: ${halDoms.joinToString()} - dopisano ${halRules.size} regul do vendor_sepolicy.cil " +
-                    "(odcisk palca: wlasciwosci persist.vendor.fingerprint.* / oplus.fingerprint.* - bez nich HAL dzialal tylko w trybie permissive)" +
+            val kept = halSets.filter { s -> s.rules.any { it in halRules } }
+            if (halOk) log(tr("SELinux: HAL-e bazy pod systemem AOSP: ${halDoms.joinToString()} - dopisano ${halRules.size} regul do vendor_sepolicy.cil (" +
+                    kept.joinToString("; ") { "${it.namePl}: ${it.whyPl}" } + ")" +
                     (if (halDropped > 0) "; odrzucone przez secilc: $halDropped${halFallback?.let { " ($it)" } ?: ""}" else ""),
-                "SELinux: base HALs under the AOSP system: ${halDoms.joinToString()} - added ${halRules.size} rules to vendor_sepolicy.cil " +
-                    "(fingerprint: persist.vendor.fingerprint.* / oplus.fingerprint.* properties - without them the HAL only worked in permissive mode)" +
+                "SELinux: base HALs under the AOSP system: ${halDoms.joinToString()} - added ${halRules.size} rules to vendor_sepolicy.cil (" +
+                    kept.joinToString("; ") { "${it.nameEn}: ${it.whyEn}" } + ")" +
                     (if (halDropped > 0) "; rejected by secilc: $halDropped${halFallback?.let { " ($it)" } ?: ""}" else "")))
-            else log(tr("SELinux: HAL-e bazy pod systemem AOSP: ${halDoms.joinToString()} - reguly NIE dopisane (${if (!compiled) "brak secilc - nie da sie sprawdzic" else "nie kompiluja sie${halFallback?.let { ": $it" } ?: ""}"}) - odcisk palca bedzie wymagal trybu permissive",
-                "SELinux: base HALs under the AOSP system: ${halDoms.joinToString()} - rules NOT added (${if (!compiled) "no secilc - cannot verify" else "they do not compile${halFallback?.let { ": $it" } ?: ""}"}) - the fingerprint will need permissive mode"))
+            else log(tr("SELinux: HAL-e bazy pod systemem AOSP: ${halDoms.joinToString()} - reguly NIE dopisane (${if (!compiled) "brak secilc - nie da sie sprawdzic" else "nie kompiluja sie${halFallback?.let { ": $it" } ?: ""}"}) - " +
+                    halSets.joinToString { it.namePl } + " bez trybu permissive nie zadziala",
+                "SELinux: base HALs under the AOSP system: ${halDoms.joinToString()} - rules NOT added (${if (!compiled) "no secilc - cannot verify" else "they do not compile${halFallback?.let { ": $it" } ?: ""}"}) - " +
+                    halSets.joinToString { it.nameEn } + " will not work without permissive mode"))
         }
         if (extra.isNotEmpty() || appOk || halOk) {
             val v = chosen.getValue("vendor")
@@ -546,6 +572,8 @@ class Franken(
                 }
                 checkImage(out)
                 chosen["vendor"] = out
+                // funkcje, ktore potrzebuja swoich regul w calosci (np. dotknij dwukrotnie -> wbudowana aplikacja)
+                if (halOk) halSets.filter { s -> s.feature != null && s.rules.all { it in halRules } }.forEach { featuresReady += it.feature!! }
                 if (extra.isNotEmpty()) log(tr("SELinux: vendor - dopisano ${extra.size} pustych atrybutow do etc/selinux/$PUB_CIL: ${short(extra)} (nazwy z systemu ColorOS, ktorych nie ma dawca - reguly vendora dla nich nic nie robia)",
                     "SELinux: vendor - added ${extra.size} empty attributes to etc/selinux/$PUB_CIL: ${short(extra)} (ColorOS system names the donor lacks - vendor rules for them do nothing)"))
             }
@@ -1144,8 +1172,14 @@ class Franken(
         return out
     }
 
-    /** product/priv-app/FrankenFlasher (APK + lib/arm64) i privapp-permissions z REBOOT i RECOVERY. */
-    private fun embedApp(productImg: File, apk: File, out: File): File? {
+    /**
+     * product/priv-app/FrankenFlasher (APK + lib/arm64) i privapp-permissions z REBOOT i RECOVERY.
+     * [dt2w] (dawca AOSP, panel Oplusa, reguly SELinux w polityce): "Dotknij dwukrotnie, by wybudzic" -
+     * etc/franken.prop z dt2w=1 (aplikacja wlacza gest w panelu wedlug przelacznika, Dt2w.kt), usr/keylayout/touchpanel.kl
+     * (KEY_F4 -> WAKEUP; /product/usr jest przeszukiwane pierwsze) i etc/sysconfig: bez ograniczen oszczedzania
+     * baterii (zadanie po zmianie przelacznika nie czeka) i niezatrzymana od pierwszego startu (zdarzenia startu systemu).
+     */
+    private fun embedApp(productImg: File, apk: File, out: File, dt2w: Boolean = false): File? {
         step(tr("Franken Flasher -> aplikacja systemowa", "Franken Flasher -> system app"))
         val pkg = "pl.luki.frankenflasher"
         val libs = LinkedHashMap<String, ByteArray>()
@@ -1188,10 +1222,30 @@ class Franken(
             ensureDir("etc/permissions")
             val xmlTpl = firstFile("etc/permissions", 0)?.let { p.templateOf(it) } ?: apkTpl
             p.putFile("etc/permissions/privapp-permissions-$pkg.xml", xml.toByteArray(), xmlTpl)
+            if (dt2w) {
+                p.putFile("etc/franken.prop", ("# Franken: ustawienia miksu dla wbudowanego Franken Flashera\n" +
+                    "# dt2w=1 - \"Dotknij dwukrotnie, by wybudzic\": aplikacja wlacza gest w panelu dotyku (IOplusTouch) wedlug przelacznika\n" +
+                    "dt2w=1\n").toByteArray(), xmlTpl)
+                ensureDir("etc/sysconfig")
+                p.putFile("etc/sysconfig/franken-flasher.xml", ("""<?xml version="1.0" encoding="utf-8"?>
+<!-- Franken: "Dotknij dwukrotnie, by wybudzic" - Franken Flasher reaguje na przelacznik (JobScheduler) bez ograniczen
+     oszczedzania baterii i dostaje zdarzenia startu systemu bez wczesniejszego otwierania -->
+<config>
+    <allow-in-power-save package="$pkg" />
+    <initial-package-state package="$pkg" stopped="false" />
+</config>
+""").toByteArray(), xmlTpl)
+                ensureDir("usr/keylayout")
+                p.putFile("usr/keylayout/touchpanel.kl", DT2W_KL.toByteArray(), xmlTpl)
+            }
             p.commit()
         }
         log(tr("Franken Flasher wbudowany w product/priv-app (${apk.length() / 1024} KB, bibliotek: ${libs.size}) - restart do recovery/bootloader/fastbootd bez roota",
             "Franken Flasher embedded in product/priv-app (${apk.length() / 1024} KB, libraries: ${libs.size}) - reboot to recovery/bootloader/fastbootd without root"))
+        if (dt2w) log(tr("dotknij dwukrotnie: product/usr/keylayout/touchpanel.kl (KEY_F4 -> WAKEUP), etc/franken.prop (dt2w=1), etc/sysconfig/franken-flasher.xml - " +
+                "wbudowany Franken Flasher wlacza gest w panelu przy starcie i po kazdej zmianie przelacznika w Ustawieniach",
+            "double tap to wake: product/usr/keylayout/touchpanel.kl (KEY_F4 -> WAKEUP), etc/franken.prop (dt2w=1), etc/sysconfig/franken-flasher.xml - " +
+                "the embedded Franken Flasher enables the panel gesture at boot and on every change of the switch in Settings"))
         checkImage(out)
         return out
     }
@@ -1485,17 +1539,27 @@ class Franken(
         /** Wlasciwosci vendora dawcy AOSP potrzebne jego systemowi, ktorych vendor ColorOS nie ustawia. */
         val DONOR_VENDOR_PROPS = listOf("ro.telephony.default_network")
 
+        /** Reguly SELinux dla HAL-a bazy ([domain]) pod systemem AOSP; [feature] != null - tylko gdy Franken dodaje te funkcje. */
+        class HalRules(val domain: String, val namePl: String, val nameEn: String, val whyPl: String, val whyEn: String,
+                       val rules: List<String>, val feature: String? = null)
+
+        const val FEATURE_DT2W = "dt2w"
+
         /**
-         * Reguly SELinux dla HAL-i vendora/odm bazy pod systemem AOSP: domena -> reguly CIL dopisywane do
-         * vendor_sepolicy.cil (tylko gdy domena i wszystkie typy istnieja i cala polityka sie z nimi kompiluje).
+         * Reguly SELinux dla HAL-i vendora/odm bazy pod systemem AOSP: reguly CIL dopisywane do vendor_sepolicy.cil
+         * (tylko gdy domena i wszystkie typy istnieja i cala polityka sie z nimi kompiluje).
          * hal_fingerprint_oppo (odcisk palca Oplusa): HAL przy starcie ustawia persist.vendor.fingerprint.*,
          * vendor.fingerprint.cali i oplus.fingerprint.*; pod DerpFestem maja one etykiety system_fingerprint_prop
          * (system_ext dawcy) i vendor_default_prop, na ktore vendor ColorOS nie daje mu zgody - "Unable to set
          * property 'persist.vendor.fingerprint.sensor_type' ... SELinux permission check failed" (RMX8899 2026-11-29),
          * odcisk dzialal tylko z domena permissive (modul Magiska). Do tego ioctl 0x6200 na wlasnym gniezdzie.
+         * hal_oplus_touch_aidl_default (usluga IOplusTouch panelu dotyku): wbudowany Franken Flasher (domena priv_app)
+         * wlacza nia gest "dotknij dwukrotnie, by wybudzic" (Dt2w.kt) - jak binder_call(priv_app, HAL) + find uslugi.
          */
-        val BASE_HAL_RULES: List<Pair<String, List<String>>> = listOf(
-            "hal_fingerprint_oppo" to listOf(
+        val BASE_HAL_RULES: List<HalRules> = listOf(
+            HalRules("hal_fingerprint_oppo", "odcisk palca", "fingerprint",
+                "wlasciwosci persist.vendor.fingerprint.* / oplus.fingerprint.* - bez nich HAL dzialal tylko w trybie permissive",
+                "persist.vendor.fingerprint.* / oplus.fingerprint.* properties - without them the HAL only worked in permissive mode", listOf(
                 "(allow hal_fingerprint_oppo system_fingerprint_prop (property_service (set)))",
                 "(allow hal_fingerprint_oppo system_fingerprint_prop (file (read getattr map open)))",
                 "(allow hal_fingerprint_oppo vendor_default_prop (property_service (set)))",
@@ -1504,8 +1568,29 @@ class Franken(
                 "(allow hal_fingerprint_oppo init (unix_stream_socket (connectto)))",
                 "(allow hal_fingerprint_oppo self (unix_stream_socket (ioctl)))",
                 "(allowx hal_fingerprint_oppo self (ioctl unix_stream_socket (0x6200)))",
-            ),
+            )),
+            HalRules("hal_oplus_touch_aidl_default", "dotknij dwukrotnie", "double tap to wake",
+                "wbudowany Franken Flasher (priv_app) wlacza gest w panelu przez IOplusTouch",
+                "the embedded Franken Flasher (priv_app) enables the panel gesture via IOplusTouch", listOf(
+                "(allow priv_app hal_oplus_touch_aidl_service (service_manager (find)))",
+                "(allow priv_app hal_oplus_touch_aidl_default (binder (call transfer)))",
+                "(allow hal_oplus_touch_aidl_default priv_app (binder (transfer)))",
+                "(allow priv_app hal_oplus_touch_aidl_default (fd (use)))",
+            ), feature = FEATURE_DT2W),
         )
+
+        /** Usluga dotyku Oplusa (AIDL) - przez nia wlacza sie gesty panelu hbp (nie ma /proc/touchpanel). */
+        const val DT2W_SERVICE = "vendor.oplus.hardware.touch.IOplusTouch/default"
+
+        /**
+         * Panel dotyku Oplusa (urzadzenie wejscia "touchpanel") zglasza gest klawiszem KEY_F4 (62); ColorOS obsluguje go
+         * we frameworku, system AOSP na F4 ekranu nie budzi. Plik dla tego urzadzenia zastepuje Generic.kl, wiec
+         * SLEEP (142, drugi klawisz panelu) jak w Generic.kl. Sprawdzone na RMX8899 2026-11-29 (kopia w /data/system/devices).
+         */
+        const val DT2W_KL = "# Franken: \"Dotknij dwukrotnie, by wybudzic\" - panel dotyku Oplusa zglasza gest klawiszem KEY_F4,\n" +
+            "# na ktory system AOSP nie budzi ekranu. Gest w panelu wlacza wbudowany Franken Flasher wedlug przelacznika.\n" +
+            "key 62    WAKEUP\n" +
+            "key 142   SLEEP\n"
 
         /** Kategorie urzadzen w krzywych glosnosci, ktore zna AOSP (AudioHalVolumeCurve.DeviceCategory). */
         val AOSP_VOLUME_CATEGORIES = setOf("DEVICE_CATEGORY_HEADSET", "DEVICE_CATEGORY_SPEAKER", "DEVICE_CATEGORY_EARPIECE",
