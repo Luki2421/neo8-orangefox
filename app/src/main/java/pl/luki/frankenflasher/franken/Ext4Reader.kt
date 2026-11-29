@@ -35,6 +35,10 @@ class Ext4Reader(file: File) : Closeable {
     }
 
     companion object {
+        /** Prefiksy nazw xattr ext4 (e_name_index). */
+        private val XATTR_PREFIX = mapOf(1 to "user.", 2 to "system.posix_acl_access", 3 to "system.posix_acl_default",
+            4 to "trusted.", 6 to "security.", 7 to "system.", 8 to "system.richacl")
+
         fun isExt4(f: File): Boolean = try {
             RandomAccessFile(f, "r").use { r ->
                 if (r.length() < 2048) return false
@@ -51,17 +55,131 @@ class Ext4Reader(file: File) : Closeable {
 
     private class Inode(val mode: Int, val size: Long, val flags: Int, val iblock: ByteArray, val inlineMore: ByteArray)
 
-    private fun inode(n: Long): Inode {
+    private fun inodeBuf(n: Long): ByteBuffer {
         val g = (n - 1) / inodesPerGroup
         val idx = (n - 1) % inodesPerGroup
         val gd = read((firstDataBlock + 1) * blockSize + g * descSize, descSize)
         var table = gd.getInt(0x08).toLong() and 0xFFFFFFFFL
         if (is64 && descSize >= 64) table = table or ((gd.getInt(0x28).toLong() and 0xFFFFFFFFL) shl 32)
-        val b = read(table * blockSize + idx * inodeSize, inodeSize)
+        return read(table * blockSize + idx * inodeSize, inodeSize)
+    }
+
+    private fun inode(n: Long): Inode {
+        val b = inodeBuf(n)
         val size = (b.getInt(0x04).toLong() and 0xFFFFFFFFL) or ((b.getInt(0x6C).toLong() and 0xFFFFFFFFL) shl 32)
         val ib = ByteArray(60); b.position(0x28); b.get(ib)
         val flags = b.getInt(0x20)
         return Inode(b.getShort(0).toInt() and 0xFFFF, size, flags, ib, if (flags and 0x10000000 != 0) systemData(b) else ByteArray(0))
+    }
+
+    /** Wpis drzewa do przepisania obrazu: [path] wzgledem korzenia ("" = korzen), atrybuty i xattry (nazwa -> wartosc). */
+    class Entry(val path: String, val ino: Long, val mode: Int, val uid: Int, val gid: Int, val size: Long,
+                val mtime: Long, val links: Int, val xattrs: List<Pair<String, ByteArray>>) {
+        val type get() = mode and 0xF000
+    }
+
+    private fun entry(path: String, n: Long): Entry {
+        val b = inodeBuf(n)
+        val uid = (b.getShort(0x02).toInt() and 0xFFFF) or ((b.getShort(0x78).toInt() and 0xFFFF) shl 16)
+        val gid = (b.getShort(0x18).toInt() and 0xFFFF) or ((b.getShort(0x7A).toInt() and 0xFFFF) shl 16)
+        val size = (b.getInt(0x04).toLong() and 0xFFFFFFFFL) or ((b.getInt(0x6C).toLong() and 0xFFFFFFFFL) shl 32)
+        return Entry(path, n, b.getShort(0).toInt() and 0xFFFF, uid, gid, size, b.getInt(0x10).toLong() and 0xFFFFFFFFL,
+            b.getShort(0x1A).toInt() and 0xFFFF, xattrs(b))
+    }
+
+    /** Xattry i-wezla: w samym i-wezle (za i_extra_isize) i w osobnym bloku (i_file_acl); bez "system.data" (dane inline). */
+    private fun xattrs(b: ByteBuffer): List<Pair<String, ByteArray>> {
+        val out = ArrayList<Pair<String, ByteArray>>()
+        if (inodeSize > 128) {
+            val start = 128 + (b.getShort(0x80).toInt() and 0xFFFF)
+            if (start + 4 <= inodeSize && b.getInt(start) == 0xEA020000.toInt()) parseXattrs(b.array(), start + 4, inodeSize, start + 4, out)
+        }
+        val acl = (b.getInt(0x68).toLong() and 0xFFFFFFFFL) or ((b.getShort(0x76).toLong() and 0xFFFF) shl 32)
+        if (acl != 0L) {
+            val blk = read(acl * blockSize, blockSize)
+            if (blk.getInt(0) != 0xEA020000.toInt()) throw IOException("ext4: zly blok xattr $acl")
+            parseXattrs(blk.array(), 32, blockSize, 0, out)
+        }
+        return out
+    }
+
+    private fun parseXattrs(a: ByteArray, first: Int, end: Int, valueBase: Int, out: MutableList<Pair<String, ByteArray>>) {
+        val b = ByteBuffer.wrap(a).order(ByteOrder.LITTLE_ENDIAN)
+        var p = first
+        while (p + 16 <= end && b.getInt(p) != 0) {
+            val nameLen = a[p].toInt() and 0xFF
+            val idx = a[p + 1].toInt() and 0xFF
+            val off = b.getShort(p + 2).toInt() and 0xFFFF
+            val size = b.getInt(p + 8)
+            if (p + 16 + nameLen > end) throw IOException("ext4: zly wpis xattr")
+            val name = String(a, p + 16, nameLen, Charsets.ISO_8859_1)
+            val prefix = XATTR_PREFIX[idx] ?: throw IOException("ext4: nieznany prefiks xattr $idx ($name)")
+            if (!(idx == 7 && name == "data")) {
+                if (b.getInt(p + 4) != 0) throw IOException("ext4: xattr $prefix$name w osobnym i-wezle (ea_inode) - nieobslugiwany")
+                val vs = valueBase + off
+                if (size < 0 || vs < 0 || vs + size > a.size) throw IOException("ext4: zly xattr $prefix$name")
+                out += (prefix + name) to a.copyOfRange(vs, vs + size)
+            }
+            p += (16 + nameLen + 3) and 3.inv()
+        }
+    }
+
+    /** Cale drzewo od korzenia (bez lost+found), katalog przed swoja zawartoscia. */
+    fun walk(visit: (Entry) -> Unit) {
+        fun rec(path: String, n: Long, depth: Int) {
+            if (depth > 64) throw IOException("ext4: za gleboko: $path")
+            val e = entry(path, n)
+            visit(e)
+            if (e.type == 0x4000) for ((name, child) in dir(inode(n))) {
+                if (name == "." || name == ".." || (path.isEmpty() && name == "lost+found")) continue
+                rec(if (path.isEmpty()) name else "$path/$name", child, depth + 1)
+            }
+        }
+        rec("", 2, 0)
+    }
+
+    /** Cel symlinka (i-wezel [n]). */
+    fun readLink(n: Long): String = String(data(inode(n)), Charsets.UTF_8)
+
+    /** Dane zwyklego pliku (i-wezel [n]) strumieniowo do [out] (dziury i extenty niezainicjowane = zera); zwraca rozmiar. */
+    fun copyData(n: Long, out: java.io.OutputStream, crc: java.util.zip.CRC32? = null): Long {
+        val ino = inode(n)
+        fun put(a: ByteArray, off: Int, len: Int) { out.write(a, off, len); crc?.update(a, off, len) }
+        val zeros = ByteArray(1 shl 16)
+        fun zero(len: Long) { var r = len; while (r > 0) { val k = minOf(r, zeros.size.toLong()).toInt(); put(zeros, 0, k); r -= k } }
+        if (ino.flags and 0x10000000 != 0) {
+            val all = ino.iblock + ino.inlineMore
+            val k = minOf(ino.size, all.size.toLong()).toInt()
+            put(all, 0, k); zero(ino.size - k)
+            return ino.size
+        }
+        if (ino.flags and 0x80000 == 0) {
+            if (ino.size == 0L) return 0
+            throw IOException("ext4: plik bez extentow (stary format) - nieobslugiwany")
+        }
+        val ext = ArrayList<LongArray>()
+        extents(ByteBuffer.wrap(ino.iblock).order(ByteOrder.LITTLE_ENDIAN), ext)
+        ext.sortBy { it[0] }
+        val buf = ByteArray(1 shl 20)
+        var pos = 0L
+        for (e in ext) {
+            val start = e[0] * blockSize
+            if (start >= ino.size) break
+            if (start < pos) throw IOException("ext4: nakladajace sie extenty")
+            zero(start - pos)
+            val len = minOf(e[2] * blockSize, ino.size - start)
+            if (e[3] == 1L) zero(len) else {
+                raf.seek(e[1] * blockSize)
+                var done = 0L
+                while (done < len) {
+                    val k = minOf(buf.size.toLong(), len - done).toInt()
+                    raf.readFully(buf, 0, k); put(buf, 0, k); done += k
+                }
+            }
+            pos = start + len
+        }
+        zero(ino.size - pos)
+        return ino.size
     }
 
     /** Dane inline ponad 60 B: atrybut "system.data" w przestrzeni xattr wewnatrz i-wezla. */

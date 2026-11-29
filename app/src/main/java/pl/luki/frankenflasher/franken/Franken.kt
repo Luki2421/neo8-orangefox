@@ -38,7 +38,8 @@ class Franken(
         var productLibs: Boolean = true,
         /** APK tej aplikacji jako uprzywilejowana aplikacja systemowa (product/priv-app) z REBOOT/RECOVERY -
          *  restart do recovery/bootloader/fastbootd bez roota, jak w custom ROM. Przy dawcy AOSP i panelu dotyku
-         *  Oplusa (IOplusTouch) aplikacja wlacza tez gest "dotknij dwukrotnie, by wybudzic" (Dt2w.kt). */
+         *  Oplusa (IOplusTouch) aplikacja wlacza tez gest "dotknij dwukrotnie, by wybudzic" (Dt2w.kt). product dawcy
+         *  w ext4 (DerpFest) jest do tego przepisywany na EROFS ([Ext4ToErofs]). */
         var appApk: File? = null,
         /** Nagrywanie rozmow (jak modul "Mms + call recording lite" / or965): flagi regionu w my_region, my_stock
          *  i my_product (etc/extension), ktore ukrywaja nagrywanie; Wiadomosci (com.android.mms) odblokowuje app_v2. */
@@ -57,6 +58,7 @@ class Franken(
         if (!donorSys.isDirectory) throw IOException(tr("Brak folderu SYSTEM w dawcy: $donorSys", "No SYSTEM folder in donor: $donorSys"))
         outDir.mkdirs(); work.deleteRecursively(); work.mkdirs()
         featuresReady.clear()
+        fstabTypes = emptyMap()
         val outSys = File(outDir, "SYSTEM").apply { mkdirs() }
 
         // --- wybor partycji (FrankenBaseHardwareSystem) ---
@@ -130,9 +132,13 @@ class Franken(
         }
         // --- Franken Flasher jako aplikacja systemowa ---
         opt.appApk?.takeIf { it.isFile }?.let { apk ->
+            // dawca AOSP z product w ext4 (DerpFest): do ext4 nie da sie dopisac plikow - przepisanie na EROFS
+            chosen["product"]?.takeIf { fsType(it) == "ext4" }?.let { src -> productToErofs(src, outSys)?.let { chosen["product"] = it } }
             val prod = chosen["product"]
-            if (prod != null && fsType(prod) != "erofs") log(tr("Franken Flasher nie zostanie wbudowany: product dawcy to ${fsType(prod) ?: "nieznany system plikow"}, nie EROFS",
-                "Franken Flasher not embedded: donor product is ${fsType(prod) ?: "an unknown filesystem"}, not EROFS"))
+            if (prod != null && fsType(prod) != "erofs") log(tr("Franken Flasher nie zostanie wbudowany: product dawcy to ${fsType(prod) ?: "nieznany system plikow"}, nie EROFS" +
+                    (if (FEATURE_DT2W in featuresReady) " - bez niego nie bedzie tez \"dotknij dwukrotnie, by wybudzic\"" else ""),
+                "Franken Flasher not embedded: donor product is ${fsType(prod) ?: "an unknown filesystem"}, not EROFS" +
+                    (if (FEATURE_DT2W in featuresReady) " - so no \"double tap to wake\" either" else "")))
             else if (prod != null) embedApp(prod, apk, File(outSys, "product.img"), dt2w = FEATURE_DT2W in featuresReady)?.let { chosen["product"] = it }
         }
         if (aosp && hasOplusTouch(chosen) && opt.appApk?.isFile == true && FEATURE_DT2W !in featuresReady)
@@ -207,6 +213,9 @@ class Franken(
         else -> null
     }
 
+    /** Typy systemow plikow z fstab vendora bazy: punkt montowania -> typy (checkFstab). */
+    private var fstabTypes: Map<String, Set<String>> = emptyMap()
+
     /**
      * Czy fstab vendora bazy zamontuje partycje dawcy w ich systemie plikow (dawca AOSP: czesto ext4,
      * ColorOS: tylko EROFS). Gdy fstab nie ma wpisu z typem obrazu dawcy - system sie nie uruchomi, wiec przerywa.
@@ -225,6 +234,7 @@ class Franken(
                 types.getOrPut(c[1]) { HashSet() } += c[2]
             }
         }
+        fstabTypes = types
         val bad = ArrayList<String>()
         for ((part, mnt) in listOf("system" to "/system", "system_ext" to "/system_ext", "product" to "/product")) {
             val t = fsType(chosen[part]) ?: continue
@@ -1173,6 +1183,36 @@ class Franken(
     }
 
     /**
+     * product dawcy AOSP w ext4 -> EROFS ([Ext4ToErofs]: kazdy plik sprawdzony), zeby dalo sie do niego dopisac
+     * aplikacje (i pliki dotknij dwukrotnie). Tylko gdy fstab bazy montuje /product takze jako erofs (RMX8899:
+     * "erofs, ext4"). Przy bledzie albo roznicy zostaje ext4 dawcy (aplikacja nie zostanie wbudowana).
+     */
+    private fun productToErofs(src: File, outSys: File): File? {
+        val types = fstabTypes["/product"]
+        if (types == null || "erofs" !in types) {
+            log(tr("product: ext4 - fstab bazy montuje /product jako ${types?.joinToString() ?: "(brak wpisu)"}, nie erofs - zostaje ext4",
+                "product: ext4 - the base fstab mounts /product as ${types?.joinToString() ?: "(no entry)"}, not erofs - kept as ext4"))
+            return null
+        }
+        step(tr("product: ext4 -> EROFS", "product: ext4 -> EROFS"))
+        val out = File(outSys, "product.img")
+        val t0 = System.currentTimeMillis()
+        return try {
+            val s = Ext4ToErofs.convert(src, out, tools.mkfs)
+            checkImage(out)
+            log(tr("product: ext4 -> EROFS (${s.entries} wpisow, ${s.bytes / (1 shl 20)} MB danych; obraz ${src.length() / (1 shl 20)} -> ${out.length() / (1 shl 20)} MB; " +
+                    "${(System.currentTimeMillis() - t0) / 1000} s) - kazdy wpis zgodny ze zrodlem (tryb, wlasciciel, etykieta SELinux, dane CRC32); fstab bazy montuje /product jako ${types.joinToString()}",
+                "product: ext4 -> EROFS (${s.entries} entries, ${s.bytes / (1 shl 20)} MB of data; image ${src.length() / (1 shl 20)} -> ${out.length() / (1 shl 20)} MB; " +
+                    "${(System.currentTimeMillis() - t0) / 1000} s) - every entry matches the source (mode, owner, SELinux label, data CRC32); the base fstab mounts /product as ${types.joinToString()}"))
+            out
+        } catch (e: Exception) {
+            out.delete()
+            log(tr("product: ext4 -> EROFS nie wyszlo (${e.message}) - zostaje ext4 dawcy", "product: ext4 -> EROFS failed (${e.message}) - donor ext4 kept"))
+            null
+        }
+    }
+
+    /**
      * product/priv-app/FrankenFlasher (APK + lib/arm64) i privapp-permissions z REBOOT i RECOVERY.
      * [dt2w] (dawca AOSP, panel Oplusa, reguly SELinux w polityce): "Dotknij dwukrotnie, by wybudzic" -
      * etc/franken.prop z dt2w=1 (aplikacja wlacza gest w panelu wedlug przelacznika, Dt2w.kt), usr/keylayout/touchpanel.kl
@@ -1229,10 +1269,12 @@ class Franken(
                 ensureDir("etc/sysconfig")
                 p.putFile("etc/sysconfig/franken-flasher.xml", ("""<?xml version="1.0" encoding="utf-8"?>
 <!-- Franken: "Dotknij dwukrotnie, by wybudzic" - Franken Flasher reaguje na przelacznik (JobScheduler) bez ograniczen
-     oszczedzania baterii i dostaje zdarzenia startu systemu bez wczesniejszego otwierania -->
+     oszczedzania baterii, dostaje zdarzenia startu systemu bez wczesniejszego otwierania i moze uzyc
+     android.os.ServiceManager (usluga dotyku Oplusa) -->
 <config>
     <allow-in-power-save package="$pkg" />
     <initial-package-state package="$pkg" stopped="false" />
+    <hidden-api-whitelisted-app package="$pkg" />
 </config>
 """).toByteArray(), xmlTpl)
                 ensureDir("usr/keylayout")

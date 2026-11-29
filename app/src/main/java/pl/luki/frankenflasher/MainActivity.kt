@@ -1253,7 +1253,9 @@ class MainActivity : Activity() {
         exec.execute {
             try {
                 val need = listOf("my_product", "my_stock", "my_region").sumOf { File(File(d, "SYSTEM"), "$it.img").length() } +
-                    File(File(b, "SYSTEM"), "my_product.img").length() * 3
+                    File(File(b, "SYSTEM"), "my_product.img").length() * 3 +
+                    // wbudowanie aplikacji: kopia product dawcy (dawca AOSP z ext4 - przepisany na EROFS)
+                    (if (frEmbed) File(File(d, "SYSTEM"), "product.img").length() else 0L)
                 val free = android.os.Environment.getExternalStorageDirectory().usableSpace
                 log(tr("Franken: wolne miejsce ${free / (1 shl 30)} GB, potrzeba ok. ${need / (1 shl 30) + 1} GB", "Franken: free space ${free / (1 shl 30)} GB, need about ${need / (1 shl 30) + 1} GB"))
                 if (free < need) throw java.io.IOException(tr("Za malo miejsca", "Not enough storage"))

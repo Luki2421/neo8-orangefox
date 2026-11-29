@@ -118,6 +118,30 @@ class ErofsPatcher(file: File, readOnly: Boolean = false) : AutoCloseable {
         }
     }
 
+    /** CRC32 danych pliku bez kompresji (PLAIN / INLINE), czytanych kawalkami (bez ladowania calego pliku). */
+    fun crc32(ino: Inode): Long {
+        val c = java.util.zip.CRC32()
+        val buf = ByteArray(1 shl 20)
+        fun span(off: Long, len: Long) {
+            raf.seek(off)
+            var done = 0L
+            while (done < len) {
+                val k = minOf(buf.size.toLong(), len - done).toInt()
+                raf.readFully(buf, 0, k); c.update(buf, 0, k); done += k
+            }
+        }
+        when (ino.layout) {
+            LAYOUT_PLAIN -> if (ino.size > 0) span(ino.rawBlk * blk, ino.size)
+            LAYOUT_INLINE -> {
+                val full = (ino.size / blk) * blk
+                if (full > 0) span(ino.rawBlk * blk, full)
+                if (ino.size > full) span(ino.offset + ino.inodeSize + ino.xattrSize, ino.size - full)
+            }
+            else -> throw IOException("i-wezel ${ino.nid}: uklad ${ino.layout} - nieobslugiwany")
+        }
+        return c.value
+    }
+
     fun readDir(nid: Long): List<Dirent> {
         val ino = inode(nid)
         if (!ino.isDir) throw IOException("nid $nid to nie katalog")
