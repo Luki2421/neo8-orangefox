@@ -420,12 +420,24 @@ class Franken(
             log(tr("SELinux: aplikacje dawcy - nie odczytano regul (${e.message}) - pomijam", "SELinux: donor apps - rules not read (${e.message}) - skipped")); null
         }
         val appRules = app?.rules.orEmpty().toMutableList()
+        // HAL-e vendora/odm bazy pod systemem AOSP (BASE_HAL_RULES) - tylko gdy domena i wszystkie typy istnieja
+        val halRules = ArrayList<String>()
+        val halDoms = ArrayList<String>()
+        for ((dom, rules) in BASE_HAL_RULES) {
+            if (dom !in declared) continue
+            val ok = rules.filter { r -> typeTokens(r).all { it in declared } }
+            if (ok.isEmpty()) continue
+            halRules += ok; halDoms += dom
+        }
         val vendBase = String(vend).trimEnd() + "\n"
         val vendLines = vendBase.count { it == '\n' }
-        fun vendWithApp(): ByteArray = if (appRules.isEmpty()) vend else
-            (vendBase + "; Franken: reguly vendora dla aplikacji dawcy (${app?.domains?.keys?.joinToString()})\n" + appRules.joinToString("\n") + "\n").toByteArray()
+        fun vendWithApp(): ByteArray = if (appRules.isEmpty() && halRules.isEmpty()) vend else (vendBase +
+            (if (halRules.isEmpty()) "" else "; Franken: HAL-e bazy pod systemem AOSP (${halDoms.joinToString()})\n" + halRules.joinToString("\n") + "\n") +
+            (if (appRules.isEmpty()) "" else "; Franken: reguly vendora dla aplikacji dawcy (${app?.domains?.keys?.joinToString()})\n" + appRules.joinToString("\n") + "\n")).toByteArray()
         var appDropped = 0
         var appFallback: String? = null
+        var halDropped = 0
+        var halFallback: String? = null
 
         val dir = File(work, "selinux").apply { deleteRecursively(); mkdirs() }
         val files = inputs.map { (n, d) -> File(dir, n).apply { writeBytes(d) } }
@@ -438,11 +450,19 @@ class Franken(
                 val err = secilc(files, dir)
                 if (err == null) { verdict = null; break }
                 rounds++
-                if (appRules.isNotEmpty()) {
-                    // blad w dopisanych regulach aplikacji -> ta regula wylatuje
-                    val bad = Regex("""vendor_sepolicy\.cil:(\d+)""").findAll(err).map { it.groupValues[1].toInt() - vendLines - 2 }
-                        .filter { it in appRules.indices }.toSortedSet()
-                    if (bad.isNotEmpty() && appDropped < 25 && rounds <= 60) { bad.reversed().forEach { appRules.removeAt(it); appDropped++ }; continue }
+                if (appRules.isNotEmpty() || halRules.isNotEmpty()) {
+                    // blad w dopisanych regulach (HAL-e bazy, potem aplikacje) -> ta regula wylatuje
+                    val h = halRules.size
+                    val halFirst = vendLines + 2
+                    val appFirst = vendLines + 2 + (if (h > 0) h + 1 else 0)
+                    val lines = Regex("""vendor_sepolicy\.cil:(\d+)""").findAll(err).map { it.groupValues[1].toInt() }.toList()
+                    val badHal = lines.map { it - halFirst }.filter { it in 0 until h }.toSortedSet()
+                    val bad = lines.map { it - appFirst }.filter { it in appRules.indices }.toSortedSet()
+                    if ((bad.isNotEmpty() || badHal.isNotEmpty()) && appDropped + halDropped < 25 && rounds <= 60) {
+                        bad.reversed().forEach { appRules.removeAt(it); appDropped++ }
+                        badHal.reversed().forEach { halRules.removeAt(it); halDropped++ }
+                        continue
+                    }
                 }
                 val m = Regex("""Failed to resolve \S+ statement at (\S+?):(\d+)""").find(err)
                 val src = m?.groupValues?.get(1)?.let { File(it).let { f -> if (f.isAbsolute) f else File(dir, it) } }?.takeIf { it.isFile }
@@ -455,6 +475,11 @@ class Franken(
                     val ess = appRules.filter { it in app!!.essential }
                     appDropped += appRules.size - (if (ess.size < appRules.size) ess.size else 0)
                     if (ess.size < appRules.size) { appRules.clear(); appRules += ess } else appRules.clear()
+                    continue
+                }
+                if ((missing.isEmpty() || rounds > 40) && halRules.isNotEmpty() && rounds <= 62) {
+                    halFallback = err.lines().firstOrNull { it.isNotBlank() }
+                    halDropped += halRules.size; halRules.clear()
                     continue
                 }
                 if (missing.isEmpty() || rounds > 40) {
@@ -493,18 +518,30 @@ class Franken(
             else log(tr("SELinux: aplikacje dawcy bez regul w vendorze bazy: $doms - reguly NIE dopisane (${if (!compiled) "brak secilc - nie da sie sprawdzic" else "nie kompiluja sie${appFallback?.let { ": $it" } ?: ""}"}) - te aplikacje moga sie wylaczac",
                 "SELinux: donor apps without base vendor rules: $doms - rules NOT added (${if (!compiled) "no secilc - cannot verify" else "they do not compile${appFallback?.let { ": $it" } ?: ""}"}) - these apps may crash"))
         }
-        if (extra.isNotEmpty() || appOk) {
+        // reguly HAL-i bazy - tak samo: tylko gdy cala polityka z nimi sie skompilowala
+        val halOk = compiled && verdict == null && halRules.isNotEmpty()
+        if (halDoms.isNotEmpty()) {
+            if (halOk) log(tr("SELinux: HAL-e bazy pod systemem AOSP: ${halDoms.joinToString()} - dopisano ${halRules.size} regul do vendor_sepolicy.cil " +
+                    "(odcisk palca: wlasciwosci persist.vendor.fingerprint.* / oplus.fingerprint.* - bez nich HAL dzialal tylko w trybie permissive)" +
+                    (if (halDropped > 0) "; odrzucone przez secilc: $halDropped${halFallback?.let { " ($it)" } ?: ""}" else ""),
+                "SELinux: base HALs under the AOSP system: ${halDoms.joinToString()} - added ${halRules.size} rules to vendor_sepolicy.cil " +
+                    "(fingerprint: persist.vendor.fingerprint.* / oplus.fingerprint.* properties - without them the HAL only worked in permissive mode)" +
+                    (if (halDropped > 0) "; rejected by secilc: $halDropped${halFallback?.let { " ($it)" } ?: ""}" else "")))
+            else log(tr("SELinux: HAL-e bazy pod systemem AOSP: ${halDoms.joinToString()} - reguly NIE dopisane (${if (!compiled) "brak secilc - nie da sie sprawdzic" else "nie kompiluja sie${halFallback?.let { ": $it" } ?: ""}"}) - odcisk palca bedzie wymagal trybu permissive",
+                "SELinux: base HALs under the AOSP system: ${halDoms.joinToString()} - rules NOT added (${if (!compiled) "no secilc - cannot verify" else "they do not compile${halFallback?.let { ": $it" } ?: ""}"}) - the fingerprint will need permissive mode"))
+        }
+        if (extra.isNotEmpty() || appOk || halOk) {
             val v = chosen.getValue("vendor")
             if (fsType(v) != "erofs") {
                 if (extra.isNotEmpty()) throw IOException(tr("SELinux: vendor bazy wymaga ${extra.size} atrybutow (${short(extra)}), ale nie jest EROFS - nie moge go poprawic. Przerywam.",
                     "SELinux: base vendor needs ${extra.size} attributes (${short(extra)}) but is not EROFS - cannot patch it. Stopping."))
-                log(tr("SELinux: vendor bazy nie jest EROFS - reguly aplikacji dawcy pominiete", "SELinux: base vendor is not EROFS - donor app rules skipped"))
+                log(tr("SELinux: vendor bazy nie jest EROFS - reguly aplikacji dawcy i HAL-i bazy pominiete", "SELinux: base vendor is not EROFS - donor app and base HAL rules skipped"))
             } else {
                 val out = File(outSys, "vendor.img")
                 if (v.canonicalPath != out.canonicalPath) copyImage(v, out)
                 ErofsPatcher(out).use { p ->
                     if (extra.isNotEmpty()) p.putFile("etc/selinux/$PUB_CIL", pubWithExtra())
-                    if (appOk) p.putFile("etc/selinux/vendor_sepolicy.cil", vendWithApp())
+                    if (appOk || halOk) p.putFile("etc/selinux/vendor_sepolicy.cil", vendWithApp())
                     p.commit()
                 }
                 checkImage(out)
@@ -513,8 +550,8 @@ class Franken(
                     "SELinux: vendor - added ${extra.size} empty attributes to etc/selinux/$PUB_CIL: ${short(extra)} (ColorOS system names the donor lacks - vendor rules for them do nothing)"))
             }
         }
-        if (compiled && verdict == null) log(tr("SELinux: OK - polityka kompiluje sie jak przy starcie ($secilcUsed, ${inputs.size} plikow${if (extra.isEmpty() && !appOk) "" else ", z poprawka vendora"})",
-            "SELinux: OK - the policy compiles as at boot ($secilcUsed, ${inputs.size} files${if (extra.isEmpty() && !appOk) "" else ", with the vendor fix"})"))
+        if (compiled && verdict == null) log(tr("SELinux: OK - polityka kompiluje sie jak przy starcie ($secilcUsed, ${inputs.size} plikow${if (extra.isEmpty() && !appOk && !halOk) "" else ", z poprawka vendora"})",
+            "SELinux: OK - the policy compiles as at boot ($secilcUsed, ${inputs.size} files${if (extra.isEmpty() && !appOk && !halOk) "" else ", with the vendor fix"})"))
         if (!compiled) log(tr("SELinux: przyblizone - bez kompilacji nie da sie wykluczyc bootloopa", "SELinux: approximate - without compiling a bootloop cannot be ruled out"))
     }
 
@@ -745,6 +782,10 @@ class Franken(
      * Numer wlasciwosci z mapy nazw w tej samej bibliotece; wzorzec: mov w0,#id; strb wzr,[Xn,#o]; bl
      * qcril_config_get; cbnz w0; ldrb wT,[sp]; strb wT,[Xn,#o] i zaraz potem drugie zerowanie flagi
      * (tryb ftm_at) - strb wT zamieniane na strb wzr.
+     *
+     * HAL odcisku palca (odm bazy, [FpHal]): dodawanie odcisku bez odrzucania dotyku (TOO_FAST) oraz - dla znanego
+     * modelu bazy - czytnik pod ekranem z polozeniem (ikona na ekranie blokady i przy dodawaniu odcisku).
+     * Sprawdzone na RMX8899 2026-11-29 (kopia HAL-a z tymi poprawkami: ikona, odblokowanie i nowy odcisk dzialaja).
      */
     private fun fixDonorLibs(chosen: MutableMap<String, File>, outSys: File) {
         fun u32(d: ByteArray, i: Int) = (d[i].toInt() and 0xFF) or ((d[i + 1].toInt() and 0xFF) shl 8) or
@@ -852,6 +893,14 @@ class Franken(
             return if (hits.size + already == 1) hits else null
         }
 
+        // odcisk palca (FpHal): polozenie czytnika zalezy od modelu bazy - HAL podaje je ColorOS-owi dopiero przy starcie
+        val model = readProps(chosen["my_manifest"], listOf("build.prop", "etc/build.prop")).let { p ->
+            p["ro.product.model"] ?: p["ro.build.display.id"]?.substringBefore('_') }
+        val fpLoc = model?.let { FpHal.LOCATIONS[it] }
+        if (fpLoc == null && chosen["odm"]?.let { img -> try { imgCat(img, FpHal.PATH) != null } catch (_: Exception) { false } } == true)
+            log(tr("odcisk palca: model bazy ${model ?: "?"} - nie znam polozenia czytnika, bez ikony na ekranie (Android widzi czytnik boczny)",
+                "fingerprint: base model ${model ?: "?"} - sensor location unknown, no on-screen icon (Android sees a side sensor)"))
+
         data class Fix(val part: String, val path: String, val what: String, val make: (ByteArray) -> List<Pair<Int, ByteArray>>?)
         val fixes = listOf(
             Fix("system_ext", "lib64/libcsextimpl.so",
@@ -861,7 +910,17 @@ class Franken(
             Fix("vendor", "lib64/libqcrilNr.so",
                 tr("SMS przychodzace: qcril bez \"power-on optimization\" (poweron_opt) - z nia SMS-y czekaly w buforze na \"UI ready\", ktore wysyla tylko ColorOS",
                     "incoming SMS: qcril without \"power-on optimization\" (poweron_opt) - with it SMS waited in a buffer for \"UI ready\", which only ColorOS sends"),
-                ::qcrilPowerOpt))
+                ::qcrilPowerOpt),
+            Fix("odm", FpHal.PATH,
+                tr("odcisk palca: dodawanie odcisku - HAL Oplusa odrzucal kazdy dotyk przy rejestracji (\"Mocno nacisnij czytnik\" = TOO_FAST, w kolejce czekalo juz \"palec podniesiony\" z panelu); teraz jak przy odblokowaniu, bez tego sprawdzenia",
+                    "fingerprint: enrolment - the Oplus HAL rejected every touch while enrolling (\"Press firmly on the sensor\" = TOO_FAST, a \"finger up\" from the touch panel was already queued); now like unlocking, without that check"),
+                FpHal::enrollTooFast),
+        ) + listOfNotNull(fpLoc?.let { l ->
+            Fix("odm", FpHal.PATH,
+                tr("odcisk palca: ikona czytnika na ekranie - HAL podawal Androidowi czytnik boczny (POWER_BUTTON) bez polozenia; teraz pod ekranem (ultradzwiekowy), x=${l[0]} y=${l[1]} promien ${l[2]} ($model)",
+                    "fingerprint: on-screen sensor icon - the HAL reported a side sensor (POWER_BUTTON) without a location; now under-display (ultrasonic), x=${l[0]} y=${l[1]} radius ${l[2]} ($model)"),
+                { d -> FpHal.udfpsProps(d, l) })
+        })
 
         for (f in fixes) {
             // system_ext osobno albo w system (system/system_ext/...)
@@ -1425,6 +1484,28 @@ class Franken(
 
         /** Wlasciwosci vendora dawcy AOSP potrzebne jego systemowi, ktorych vendor ColorOS nie ustawia. */
         val DONOR_VENDOR_PROPS = listOf("ro.telephony.default_network")
+
+        /**
+         * Reguly SELinux dla HAL-i vendora/odm bazy pod systemem AOSP: domena -> reguly CIL dopisywane do
+         * vendor_sepolicy.cil (tylko gdy domena i wszystkie typy istnieja i cala polityka sie z nimi kompiluje).
+         * hal_fingerprint_oppo (odcisk palca Oplusa): HAL przy starcie ustawia persist.vendor.fingerprint.*,
+         * vendor.fingerprint.cali i oplus.fingerprint.*; pod DerpFestem maja one etykiety system_fingerprint_prop
+         * (system_ext dawcy) i vendor_default_prop, na ktore vendor ColorOS nie daje mu zgody - "Unable to set
+         * property 'persist.vendor.fingerprint.sensor_type' ... SELinux permission check failed" (RMX8899 2026-11-29),
+         * odcisk dzialal tylko z domena permissive (modul Magiska). Do tego ioctl 0x6200 na wlasnym gniezdzie.
+         */
+        val BASE_HAL_RULES: List<Pair<String, List<String>>> = listOf(
+            "hal_fingerprint_oppo" to listOf(
+                "(allow hal_fingerprint_oppo system_fingerprint_prop (property_service (set)))",
+                "(allow hal_fingerprint_oppo system_fingerprint_prop (file (read getattr map open)))",
+                "(allow hal_fingerprint_oppo vendor_default_prop (property_service (set)))",
+                "(allow hal_fingerprint_oppo vendor_default_prop (file (read getattr map open)))",
+                "(allow hal_fingerprint_oppo property_socket (sock_file (write)))",
+                "(allow hal_fingerprint_oppo init (unix_stream_socket (connectto)))",
+                "(allow hal_fingerprint_oppo self (unix_stream_socket (ioctl)))",
+                "(allowx hal_fingerprint_oppo self (ioctl unix_stream_socket (0x6200)))",
+            ),
+        )
 
         /** Kategorie urzadzen w krzywych glosnosci, ktore zna AOSP (AudioHalVolumeCurve.DeviceCategory). */
         val AOSP_VOLUME_CATEGORIES = setOf("DEVICE_CATEGORY_HEADSET", "DEVICE_CATEGORY_SPEAKER", "DEVICE_CATEGORY_EARPIECE",
