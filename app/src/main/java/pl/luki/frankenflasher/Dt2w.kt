@@ -28,8 +28,9 @@ import java.io.File
  *
  * Wbudowany Franken Flasher robi to przy starcie (takze przed pierwszym odblokowaniem) i po kazdej zmianie
  * przelacznika: JobScheduler z wyzwalaczem na adres ustawienia, bez stale dzialajacego procesu. Dziala tylko jako
- * aplikacja systemowa i tylko gdy Franken zapisal dt2w=1 w /product/etc/franken.prop (z regulami SELinux dla
- * priv_app) - na ColorOS i bez Frankena nic nie robi.
+ * aplikacja systemowa i tylko gdy Franken zapisal dt2w=1 w /product/etc/franken.prop (z regulami SELinux dla domen
+ * aplikacji uprzywilejowanych - w Androidzie 17 priv_app_36) - na ColorOS i bez Frankena nic nie robi.
+ * Sprawdzone na RMX8899 2026-11-29: maska 0x80 -> zapis "130" -> odczyt 0x82, panel wysyla F4, ekran sie budzi.
  */
 internal object Dt2w {
     private const val TAG = "FrankenDT2W"
@@ -59,14 +60,24 @@ internal object Dt2w {
         }.toMap()
     } catch (_: Exception) { emptyMap() }
 
+    /** Usluga dotyku; null gdy jej nie ma albo SELinux nie pozwala jej znalezc (servicemanager zwraca wtedy null). */
     private fun touch(): IBinder? {
-        val sm = try { Class.forName("android.os.ServiceManager") } catch (_: Throwable) { return null }
+        val sm = try { Class.forName("android.os.ServiceManager") } catch (t: Throwable) { Log.w(TAG, "ServiceManager: $t"); return null }
         for (m in listOf("checkService", "getService")) {
-            try { (sm.getMethod(m, String::class.java).invoke(null, SERVICE) as? IBinder)?.let { return it } }
-            catch (t: Throwable) { Log.w(TAG, "ServiceManager.$m: $t") }
+            try {
+                val b = sm.getMethod(m, String::class.java).invoke(null, SERVICE) as? IBinder
+                if (b != null) return b
+                Log.w(TAG, "ServiceManager.$m($SERVICE) = null (brak uslugi albo SELinux: domena ${domain()})")
+            } catch (t: Throwable) { Log.w(TAG, "ServiceManager.$m: $t") }
         }
         return null
     }
+
+    /** Domena SELinux tego procesu (np. priv_app_36). */
+    fun domain(): String = try { File("/proc/self/attr/current").readText().trim('\u0000', ' ', '\n').split(':').getOrElse(2) { "?" } } catch (_: Exception) { "?" }
+
+    private fun read(b: IBinder, node: Int): Int? =
+        (call(b, TX_READ, node, null) { it.readString() } as String?)?.trim()?.toIntOrNull(16)
 
     private fun call(b: IBinder, code: Int, node: Int, value: String?, out: (Parcel) -> Any?): Any? {
         val data = Parcel.obtain()
@@ -85,18 +96,30 @@ internal object Dt2w {
         }
     }
 
-    /** Ustawia gest w panelu wedlug przelacznika (jak setDeviceSpecificMode w LineageOS). */
+    /**
+     * Ustawia gest w panelu wedlug przelacznika (jak setDeviceSpecificMode w LineageOS: maska czytana szesnastkowo,
+     * zapisywana dziesietnie, pozostale bity bez zmian). Potem odczyt kontrolny; gdyby panel bral zapis szesnastkowo,
+     * drugi zapis w tej postaci.
+     */
     fun apply(ctx: Context): Result {
         val on = try { Settings.Secure.getInt(ctx.contentResolver, KEY, 0) != 0 }
-            catch (e: Exception) { return Result(false, false, "$KEY: ${e.message}") }
-        val b = touch() ?: return Result(on, false, "brak uslugi $SERVICE")
+            catch (e: Exception) { Log.w(TAG, "$KEY: $e"); return Result(false, false, "$KEY: ${e.message}") }
+        val b = touch() ?: return Result(on, false, "usluga dotyku niedostepna (domena ${domain()})").also { Log.w(TAG, it.detail) }
         return try {
-            val old = call(b, TX_READ, NODE_MASK, null) { it.readString() } as String?
-            val cur = old?.trim()?.toIntOrNull(16) ?: 0
+            val cur = read(b, NODE_MASK) ?: 0
             val mask = if (on) cur or GESTURE else cur and GESTURE.inv()
             val r1 = call(b, TX_WRITE, NODE_ENABLE, "1") { it.readInt() }
-            val r2 = call(b, TX_WRITE, NODE_MASK, mask.toString()) { it.readInt() }
-            Result(on, true, "maska $cur -> $mask, zapis $r1/$r2").also { Log.i(TAG, "$KEY=${if (on) 1 else 0}: ${it.detail}") }
+            var r2 = call(b, TX_WRITE, NODE_MASK, mask.toString()) { it.readInt() }
+            var back = read(b, NODE_MASK)
+            var how = "dziesietnie"
+            if (back != mask) {
+                r2 = call(b, TX_WRITE, NODE_MASK, Integer.toHexString(mask)) { it.readInt() }
+                back = read(b, NODE_MASK)
+                how = "szesnastkowo"
+            }
+            val ok = back != null && ((back and GESTURE) != 0) == on
+            Result(on, ok, "maska 0x${Integer.toHexString(cur)} -> 0x${Integer.toHexString(mask)} ($how), odczyt 0x${back?.let { Integer.toHexString(it) } ?: "?"}, zapis $r1/$r2")
+                .also { Log.i(TAG, "$KEY=${if (on) 1 else 0}: ${it.detail}") }
         } catch (e: Exception) {
             Log.w(TAG, "IOplusTouch: $e")
             Result(on, false, "IOplusTouch: $e")
@@ -141,6 +164,7 @@ class Dt2wBoot : BroadcastReceiver() {
 class Dt2wJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         if (Dt2w.enabled(this)) {
+            Log.i("FrankenDT2W", "zmiana przelacznika")
             Dt2w.apply(this)
             Dt2w.rearm(this, params.jobId)
         }

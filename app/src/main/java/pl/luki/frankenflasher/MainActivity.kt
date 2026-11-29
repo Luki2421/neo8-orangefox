@@ -133,8 +133,8 @@ class MainActivity : Activity() {
             // miks Franken z systemem AOSP: gest w panelu Oplusa wedlug przelacznika (gdyby zadanie zniknelo, np. po wymuszonym zatrzymaniu)
             val r = Dt2w.apply(this)
             Dt2w.watch(this)
-            log(tr("Dotknij dwukrotnie, by wybudzic (ten telefon): przelacznik ${if (r.on) "wlaczony" else "wylaczony"}, panel: ${if (r.ok) "ustawiony" else "BLAD"} (${r.detail})",
-                "Double tap to wake (this phone): switch ${if (r.on) "on" else "off"}, panel: ${if (r.ok) "set" else "ERROR"} (${r.detail})"))
+            log(tr("Dotknij dwukrotnie, by wybudzic (ten telefon): przelacznik ${if (r.on) "wlaczony" else "wylaczony"}, panel: ${if (r.ok) "ustawiony" else "BLAD"} (${r.detail}; domena ${Dt2w.domain()})",
+                "Double tap to wake (this phone): switch ${if (r.on) "on" else "off"}, panel: ${if (r.ok) "set" else "ERROR"} (${r.detail}; domain ${Dt2w.domain()})"))
         }
         log(tr("Podlacz drugi telefon w trybie fastboot (lub fastbootd) i nacisnij Polacz.", "Connect the second phone in fastboot (or fastbootd) mode and tap Connect."))
         handleIntent(intent)

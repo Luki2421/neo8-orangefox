@@ -355,6 +355,23 @@ class Franken(
     /** Funkcje z [HalRules.feature], ktorych reguly weszly w calosci do vendor_sepolicy.cil (checkSepolicy). */
     private val featuresReady = HashSet<String>()
 
+    /**
+     * Domeny SELinux, w ktorych dawca uruchamia zwykle aplikacje uprzywilejowane (jak wbudowany Franken Flasher):
+     * wpisy seapp_contexts "user=_app isPrivApp=true" bez name= i seinfo= (np. priv_app, a w Androidzie 17 tez
+     * priv_app_36 dla targetSdk do 36) oraz zadeklarowane typy priv_app / priv_app_<sdk>. Tylko istniejace w polityce.
+     */
+    private fun privAppDomains(seapp: String, declared: Set<String>): List<String> {
+        val out = LinkedHashSet<String>()
+        for (l in seapp.lines()) {
+            val s = l.substringBefore('#').trim()
+            if (s.isEmpty() || s.startsWith("neverallow", true)) continue
+            val kv = s.split(Regex("\\s+")).mapNotNull { t -> t.indexOf('=').takeIf { it > 0 }?.let { t.substring(0, it).lowercase() to t.substring(it + 1) } }.toMap()
+            if (kv["user"] == "_app" && kv["isprivapp"].equals("true", true) && "name" !in kv && "seinfo" !in kv) kv["domain"]?.let { out += it }
+        }
+        declared.filter { PRIV_APP_TYPE.matches(it) }.sorted().forEach { out += it }
+        return out.filter { it in declared }
+    }
+
     /** Usluga dotyku Oplusa [DT2W_SERVICE] w service_contexts odm/vendor bazy. */
     private fun hasOplusTouch(chosen: Map<String, File>): Boolean =
         listOf("odm" to "etc/selinux/odm_service_contexts", "vendor" to "etc/selinux/vendor_service_contexts").any { (n, p) ->
@@ -452,16 +469,24 @@ class Franken(
         }
         val appRules = app?.rules.orEmpty().toMutableList()
         // HAL-e vendora/odm bazy pod systemem AOSP (BASE_HAL_RULES) - tylko gdy domena i wszystkie typy istnieja
+        val privApps = privAppDomains(listOfNotNull(sys("etc/selinux/plat_seapp_contexts"), part("system_ext", "etc/selinux/system_ext_seapp_contexts"),
+            part("product", "etc/selinux/product_seapp_contexts")).joinToString("\n") { String(it) }, declared)
+        fun expand(r: String): List<String> = if (PRIV_APP in r) privApps.map { r.replace(PRIV_APP, it) } else listOf(r)
         val halRules = ArrayList<String>()
         val halSets = ArrayList<HalRules>()
+        val halAll = HashMap<HalRules, List<String>>()
         for (h in BASE_HAL_RULES) {
             if (h.feature != null && h.feature !in features) continue
             if (h.domain !in declared) continue
-            val ok = h.rules.filter { r -> typeTokens(r).all { it in declared } }
+            val all = h.rules.flatMap(::expand)
+            val ok = all.filter { r -> typeTokens(r).all { it in declared } }
             if (ok.isEmpty()) continue
-            halRules += ok; halSets += h
+            halRules += ok; halSets += h; halAll[h] = all
         }
         val halDoms = halSets.map { it.domain }
+        if (halSets.any { s -> s.rules.any { PRIV_APP in it } })
+            log(tr("SELinux: domeny aplikacji uprzywilejowanych dawcy (seapp_contexts): ${privApps.joinToString()} - reguly dla wbudowanego Franken Flashera dla kazdej",
+                "SELinux: donor privileged app domains (seapp_contexts): ${privApps.joinToString()} - rules for the embedded Franken Flasher for each"))
         val vendBase = String(vend).trimEnd() + "\n"
         val vendLines = vendBase.count { it == '\n' }
         fun vendWithApp(): ByteArray = if (appRules.isEmpty() && halRules.isEmpty()) vend else (vendBase +
@@ -554,7 +579,7 @@ class Franken(
         // reguly HAL-i bazy - tak samo: tylko gdy cala polityka z nimi sie skompilowala
         val halOk = compiled && verdict == null && halRules.isNotEmpty()
         if (halDoms.isNotEmpty()) {
-            val kept = halSets.filter { s -> s.rules.any { it in halRules } }
+            val kept = halSets.filter { s -> halAll.getValue(s).any { it in halRules } }
             if (halOk) log(tr("SELinux: HAL-e bazy pod systemem AOSP: ${halDoms.joinToString()} - dopisano ${halRules.size} regul do vendor_sepolicy.cil (" +
                     kept.joinToString("; ") { "${it.namePl}: ${it.whyPl}" } + ")" +
                     (if (halDropped > 0) "; odrzucone przez secilc: $halDropped${halFallback?.let { " ($it)" } ?: ""}" else ""),
@@ -583,7 +608,7 @@ class Franken(
                 checkImage(out)
                 chosen["vendor"] = out
                 // funkcje, ktore potrzebuja swoich regul w calosci (np. dotknij dwukrotnie -> wbudowana aplikacja)
-                if (halOk) halSets.filter { s -> s.feature != null && s.rules.all { it in halRules } }.forEach { featuresReady += it.feature!! }
+                if (halOk) halSets.filter { s -> s.feature != null && halAll.getValue(s).all { it in halRules } }.forEach { featuresReady += it.feature!! }
                 if (extra.isNotEmpty()) log(tr("SELinux: vendor - dopisano ${extra.size} pustych atrybutow do etc/selinux/$PUB_CIL: ${short(extra)} (nazwy z systemu ColorOS, ktorych nie ma dawca - reguly vendora dla nich nic nie robia)",
                     "SELinux: vendor - added ${extra.size} empty attributes to etc/selinux/$PUB_CIL: ${short(extra)} (ColorOS system names the donor lacks - vendor rules for them do nothing)"))
             }
@@ -1612,14 +1637,23 @@ class Franken(
                 "(allowx hal_fingerprint_oppo self (ioctl unix_stream_socket (0x6200)))",
             )),
             HalRules("hal_oplus_touch_aidl_default", "dotknij dwukrotnie", "double tap to wake",
-                "wbudowany Franken Flasher (priv_app) wlacza gest w panelu przez IOplusTouch",
-                "the embedded Franken Flasher (priv_app) enables the panel gesture via IOplusTouch", listOf(
-                "(allow priv_app hal_oplus_touch_aidl_service (service_manager (find)))",
-                "(allow priv_app hal_oplus_touch_aidl_default (binder (call transfer)))",
-                "(allow hal_oplus_touch_aidl_default priv_app (binder (transfer)))",
-                "(allow priv_app hal_oplus_touch_aidl_default (fd (use)))",
+                "wbudowany Franken Flasher (aplikacja uprzywilejowana) wlacza gest w panelu przez IOplusTouch",
+                "the embedded Franken Flasher (privileged app) enables the panel gesture via IOplusTouch", listOf(
+                "(allow $PRIV_APP hal_oplus_touch_aidl_service (service_manager (find)))",
+                "(allow $PRIV_APP hal_oplus_touch_aidl_default (binder (call transfer)))",
+                "(allow hal_oplus_touch_aidl_default $PRIV_APP (binder (transfer)))",
+                "(allow $PRIV_APP hal_oplus_touch_aidl_default (fd (use)))",
             ), feature = FEATURE_DT2W),
         )
+
+        /**
+         * W regule: kazda domena aplikacji uprzywilejowanych z seapp_contexts dawcy. Android 17 (DerpFest) ma ich dwie:
+         * priv_app (targetSdk 37+) i priv_app_36 (starsze - tu Franken Flasher, targetSdk 35); reguly tylko dla priv_app
+         * nic nie dawaly (RMX8899 2026-11-29: proces u:r:priv_app_36, usluga dotyku niewidoczna).
+         */
+        const val PRIV_APP = "%PRIV_APP%"
+        /** priv_app albo priv_app_<sdk> (1-3 cyfry; nie atrybuty wersji vendora jak priv_app_202504). */
+        private val PRIV_APP_TYPE = Regex("""priv_app(_\d{1,3})?""")
 
         /** Usluga dotyku Oplusa (AIDL) - przez nia wlacza sie gesty panelu hbp (nie ma /proc/touchpanel). */
         const val DT2W_SERVICE = "vendor.oplus.hardware.touch.IOplusTouch/default"
