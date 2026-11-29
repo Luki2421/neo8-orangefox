@@ -674,7 +674,8 @@ class Franken(
     }
 
     /**
-     * Poprawki binarne bibliotek dawcy (ta sama dlugosc, tylko gdy kod pasuje do wzorca).
+     * Poprawki binarne bibliotek dla systemu AOSP - dawcy i vendora bazy (ta sama dlugosc, tylko gdy kod
+     * pasuje do wzorca).
      *
      * libcsextimpl.so (rozszerzenie cameraserver OnePlus w system_ext DerpFesta): transakcja 10014
      * (preOpenCamera, aplikacja aparatu wysyla ja przy kolejnym uruchomieniu) wola
@@ -682,10 +683,23 @@ class Franken(
      * DerpFesta zwraca tablice funkcji zamiast obiektu z vtable -> skok pod bajty kodu -> SIGBUS,
      * cameraserver i aparat padaja (log 2026-11-27 20:15). Poprawka: 10014 od razu zwraca 0
      * (bez wstepnego otwarcia - aparat otwiera sie normalnie, jak przy pierwszym uruchomieniu).
+     *
+     * libqcrilNr.so (vendor bazy): baza qcril (qcrilNr.db) ma persist.vendor.radio.poweron_opt = 1
+     * ("power-on optimization"). Wtedy SmsModule::qcril_sms_mt_sms_ind_hdlr nie oddaje przychodzacych SMS,
+     * tylko trzyma je w buforze (bez potwierdzenia dla sieci), dopoki framework nie wysle "UI ready"
+     * (setUiStatus przez qcrilhook). Wysyla to tylko ColorOS - na DerpFest zaden SMS nie dochodzil (wysylanie
+     * dzialalo), po powrocie na ColorOS przychodzily wszystkie naraz. qcril czyta ustawienie tylko z bazy
+     * (setprop nic nie daje), a baza w /data przezywa flashowanie. Poprawka: w NasModule::qcril_qmi_nas_pre_init
+     * flaga dostaje zawsze 0 (jak przy poweron_opt = 0 - sprawdzone na RMX8899 2026-11-29: SMS dochodza).
+     * Numer wlasciwosci z mapy nazw w tej samej bibliotece; wzorzec: mov w0,#id; strb wzr,[Xn,#o]; bl
+     * qcril_config_get; cbnz w0; ldrb wT,[sp]; strb wT,[Xn,#o] i zaraz potem drugie zerowanie flagi
+     * (tryb ftm_at) - strb wT zamieniane na strb wzr.
      */
     private fun fixDonorLibs(chosen: MutableMap<String, File>, outSys: File) {
         fun u32(d: ByteArray, i: Int) = (d[i].toInt() and 0xFF) or ((d[i + 1].toInt() and 0xFF) shl 8) or
             ((d[i + 2].toInt() and 0xFF) shl 16) or ((d[i + 3].toInt() and 0xFF) shl 24)
+        fun u16(d: ByteArray, i: Int) = (d[i].toInt() and 0xFF) or ((d[i + 1].toInt() and 0xFF) shl 8)
+        fun u64(d: ByteArray, i: Int) = (u32(d, i).toLong() and 0xFFFFFFFFL) or (u32(d, i + 4).toLong() shl 32)
         fun le(v: Int) = byteArrayOf(v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte())
         fun find(d: ByteArray, pat: ByteArray, from: Int): Int {
             var i = from
@@ -722,12 +736,81 @@ class Franken(
             }
             return if (hits.size + already == 1) hits else null
         }
+        /** null = nie ten kod; pusta lista = juz poprawione */
+        fun qcrilPowerOpt(d: ByteArray): List<Pair<Int, ByteArray>>? {
+            val ks = find(d, "persist.vendor.radio.poweron_opt\u0000".toByteArray(), 0)
+            if (ks < 0 || find(d, "_ZN9NasModule22qcril_qmi_nas_pre_initEv".toByteArray(), 0) < 0) return null
+            if (d.size < 0x40 || u32(d, 0) != 0x464C457F || d[4].toInt() != 2) return null
+            // segmenty PT_LOAD: offset w pliku, adres, rozmiar, wykonywalny
+            class Seg(val off: Long, val va: Long, val size: Long, val exec: Boolean)
+            val phoff = u64(d, 0x20); val phent = u16(d, 0x36); val phnum = u16(d, 0x38)
+            val segs = (0 until phnum).mapNotNull { k ->
+                val o = phoff + k.toLong() * phent
+                if (o < 0 || o + 56 > d.size || u32(d, o.toInt()) != 1) null
+                else Seg(u64(d, o.toInt() + 8), u64(d, o.toInt() + 16), u64(d, o.toInt() + 32), (u32(d, o.toInt() + 4) and 1) != 0)
+            }
+            val kv = segs.firstOrNull { ks >= it.off && ks < it.off + it.size }?.let { ks - it.off + it.va } ?: return null
+            val code = segs.filter { it.exec }.map { it.off.toInt().coerceIn(0, d.size) to (it.off + it.size).coerceAtMost(d.size.toLong()).toInt() to it }
+            // numer wlasciwosci: adrp+add na nazwe, potem pierwszy mov wX,#id
+            val ids = HashSet<Int>()
+            for ((r, s) in code) {
+                var i = r.first
+                while (i + 8 <= r.second) {
+                    val w = u32(d, i)
+                    if ((w and 0x9F000000.toInt()) == 0x90000000.toInt()) {
+                        val rd = w and 31
+                        var imm = (((w ushr 5) and 0x7FFFF) shl 2) or ((w ushr 29) and 3)
+                        if ((imm and (1 shl 20)) != 0) imm -= 1 shl 21
+                        val page = ((s.va + (i - s.off)) and 0xFFF.inv().toLong()) + (imm.toLong() shl 12)
+                        val w2 = u32(d, i + 4)
+                        if ((w2 and 0xFFC00000.toInt()) == 0x91000000.toInt() && (w2 and 31) == rd && ((w2 ushr 5) and 31) == rd &&
+                            page + ((w2 ushr 10) and 0xFFF) == kv) {
+                            for (k in 2..9) {
+                                if (i + 4 * k + 4 > r.second) break
+                                val w3 = u32(d, i + 4 * k)
+                                if ((w3 and 0xFFE00000.toInt()) == 0x52800000) { ids += (w3 ushr 5) and 0xFFFF; break }
+                            }
+                        }
+                    }
+                    i += 4
+                }
+            }
+            if (ids.size != 1) return null
+            val movId = 0x52800000 or (ids.first() shl 5)
+            val hits = ArrayList<Pair<Int, ByteArray>>()
+            var already = 0
+            for ((r, _) in code) {
+                var i = r.first
+                while (i + 24 <= r.second) {
+                    if (u32(d, i) == movId) {
+                        val zero = u32(d, i + 4); val ld = u32(d, i + 16); val st = u32(d, i + 20)
+                        // strb wzr,[Xn,#o]; bl; cbnz w0,+12; ldrb wT,[sp,#s]; strb wT,[Xn,#o]
+                        if ((zero and 0xFFC0001F.toInt()) == 0x3900001F && (u32(d, i + 8) ushr 26) == 0x25 &&
+                            u32(d, i + 12) == 0x35000060 && (ld and 0xFFC003E0.toInt()) == 0x394003E0) {
+                            val store = (zero and 0x1F.inv()) or (ld and 31)
+                            val reset = (i + 24 until minOf(i + 24 + 32 * 4, r.second - 3) step 4).any { u32(d, it) == zero }
+                            if (reset) when (st) {
+                                store -> hits += (i + 20) to le(zero)
+                                zero -> already++
+                            }
+                        }
+                    }
+                    i += 4
+                }
+            }
+            return if (hits.size + already == 1) hits else null
+        }
 
         data class Fix(val part: String, val path: String, val what: String, val make: (ByteArray) -> List<Pair<Int, ByteArray>>?)
-        val fixes = listOf(Fix("system_ext", "lib64/libcsextimpl.so",
-            tr("aparat OnePlus: transakcja preOpenCamera (10014) wylaczona - zamiennik w cameraserver DerpFesta powodowal SIGBUS przy kolejnym uruchomieniu aparatu",
-                "OnePlus camera: preOpenCamera transaction (10014) disabled - the DerpFest cameraserver shim caused SIGBUS on the next camera launch"),
-            ::csextPreOpen))
+        val fixes = listOf(
+            Fix("system_ext", "lib64/libcsextimpl.so",
+                tr("aparat OnePlus: transakcja preOpenCamera (10014) wylaczona - zamiennik w cameraserver DerpFesta powodowal SIGBUS przy kolejnym uruchomieniu aparatu",
+                    "OnePlus camera: preOpenCamera transaction (10014) disabled - the DerpFest cameraserver shim caused SIGBUS on the next camera launch"),
+                ::csextPreOpen),
+            Fix("vendor", "lib64/libqcrilNr.so",
+                tr("SMS przychodzace: qcril bez \"power-on optimization\" (poweron_opt) - z nia SMS-y czekaly w buforze na \"UI ready\", ktore wysyla tylko ColorOS",
+                    "incoming SMS: qcril without \"power-on optimization\" (poweron_opt) - with it SMS waited in a buffer for \"UI ready\", which only ColorOS sends"),
+                ::qcrilPowerOpt))
 
         for (f in fixes) {
             // system_ext osobno albo w system (system/system_ext/...)
