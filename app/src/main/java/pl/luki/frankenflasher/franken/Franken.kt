@@ -96,6 +96,7 @@ class Franken(
             addDonorVendorProps(chosen, donorImgs, outSys)
             copyDonorOverlays(chosen, donorImgs, outSys)
             fixDonorLibs(chosen, outSys)
+            disableRearLeds(chosen, outSys)
         }
 
         // --- my_product (dawca + konfiguracja bazy) ---
@@ -671,6 +672,56 @@ class Franken(
         chosen["vendor"] = out
         log(tr("wlasciwosci: vendor/$path + ${add.entries.joinToString { "${it.key}=${it.value}" }} (bez tego karta SIM tylko na 3G/2G)",
             "props: vendor/$path + ${add.entries.joinToString { "${it.key}=${it.value}" }} (otherwise the SIM stays on 3G/2G)"))
+    }
+
+    /**
+     * Tylne diody Oplusa (sterownik aw210xx: /sys/class/leds/red|green|blue) przy systemie AOSP. Lights HAL vendora
+     * (vendor.qti.hardware.lights.service + odm/etc/misc/oplusLights.xml) podpina je pod typ BUTTONS, a
+     * DerpFest/LineageOS steruje nim jak podswietleniem przyciskow (zapala przy dotyku). HAL bierze jasnosc z kanalu
+     * alfa koloru, a framework AOSP zawsze wysyla alfa=FF, takze przy "wylacz" (FF000000) - HAL wlacza wtedy efekt
+     * "always on" w kolorze z XML (1111ff), wiec diody swieca bez przerwy, a w Ustawieniach nie ma opcji (dawca nie
+     * ma przyciskow). Log RMX8899 2026-11-29: "Lights setting state for id=2, color=ff000000" -> brightness 255.
+     * Poprawka: odm/etc/ueventd.rc (importowany przez ueventd.rc systemu, czytany po vendorze) ustawia pliki
+     * sterownika, do ktorych pisze HAL, tylko do odczytu. HAL dziala jako system, wiec nie moze ich zapalic, a po
+     * starcie sterownik ma je zgaszone. ueventd stosuje to tez przy kazdym "change" urzadzenia (inaczej by
+     * przywrocil 0664). HAL tylko loguje nieudany zapis (sprawdzone recznie chmod 0444 - diody zgasly).
+     */
+    private fun disableRearLeds(chosen: MutableMap<String, File>, outSys: File) {
+        val vendor = chosen["vendor"] ?: return
+        val odm = chosen["odm"] ?: return
+        fun has(img: File, p: String) = try { imgCat(img, p) != null } catch (_: Exception) { false }
+        if (!has(vendor, "bin/hw/vendor.qti.hardware.lights.service") || !has(odm, "etc/misc/oplusLights.xml")) return
+        step(tr("diody: tylne diody Oplusa", "LEDs: Oplus rear LEDs"))
+        if (fsType(odm) != "erofs") {
+            log(tr("diody: odm bazy nie jest EROFS - nie wylaczam tylnych diod", "LEDs: base odm is not EROFS - rear LEDs left as is"))
+            return
+        }
+        val path = "etc/ueventd.rc"
+        val mark = "# Franken: tylne diody"
+        val old = try { imgCat(odm, path)?.let { String(it) } } catch (_: Exception) { null }
+        if (old != null && old.contains(mark)) return
+        val add = buildString {
+            append("\n$mark (aw210xx) tylko do odczytu - Lights HAL Oplusa zapala je przy kazdym zadaniu systemu AOSP\n")
+            for (led in listOf("red", "green", "blue")) {
+                append("/sys/class/leds/$led brightness 0444 system system\n")
+                append("/sys/class/leds/$led trigger 0440 system system\n")
+                append("/sys/class/leds/$led effectdata 0444 system system\n")
+                append("/sys/class/leds/$led l_type 0444 system system\n")
+            }
+        }
+        val text = (old?.trimEnd('\n')?.plus("\n") ?: "") + add
+        val out = File(outSys, "odm.img")
+        if (odm.canonicalPath != out.canonicalPath) copyImage(odm, out)
+        ErofsPatcher(out).use { p ->
+            val tpl = if (old != null) null
+                else p.list("etc/init")?.firstOrNull { it.type == ErofsPatcher.FT_REG && it.name.endsWith(".rc") }?.let { p.templateOf("etc/init/${it.name}") }
+            p.putFile(path, text.toByteArray(), tpl)
+            p.commit()
+        }
+        checkImage(out)
+        chosen["odm"] = out
+        log(tr("diody: odm/$path ${if (old != null) "+ wpisy" else "(nowy)"} - tylne diody wylaczone (brightness/trigger/effectdata/l_type tylko do odczytu). Bez tego Lights HAL Oplusa zapala je przy kazdym dotyku i juz nie gasi",
+            "LEDs: odm/$path ${if (old != null) "+ entries" else "(new)"} - rear LEDs off (brightness/trigger/effectdata/l_type read-only). Otherwise the Oplus Lights HAL turns them on at every touch and never off"))
     }
 
     /**
