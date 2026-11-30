@@ -322,6 +322,112 @@ def depmod_lines(groups, work, tag):
     return res
 
 
+def norm_mod(name):
+    """'qcom-spmi-wled.ko' / 'qcom_spmi_wled' -> 'qcom_spmi_wled' (kernel module name)."""
+    return os.path.basename(name).removesuffix(".ko").replace("-", "_")
+
+
+def of_aliases(text):
+    """modules.alias text -> {key: {module names}}.
+
+    'of:' aliases are keyed by the compatible string; 'i2c:'/'spi:' device ids
+    by 'id:<name>' (DT-created I2C/SPI clients also match on the compatible's
+    part after the comma, e.g. awinic,aw210xx_led -> i2c:aw210xx_led)."""
+    res = collections.defaultdict(set)
+    for line in text.splitlines():
+        p = line.split()
+        if len(p) != 3 or p[0] != "alias":
+            continue
+        if p[1].startswith("of:"):
+            m = re.match(r"of:N\*T\*C(.+?)(?:C\*)?$", p[1])
+            if m:
+                res[m.group(1)].add(norm_mod(p[2]))
+        elif p[1].startswith(("i2c:", "spi:")):
+            res["id:" + p[1].split(":", 1)[1]].add(norm_mod(p[2]))
+    return res
+
+
+def mods_for(alias_map, compat):
+    return alias_map.get(compat, set()) | alias_map.get("id:" + compat.split(",", 1)[-1], set())
+
+
+def enabled_compatibles(dtb_path):
+    """compatible strings of nodes whose status is not disabled (dtc text parse)."""
+    txt = capture(["dtc", "-q", "-I", "dtb", "-O", "dts", dtb_path], text=True)
+    out, stack = set(), []
+    for line in txt.splitlines():
+        s = line.strip()
+        if s.endswith("{"):
+            stack.append({"compat": [], "status": "okay"})
+        elif s.startswith("};") and stack:
+            n = stack.pop()
+            if n["status"] not in ("disabled", "fail"):
+                out.update(n["compat"])
+        elif stack and s.startswith("compatible = "):
+            stack[-1]["compat"] = re.findall(r'"([^"]*)"', s)
+        elif stack and s.startswith("status = "):
+            m = re.search(r'"([^"]*)"', s)
+            stack[-1]["status"] = m.group(1) if m else "okay"
+    return out
+
+
+def board_dt(args, work):
+    """Merge the base alor DTB with the u9 (25602) entry of the new dtbo.img."""
+    data = open(os.path.join(args.dist, "dtbo.img"), "rb").read()
+    _, _, _, esize, count, eoff = struct.unpack(">IIIIII", data[:24])
+    base = os.path.join(args.dist, "alor.dtb")
+    for i in range(count):
+        sz, off = struct.unpack(">II", data[eoff + i * esize: eoff + i * esize + 8])
+        ov = os.path.join(work, f"dtbo-entry{i}.dtbo")
+        with open(ov, "wb") as f:
+            f.write(data[off:off + sz])
+        pid = subprocess.run(["fdtget", "-t", "i", ov, "/", "oplus,project-id"],
+                             capture_output=True, text=True).stdout.split()
+        if "25602" in pid and os.path.exists(base):
+            merged = os.path.join(work, "u9-merged.dtb")
+            sh(["fdtoverlay", "-i", base, "-o", merged, ov])
+            return merged
+    return None
+
+
+def driver_coverage(args, work, old_alias_texts, old_loaded, placed, all_new):
+    """Compare which module drove each enabled u9 DT node before and after.
+
+    Returns modules to add (renamed drivers), and notes lost drivers."""
+    merged = board_dt(args, work)
+    if not merged:
+        note("driver check: skipped (no alor.dtb or no u9 entry in dtbo.img)")
+        return set()
+    compat = enabled_compatibles(merged)
+    old = collections.defaultdict(set)
+    for t in old_alias_texts:
+        for c, mods in of_aliases(t).items():
+            old[c] |= mods
+    with open(os.path.join(work, "depmod-all/lib/modules/0.0/modules.alias")) as f:
+        new = of_aliases(f.read())
+    by_norm = {norm_mod(n): n for n in all_new}
+    placed_n = {norm_mod(n) for n in placed}
+    loaded_n = {norm_mod(n) for n in old_loaded}
+    add, lost, ok = set(), [], 0
+    for c in sorted(compat):
+        was = {m for m in mods_for(old, c) if m in loaded_n}
+        if not was:
+            continue
+        now = mods_for(new, c)
+        if now & placed_n:
+            ok += 1
+        elif now:
+            cand = sorted(by_norm[m] for m in now if m in by_norm)
+            add.update(cand)
+            note(f"driver check: {c} was {sorted(was)}, now provided by {cand} -> added")
+        else:
+            lost.append(f"{c} ({', '.join(sorted(was))})")
+    note(f"driver check: {len(compat)} enabled compatibles in u9 DT; {ok} keep a loaded "
+         f"driver; {len(add)} module(s) added; {len(lost)} lost: "
+         + ("; ".join(lost) if lost else "none"))
+    return add
+
+
 def filtered_list(text, keep):
     out, dropped = [], []
     for line in text.splitlines():
@@ -546,15 +652,31 @@ def main():
     old_ven = set(trees["vendor_dlkm"]["mods"].names)
     new_ven = old_ven & have  # stock keeps e.g. zram/zsmalloc in BOTH dlkm partitions
     ven_listed = listed(trees["vendor_dlkm"]["mods"]) & have
+    append_ven = []  # appended to vendor_dlkm modules.load, in this order
     if args.extra_vendor_modules:
         extra = {l.strip() for l in open(args.extra_vendor_modules)
                  if l.strip() and not l.startswith("#")}
         note(f"extra vendor modules requested: {sorted(extra)}; "
              f"missing in build: {sorted(extra - have)}")
-        new_ven |= (extra & have) - new_sys
-        ven_listed |= extra & have
+        append_ven += sorted(extra & have)
+    # drivers renamed between the old and the new build (same DT compatible)
+    old_loaded = set(listed(trees["vendor_dlkm"]["mods"])) | set(listed(trees["system_dlkm"]["mods"]))
+    old_alias = [trees[p]["mods"].lists.get("modules.alias", "") for p in ("vendor_dlkm", "system_dlkm")]
+    for _, _, md in ramdisk_dirs:
+        old_loaded |= listed(md)
+        old_alias.append(md.lists.get("modules.alias", ""))
+    placed = new_sys | new_ven | set().union(*ram.values()) if ram else new_sys | new_ven
+    append_ven += sorted(driver_coverage(args, work, old_alias, old_loaded, placed, have)
+                         - set(append_ven))
+    for m in append_ven:
+        if m not in new_sys:
+            new_ven.add(m)
+        ven_listed.add(m)
     close(ven_listed | listed(trees["system_dlkm"]["mods"]) & have, new_ven,
           new_sys | ram_loaded, "vendor_dlkm")
+    unused = sorted(have - new_sys - new_ven - set().union(*ram.values()) if ram else set())
+    note(f"new build: {len(have)} modules; not placed anywhere ({len(unused)}): "
+         + (", ".join(unused) if unused else "none"))
     for part, old, new in (("system_dlkm", old_sys, new_sys), ("vendor_dlkm", old_ven, new_ven)):
         gone = sorted(old - have)
         note(f"{part}: {len(old)} -> {len(new)} modules; not in new build ({len(gone)}): "
@@ -671,6 +793,12 @@ def main():
             if os.path.exists(p) and lf != "modules.blocklist":
                 keep = new | (new_sys if part == "vendor_dlkm" else set())
                 txt, dropped = filtered_list(open(p).read(), keep)
+                if part == "vendor_dlkm" and lf == "modules.load" and append_ven:
+                    present = {os.path.basename(l.strip()) for l in txt.splitlines()}
+                    add = [m for m in append_ven if m not in present]
+                    txt += "".join(m + "\n" for m in add)
+                    if add:
+                        note(f"vendor_dlkm/modules.load: appended {', '.join(add)}")
                 with open(p, "w") as f:
                     f.write(txt)
                 if dropped:

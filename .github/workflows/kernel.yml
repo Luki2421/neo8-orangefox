@@ -193,7 +193,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq erofs-utils lz4 cpio kmod android-sdk-libsparse-utils \
-            llvm zstd device-tree-compiler >/dev/null
+            llvm zstd device-tree-compiler attr >/dev/null
           git clone -q --depth 1 -b lineage-23.0 https://github.com/LineageOS/android_system_tools_mkbootimg tools/mkbootimg
           git clone -q --depth 1 -b lineage-24.0 https://github.com/LineageOS/android_external_avb tools/avb
           git clone -q --depth 1 -b lineage-24.0 https://github.com/LineageOS/android_system_libufdt tools/libufdt
@@ -217,12 +217,14 @@ jobs:
         run: |
           for p in vendor_dlkm system_dlkm; do
             sudo mkdir -p /tmp/new_$p && sudo mount -o loop,ro out/$p.img /tmp/new_$p
-            unlabeled=$(sudo find /tmp/new_$p | while read -r f; do
-              sudo getfattr -h --only-values -n security.selinux "$f" >/dev/null 2>&1 || echo "$f"; done | wc -l)
-            echo "$p: $(sudo find /tmp/new_$p -name '*.ko' | wc -l) modules, unlabeled paths: $unlabeled"
-            sudo getfattr -h -n security.selinux "$(sudo find /tmp/new_$p -name '*.ko' | head -1)"
+            total=$(sudo find /tmp/new_$p | wc -l)
+            sudo getfattr -R -h -d -m security.selinux --absolute-names /tmp/new_$p 2>/dev/null \
+              | grep '^security.selinux=' > /tmp/labels_$p.txt || true
+            labeled=$(wc -l < /tmp/labels_$p.txt)
+            echo "$p: $(sudo find /tmp/new_$p -name '*.ko' | wc -l) modules, $labeled/$total paths labeled"
+            sort /tmp/labels_$p.txt | uniq -c
             sudo umount /tmp/new_$p
-            test "$unlabeled" = 0
+            test "$labeled" = "$total"
           done
 
       - name: Publish release
