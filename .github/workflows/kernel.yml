@@ -34,7 +34,7 @@ env:
 jobs:
   build:
     name: Build kernel (Kleaf canoe_perf + u9 dtbo)
-    if: ${{ !inputs.skip_build }}
+    if: ${{ !inputs.skip_build && !contains(github.event.head_commit.message, '[repack-only]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     steps:
@@ -141,9 +141,15 @@ jobs:
         id: base
         run: |
           mkdir -p base
-          if ! gh release download "$BASE_TAG" --repo "$GITHUB_REPOSITORY" -D base; then
+          if gh release download "$BASE_TAG" --repo "$GITHUB_REPOSITORY" -D base; then
+            echo "base images: release $BASE_TAG"
+          elif ls base-images/neo8-base.zip.part-* >/dev/null 2>&1; then
+            cat base-images/neo8-base.zip.part-* > base/neo8-base.zip
+            echo "$(cat base-images/neo8-base.zip.sha256)  base/neo8-base.zip" | sha256sum -c -
+            echo "base images: base-images/ in this branch"
+          else
             echo "ok=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Brak release '$BASE_TAG' z Twoimi obrazami (boot, vendor_boot, vendor_dlkm, system_dlkm, opcjonalnie dtbo). Wgraj je i uruchom workflow z 'skip_build'."
+            echo "::warning::Brak obrazów bazowych (release '$BASE_TAG' ani base-images/). Wgraj boot, vendor_boot, vendor_dlkm, system_dlkm (+ dtbo)."
             exit 0
           fi
           cd base
