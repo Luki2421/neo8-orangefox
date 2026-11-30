@@ -48,20 +48,21 @@ class SuperFlasher(private val log: (String) -> Unit, private val progress: (Lon
             .maxByOrNull { it[1].toLongOrNull() ?: 0 }?.let { it[0] to (it[1].toLongOrNull() ?: 0L) } else null
         val superSize = def?.superSize ?: superSizeIn
             ?: payloadGroup?.second?.takeIf { it > 0 }?.let { it + (4L shl 20) }?.also {
-                log(tr("super: rozmiar wyliczony z payload: grupa ${payloadGroup.first} + 4 MB = $it B", "super: size derived from payload: group ${payloadGroup.first} + 4 MB = $it B"))
+                log(tr("super: rozmiar wyliczony z payload: grupa ${payloadGroup.first} + 4 MB = $it B", "super: size derived from payload: group ${payloadGroup.first} + 4 MB = $it B", "super: размер из payload: группа ${payloadGroup.first} + 4 МБ = $it Б"))
             }
-            ?: throw IOException(tr("Brak super_def.json/super_groups.txt w folderze i nie podano rozmiaru super", "No super_def.json/super_groups.txt in the folder and no super size given"))
-        if (def != null) log(tr("super_def.json: super ${def.superSize} B, grupa ${def.group} ${def.groupMax} B", "super_def.json: super ${def.superSize} B, group ${def.group} ${def.groupMax} B"))
+            ?: throw IOException(tr("Brak super_def.json/super_groups.txt w folderze i nie podano rozmiaru super", "No super_def.json/super_groups.txt in the folder and no super size given", "В папке нет super_def.json/super_groups.txt и не указан размер super"))
+        if (def != null) log(tr("super_def.json: super ${def.superSize} B, grupa ${def.group} ${def.groupMax} B", "super_def.json: super ${def.superSize} B, group ${def.group} ${def.groupMax} B", "super_def.json: super ${def.superSize} Б, группа ${def.group} ${def.groupMax} Б"))
         val sys = File(folder, "SYSTEM")
         val images = imagesOverride ?: sys.listFiles { f -> f.isFile && f.name.endsWith(".img") && f.length() > 0 }.orEmpty()
             .associateBy { it.name.removeSuffix(".img") }
-        if (images.isEmpty()) throw IOException(tr("Brak obrazow w ${sys.path}", "No images in ${sys.path}"))
+        if (images.isEmpty()) throw IOException(tr("Brak obrazow w ${sys.path}", "No images in ${sys.path}", "Нет образов в ${sys.path}"))
         // obrazy musza byc surowe (RAW) - sparse zapisany wprost do super zepsulby system
         images.forEach { (n, f) ->
             val magic = f.inputStream().use { i -> ByteArray(4).also { i.read(it) } }
             if (magic.contentEquals(byteArrayOf(0x3A, 0xFF.toByte(), 0x26, 0xED.toByte())))
                 throw IOException(tr("$n.img jest w formacie sparse - potrzebny surowy obraz (rozpakuj OTA w tej aplikacji albo simg2img)",
-                    "$n.img is a sparse image - a raw image is required (extract the OTA in this app or use simg2img)"))
+                    "$n.img is a sparse image - a raw image is required (extract the OTA in this app or use simg2img)",
+                    "$n.img - sparse-образ, нужен raw-образ (распакуйте OTA в этом приложении или используйте simg2img)"))
         }
         var group = def?.group ?: "qti_dynamic_partitions"
         var groupMax = def?.groupMax ?: (superSize - (4L shl 20))
@@ -80,14 +81,16 @@ class SuperFlasher(private val log: (String) -> Unit, private val progress: (Lon
         val free = folder.usableSpace
         val need = images.values.sumOf { it.length() } + (64L shl 20)
         if (free < need) throw IOException(tr("Za malo miejsca: wolne ${free / (1 shl 30)} GB, potrzeba ${need / (1 shl 30) + 1} GB",
-            "Not enough storage: free ${free / (1 shl 30)} GB, need ${need / (1 shl 30) + 1} GB"))
+            "Not enough storage: free ${free / (1 shl 30)} GB, need ${need / (1 shl 30) + 1} GB",
+            "Недостаточно места: свободно ${free / (1 shl 30)} ГБ, нужно ${need / (1 shl 30) + 1} ГБ"))
         val out = File(File(folder, "SUPER"), "super.img")
         val tmp = File(out.parentFile, "super.img.part")
         SuperBuilder(log, progress).build(images, group, groupMax, superSize, tmp)
         out.delete(); if (!tmp.renameTo(out)) throw IOException("rename ${tmp.name}")
         writeScripts(folder, disableVbmeta)
         log(tr("super.img gotowy: ${out.length() / (1 shl 20)} MB (sparse) + skrypty flash_all.bat / flash_all.sh",
-            "super.img ready: ${out.length() / (1 shl 20)} MB (sparse) + scripts flash_all.bat / flash_all.sh"))
+            "super.img ready: ${out.length() / (1 shl 20)} MB (sparse) + scripts flash_all.bat / flash_all.sh",
+            "super.img готов: ${out.length() / (1 shl 20)} МБ (sparse) + скрипты flash_all.bat / flash_all.sh"))
         return out
     }
 

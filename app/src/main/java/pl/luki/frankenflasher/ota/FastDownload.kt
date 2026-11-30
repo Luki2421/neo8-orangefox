@@ -58,8 +58,8 @@ object FastDownload {
             val code = c.responseCode
             if (code == 206) return true
             if (code in 200..299) return false
-            throw IOException(tr("Pobieranie: HTTP $code", "Download: HTTP $code") +
-                if (code == 403 || code == 404 || code == 410) tr(" - link wygasl, Szukaj albo Wczytaj link ponownie", " - link expired, Search or Load link again") else "")
+            throw IOException(tr("Pobieranie: HTTP $code", "Download: HTTP $code", "Скачивание: HTTP $code") +
+                if (code == 403 || code == 404 || code == 410) tr(" - link wygasl, Szukaj albo Wczytaj link ponownie", " - link expired, Search or Load link again", " - ссылка устарела, выполните поиск или загрузите ссылку заново") else "")
         } finally { c.disconnect() }
     }
 
@@ -99,9 +99,10 @@ object FastDownload {
         val startBytes = got.get()
         if (pending.isEmpty()) { map.delete(); return true }
         val workers = minOf(threads, pending.size).coerceAtLeast(1)
-        val cn = if (threads >= THREADS_CN) tr(" (serwer w Chinach)", " (server in China)") else ""
+        val cn = if (threads >= THREADS_CN) tr(" (serwer w Chinach)", " (server in China)", " (сервер в Китае)") else ""
         log(tr("Pobieranie: $workers polaczen$cn, ${pending.size} z $n kawalkow po ${CHUNK shr 20} MB",
-            "Downloading: $workers connections$cn, ${pending.size} of $n chunks of ${CHUNK shr 20} MB"))
+            "Downloading: $workers connections$cn, ${pending.size} of $n chunks of ${CHUNK shr 20} MB",
+            "Скачивание: соединений $workers$cn, ${pending.size} из $n частей по ${CHUNK shr 20} МБ"))
         progress(startBytes, size)
         val next = AtomicInteger(0)
         val failed = AtomicReference<Throwable>()
@@ -132,12 +133,14 @@ object FastDownload {
         failed.get()?.let { throw it }
         val have = got.get()
         val secs = ((System.currentTimeMillis() - t0) / 1000.0).coerceAtLeast(0.001)
-        log(tr("Srednio %.1f MB/s".format((have - startBytes) / secs / (1 shl 20)), "Average %.1f MB/s".format((have - startBytes) / secs / (1 shl 20))))
+        log(tr("Srednio %.1f MB/s".format((have - startBytes) / secs / (1 shl 20)), "Average %.1f MB/s".format((have - startBytes) / secs / (1 shl 20)), "В среднем %.1f МБ/с".format((have - startBytes) / secs / (1 shl 20))))
         if (cancel()) throw InterruptedException(tr("Pobieranie przerwane - pobrano ${have / (1 shl 20)} z ${size / (1 shl 20)} MB, Pobierz wznowi brakujace kawalki",
-            "Download stopped - ${have / (1 shl 20)} of ${size / (1 shl 20)} MB, Download resumes the missing chunks"))
+            "Download stopped - ${have / (1 shl 20)} of ${size / (1 shl 20)} MB, Download resumes the missing chunks",
+            "Загрузка остановлена - ${have / (1 shl 20)} из ${size / (1 shl 20)} МБ, «Скачать» докачает недостающие части"))
         val missing = (0 until n).toSet() - readMap(map)
         if (missing.isNotEmpty()) throw IOException(tr("Brakuje ${missing.size} kawalkow - nacisnij Pobierz, aby dokonczyc",
-            "${missing.size} chunks missing - tap Download to finish"))
+            "${missing.size} chunks missing - tap Download to finish",
+            "${missing.size} частей не хватает - нажмите «Скачать», чтобы закончить"))
         map.delete()
         progress(size, size)
         return true
@@ -154,16 +157,17 @@ object FastDownload {
             if (url != failed) return url
             if (refresh == null || count >= MAX_REFRESH) throw ExpiredException()
             count++
-            log(tr("Link wygasl - pobieram nowy adres ($count)...", "Link expired - getting a new URL ($count)..."))
-            url = try { refresh.invoke(count).also { if (it == failed) throw IOException(tr("serwer zwrocil ten sam wygasly adres", "server returned the same expired URL")) } } catch (e: Exception) {
+            log(tr("Link wygasl - pobieram nowy adres ($count)...", "Link expired - getting a new URL ($count)...", "Ссылка устарела - получаю новый URL ($count)..."))
+            url = try { refresh.invoke(count).also { if (it == failed) throw IOException(tr("serwer zwrocil ten sam wygasly adres", "server returned the same expired URL", "сервер вернул тот же устаревший URL")) } } catch (e: Exception) {
                 throw broken ?: IOException(tr("link wygasl i nie udalo sie go odswiezyc (${e.message}) - Szukaj albo Wczytaj link ponownie, Pobierz wznowi",
-                    "link expired and could not be refreshed (${e.message}) - Search or Load link again, Download resumes"), e).also { broken = it }
+                    "link expired and could not be refreshed (${e.message}) - Search or Load link again, Download resumes",
+                    "ссылка устарела и не удалось её обновить (${e.message}) - выполните поиск или загрузите ссылку заново, «Скачать» продолжит"), e).also { broken = it }
             }
             return url
         }
     }
 
-    private class ExpiredException : IOException(tr("link wygasl, Szukaj albo Wczytaj link ponownie", "link expired, Search or Load link again"))
+    private class ExpiredException : IOException(tr("link wygasl, Szukaj albo Wczytaj link ponownie", "link expired, Search or Load link again", "ссылка устарела, выполните поиск или загрузите ссылку заново"))
 
     /** Jeden kawalek; ponawianie od miejsca zerwania (5 prob). false = przerwane przez [cancel]. */
     private fun fetchChunk(link: Link, ch: FileChannel, i: Int, size: Long, buf: ByteArray, cancel: () -> Boolean, got: AtomicLong, report: () -> Unit): Boolean {
@@ -182,11 +186,11 @@ object FastDownload {
                 val code = c.responseCode
                 if (code == 403 || code == 404 || code == 410) {
                     try { link.renew(url) } catch (e: ExpiredException) {
-                        throw IOException(tr("HTTP $code przy kawalku $i - ", "HTTP $code for chunk $i - ") + e.message)
+                        throw IOException(tr("HTTP $code przy kawalku $i - ", "HTTP $code for chunk $i - ", "HTTP $code для части $i - ") + e.message)
                     }
                     continue
                 }
-                if (code != 206) throw IOException(tr("HTTP $code przy kawalku $i", "HTTP $code for chunk $i"))
+                if (code != 206) throw IOException(tr("HTTP $code przy kawalku $i", "HTTP $code for chunk $i", "HTTP $code для части $i"))
                 val cr = c.getHeaderField("Content-Range")
                 if (cr != null && !cr.startsWith("bytes $pos-")) throw IOException("Content-Range: $cr")
                 c.inputStream.use { ins ->
@@ -203,7 +207,7 @@ object FastDownload {
                         attempt = 0
                     }
                 }
-                if (pos < end) throw IOException(tr("Polaczenie zerwane", "Connection dropped"))
+                if (pos < end) throw IOException(tr("Polaczenie zerwane", "Connection dropped", "Соединение прервано"))
             } catch (e: IOException) {
                 if (e.message?.contains("link wygasl") == true || e.message?.contains("link expired") == true) throw e
                 // Serwer CDN z adresu przestal istniec w DNS (log: "Unable to resolve host gauss-compota-c-in...") -

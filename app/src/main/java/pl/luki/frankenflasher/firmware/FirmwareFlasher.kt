@@ -47,7 +47,7 @@ class FirmwareFlasher(
                 last = e
                 val usb = e is java.io.IOException || (e.message ?: "").contains("USB") || (e.message ?: "").contains("timeout")
                 if (e is DeviceHungException || !usb || attempt == 3) throw e
-                log(tr("$what: blad (${e.message}) - ponowne polaczenie i proba ${attempt + 1}/3", "$what: error (${e.message}) - reconnecting, attempt ${attempt + 1}/3"))
+                log(tr("$what: blad (${e.message}) - ponowne polaczenie i proba ${attempt + 1}/3", "$what: error (${e.message}) - reconnecting, attempt ${attempt + 1}/3", "$what: ошибка (${e.message}) - переподключение, попытка ${attempt + 1}/3"))
                 fb = reconnect(120_000)
                 ensureAlive(what)
             }
@@ -59,8 +59,8 @@ class FirmwareFlasher(
     private fun ensureAlive(what: String) {
         try { fb.getVar("product") } catch (e: Exception) {
             throw DeviceHungException(
-                tr("Drugi telefon nie odpowiada po bledzie przy $what (${e.message}). PRZERWANO. ", "Second phone not responding after error at $what (${e.message}). ABORTED. ") +
-                tr("Przytrzymaj Vol- + Power, wejdz do bootloadera i uruchom flash od nowa (nie uruchamiaj systemu).", "Hold Vol- + Power, enter bootloader and start the flash again (do not boot the system).")
+                tr("Drugi telefon nie odpowiada po bledzie przy $what (${e.message}). PRZERWANO. ", "Second phone not responding after error at $what (${e.message}). ABORTED. ", "Второй телефон не отвечает после ошибки на $what (${e.message}). ПРЕРВАНО. ") +
+                tr("Przytrzymaj Vol- + Power, wejdz do bootloadera i uruchom flash od nowa (nie uruchamiaj systemu).", "Hold Vol- + Power, enter bootloader and start the flash again (do not boot the system).", "Зажмите Громкость- + Питание, войдите в bootloader и запустите прошивку заново (не загружайте систему).")
             )
         }
     }
@@ -71,13 +71,13 @@ class FirmwareFlasher(
         if (opt.useSuperImage && superImg != null) { runSuper(superImg); return }
         // Jak FFF: wszystko w fastbootd
         if (fb.getVar("is-userspace").trim() != "yes") {
-            step(tr("Restart do fastbootd", "Rebooting to fastbootd"))
+            step(tr("Restart do fastbootd", "Rebooting to fastbootd", "Перезагрузка в fastbootd"))
             fb.command("reboot-fastboot", 30_000)
             fb = reconnect(180_000)
-            if (fb.getVar("is-userspace").trim() != "yes") throw FastbootException(tr("Urzadzenie nie jest w fastbootd", "Device is not in fastbootd"))
+            if (fb.getVar("is-userspace").trim() != "yes") throw FastbootException(tr("Urzadzenie nie jest w fastbootd", "Device is not in fastbootd", "Устройство не в fastbootd"))
         }
-        try { fb.command("snapshot-update:cancel", 60_000); log(tr("snapshot-update: anulowano", "snapshot-update: cancelled")) } catch (_: Exception) {}
-        try { log("fastbootd max-download-size: ${fb.maxDownloadSize() / (1 shl 20)} MB (" + tr("czesci po", "pieces of") + " ${Fastboot.PIECE_LIMIT / (1 shl 20)} MB)") } catch (_: Exception) {}
+        try { fb.command("snapshot-update:cancel", 60_000); log(tr("snapshot-update: anulowano", "snapshot-update: cancelled", "snapshot-update: отменено")) } catch (_: Exception) {}
+        try { log("fastbootd max-download-size: ${fb.maxDownloadSize() / (1 shl 20)} MB (" + tr("czesci po", "pieces of", "части по") + " ${Fastboot.PIECE_LIMIT / (1 shl 20)} MB)") } catch (_: Exception) {}
         val current = fb.getVar("current-slot").trim().removePrefix("_").ifEmpty { "a" }
         switching = opt.switchSlot && (current == "a" || current == "b")
         val slot = when {
@@ -87,19 +87,19 @@ class FirmwareFlasher(
         }
         if (switching) {
             // Jak FFF TrySwitchToOppositeSlotAsync: usun -cow, set_active na drugi slot, wszystko na niego.
-            step(tr("Przelaczanie slotu $current -> $slot", "Switching slot $current -> $slot"))
-            log(tr("== Przelaczanie slotu: $current -> $slot (jak FFF) ==", "== Switching slot: $current -> $slot (like FFF) =="))
+            step(tr("Przelaczanie slotu $current -> $slot", "Switching slot $current -> $slot", "Переключение слота $current -> $slot"))
+            log(tr("== Przelaczanie slotu: $current -> $slot (jak FFF) ==", "== Switching slot: $current -> $slot (like FFF) ==", "== Переключение слота: $current -> $slot (как FFF) =="))
             try {
                 val cows = fb.getVarAll().mapNotNull { Regex("""is-logical:([^:]+-cow):\s*yes""").find(it)?.groupValues?.get(1) }
-                for (c in cows) try { fb.command("delete-logical-partition:$c", 60_000); log(tr("usunieto $c", "deleted $c")) } catch (_: Exception) {}
+                for (c in cows) try { fb.command("delete-logical-partition:$c", 60_000); log(tr("usunieto $c", "deleted $c", "удалён $c")) } catch (_: Exception) {}
             } catch (_: Exception) {}
             fb.command("set_active:$slot", 30_000)
             if (opt.freeOldSlotFirst) {
-                log(tr("aktywny slot: $slot - usuwam partycje logiczne slotu $current (miejsce w super)", "active slot: $slot - deleting logical partitions of slot $current (space in super)"))
+                log(tr("aktywny slot: $slot - usuwam partycje logiczne slotu $current (miejsce w super)", "active slot: $slot - deleting logical partitions of slot $current (space in super)", "активный слот: $slot - удаляю логические разделы слота $current (место в super)"))
                 freeSlot(fb, current)
-            } else log(tr("aktywny slot: $slot - partycje wgrywane na slot $slot, slot $current zostaje nietkniety", "active slot: $slot - flashing to slot $slot, slot $current left untouched"))
+            } else log(tr("aktywny slot: $slot - partycje wgrywane na slot $slot, slot $current zostaje nietkniety", "active slot: $slot - flashing to slot $slot, slot $current left untouched", "активный слот: $slot - прошивка в слот $slot, слот $current не тронут"))
         } else {
-            log(if (opt.bothSlots) tr("== Fizyczne: oba sloty, logiczne: slot a ==", "== Physical: both slots, logical: slot a ==") else tr("== Slot docelowy: $slot ==", "== Target slot: $slot =="))
+            log(if (opt.bothSlots) tr("== Fizyczne: oba sloty, logiczne: slot a ==", "== Physical: both slots, logical: slot a ==", "== Физические: оба слота, логические: слот a ==") else tr("== Slot docelowy: $slot ==", "== Target slot: $slot ==", "== Целевой слот: $slot =="))
         }
 
         // ---- partycje fizyczne ----
@@ -109,22 +109,22 @@ class FirmwareFlasher(
         if (opt.flashModem) fw["MODEM"].forEach { phys += it to false }
         fw["BOOTLOADER"].sortedBy { if (it.base.startsWith("vbmeta")) 1 else 0 }.forEach { phys += it to true }
         phys.forEachIndexed { i, (img, fatal) ->
-            step(tr("Fizyczne ${i + 1}/${phys.size}: ${img.name}", "Physical ${i + 1}/${phys.size}: ${img.name}"))
+            step(tr("Fizyczne ${i + 1}/${phys.size}: ${img.name}", "Physical ${i + 1}/${phys.size}: ${img.name}", "Физический ${i + 1}/${phys.size}: ${img.name}"))
             flashPhysical(img, slot, fatal)
         }
 
         val superEmpty = fw["SUPER"].firstOrNull { it.name.equals("super_empty.img", true) }
         if (opt.useSuperEmpty && superEmpty != null && !switching) {
-            step(tr("super_empty.img -> nowy uklad super", "super_empty.img -> new super layout"))
+            step(tr("super_empty.img -> nowy uklad super", "super_empty.img -> new super layout", "super_empty.img -> новая разметка super"))
             retry("super_empty") { it.downloadThen(superEmpty, "update-super:super:wipe", 180_000, progress) }
-            log(tr("super: uklad wyczyszczony z super_empty.img", "super: layout wiped with super_empty.img"))
+            log(tr("super: uklad wyczyszczony z super_empty.img", "super: layout wiped with super_empty.img", "super: разметка стёрта через super_empty.img"))
         } else {
             val other = if (slot == "a") "b" else "a"
             val logical = fb.getVarAll().mapNotNull { Regex("""is-logical:([^:]+):\s*yes""").find(it)?.groupValues?.get(1) }.toSet()
             for (p in logical.sorted()) {
                 if (p.endsWith("-cow") || (opt.deleteOtherSlot && !switching && p.endsWith("_$other"))) {
-                    try { fb.command("delete-logical-partition:$p", 60_000); log(tr("usunieto $p", "deleted $p")) }
-                    catch (e: Exception) { log(tr("nie usunieto $p: ${e.message}", "not deleted $p: ${e.message}")) }
+                    try { fb.command("delete-logical-partition:$p", 60_000); log(tr("usunieto $p", "deleted $p", "удалён $p")) }
+                    catch (e: Exception) { log(tr("nie usunieto $p: ${e.message}", "not deleted $p: ${e.message}", "не удалён $p: ${e.message}")) }
                 }
             }
         }
@@ -138,7 +138,7 @@ class FirmwareFlasher(
                 try { prepareLogical(f, target, size) } catch (e: FastbootException) {
                     if (!switching || freedOldSlot) throw e
                     // Brak miejsca w super na oba sloty - zwolnij stary slot i sprobuj jeszcze raz
-                    log(tr("$target: ${e.message} - brak miejsca w super, usuwam partycje slotu $current", "$target: ${e.message} - no space in super, deleting slot $current partitions"))
+                    log(tr("$target: ${e.message} - brak miejsca w super, usuwam partycje slotu $current", "$target: ${e.message} - no space in super, deleting slot $current partitions", "$target: ${e.message} - нет места в super, удаляю разделы слота $current"))
                     freeSlot(f, current)
                     prepareLogical(f, target, size)
                 }
@@ -149,14 +149,14 @@ class FirmwareFlasher(
         if (opt.wipeData) {
             // odpowiednik fastboot -w: po pustym metadata/userdata system sam je sformatuje przy starcie
             for (p in listOf("metadata", "userdata")) {
-                step(tr("Czyszczenie $p", "Wiping $p"))
-                try { fb.command("erase:$p", 10 * 60_000); log(tr("wyczyszczono $p", "wiped $p")) }
-                catch (e: Exception) { log(tr("UWAGA: nie wyczyszczono $p - ${e.message}", "WARNING: $p not wiped - ${e.message}")) }
+                step(tr("Czyszczenie $p", "Wiping $p", "Стирание $p"))
+                try { fb.command("erase:$p", 10 * 60_000); log(tr("wyczyszczono $p", "wiped $p", "стёрт $p")) }
+                catch (e: Exception) { log(tr("UWAGA: nie wyczyszczono $p - ${e.message}", "WARNING: $p not wiped - ${e.message}", "ВНИМАНИЕ: $p не стёрт - ${e.message}")) }
             }
         }
 
         if (deferred.isNotEmpty()) {
-            step(tr("Restart do bootloadera (${deferred.size} partycji)", "Rebooting to bootloader (${deferred.size} partitions)"))
+            step(tr("Restart do bootloadera (${deferred.size} partycji)", "Rebooting to bootloader (${deferred.size} partitions)", "Перезагрузка в bootloader (разделов: ${deferred.size})"))
             fb.command("reboot-bootloader", 30_000)
             fb = reconnect(180_000)
             log("== Bootloader: ${deferred.joinToString { it.second }} ==")
@@ -164,21 +164,21 @@ class FirmwareFlasher(
                 try { retry(target) { it.flash(target, src, progress) } }
                 catch (e: Exception) {
                     if (e is DeviceHungException) throw e
-                    log(tr("UWAGA: nie wgrano $target - ${e.message}", "WARNING: $target not flashed - ${e.message}"))
+                    log(tr("UWAGA: nie wgrano $target - ${e.message}", "WARNING: $target not flashed - ${e.message}", "ВНИМАНИЕ: $target не прошит - ${e.message}"))
                 }
             }
         }
 
         if (!switching && opt.bothSlots && current != "a") {
-            try { fb.command("set_active:a", 30_000); log(tr("aktywny slot: a", "active slot: a")) } catch (e: Exception) { log("UWAGA: set_active:a - ${e.message}") }
+            try { fb.command("set_active:a", 30_000); log(tr("aktywny slot: a", "active slot: a", "активный слот: a")) } catch (e: Exception) { log("UWAGA: set_active:a - ${e.message}") }
         }
 
         if (opt.rebootAtEnd) {
-            step(tr("Restart do systemu", "Rebooting to system"))
+            step(tr("Restart do systemu", "Rebooting to system", "Перезагрузка в систему"))
             fb.command("reboot", 30_000)
         }
-        step(tr("Gotowe", "Done"))
-        log(tr("== FLASH ZAKONCZONY ==", "== FLASH COMPLETE =="))
+        step(tr("Gotowe", "Done", "Готово"))
+        log(tr("== FLASH ZAKONCZONY ==", "== FLASH COMPLETE ==", "== ПРОШИВКА ЗАВЕРШЕНА =="))
     }
 
     private var switching = false
@@ -189,14 +189,15 @@ class FirmwareFlasher(
      */
     private fun runSuper(superImg: DocImage) {
         if (fb.getVar("is-userspace").trim() != "yes") {
-            step(tr("Restart do fastbootd", "Rebooting to fastbootd"))
+            step(tr("Restart do fastbootd", "Rebooting to fastbootd", "Перезагрузка в fastbootd"))
             fb.command("reboot-fastboot", 30_000)
             fb = reconnect(180_000)
-            if (fb.getVar("is-userspace").trim() != "yes") throw FastbootException(tr("Urzadzenie nie jest w fastbootd", "Device is not in fastbootd"))
+            if (fb.getVar("is-userspace").trim() != "yes") throw FastbootException(tr("Urzadzenie nie jest w fastbootd", "Device is not in fastbootd", "Устройство не в fastbootd"))
         }
-        try { fb.command("snapshot-update:cancel", 60_000); log(tr("snapshot-update: anulowano", "snapshot-update: cancelled")) } catch (_: Exception) {}
+        try { fb.command("snapshot-update:cancel", 60_000); log(tr("snapshot-update: anulowano", "snapshot-update: cancelled", "snapshot-update: отменено")) } catch (_: Exception) {}
         log(tr("== Super flasher (jak FFF): fastbootd, partycje fizyczne na oba sloty, na koniec super.img ==",
-            "== Super flasher (like FFF): fastbootd, physical partitions to both slots, super.img last =="))
+            "== Super flasher (like FFF): fastbootd, physical partitions to both slots, super.img last ==",
+            "== Super flasher (как FFF): fastbootd, физические разделы в оба слота, super.img в конце =="))
         try {
             val dev = fb.getVar("partition-size:super").trim()
             val devSize = if (dev.startsWith("0x", true)) dev.substring(2).toLong(16) else dev.toLong()
@@ -206,10 +207,11 @@ class FirmwareFlasher(
                 val bb = java.nio.ByteBuffer.wrap(h).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                 (bb.getInt(16).toLong() and 0xFFFFFFFFL) * bb.getInt(12)
             }
-            log("super: " + tr("telefon", "phone") + " ${devSize / (1 shl 20)} MB, super.img ${imgSize / (1 shl 20)} MB")
+            log("super: " + tr("telefon", "phone", "телефон") + " ${devSize / (1 shl 20)} MB, super.img ${imgSize / (1 shl 20)} MB")
             if (imgSize != devSize) throw FastbootException(tr(
                 "Rozmiar super.img (${imgSize}) rozny od partycji super w telefonie (${devSize}) - to OTA innego modelu?",
-                "super.img size (${imgSize}) differs from the phone's super partition (${devSize}) - OTA for another model?"))
+                "super.img size (${imgSize}) differs from the phone's super partition (${devSize}) - OTA for another model?",
+                "Размер super.img (${imgSize}) отличается от раздела super на телефоне (${devSize}) - OTA для другой модели?"))
         } catch (e: FastbootException) { throw e } catch (_: Exception) {}
         val phys = ArrayList<Pair<DocImage, Boolean>>()
         if (opt.flashCritical) fw["CRITICAL"].forEach { phys += it to false }
@@ -218,37 +220,37 @@ class FirmwareFlasher(
         fw["BOOTLOADER"].sortedBy { if (it.base.startsWith("vbmeta")) 1 else 0 }.forEach { phys += it to true }
         switching = false
         phys.forEachIndexed { i, (img, fatal) ->
-            step(tr("Fizyczne ${i + 1}/${phys.size}: ${img.name}", "Physical ${i + 1}/${phys.size}: ${img.name}"))
+            step(tr("Fizyczne ${i + 1}/${phys.size}: ${img.name}", "Physical ${i + 1}/${phys.size}: ${img.name}", "Физический ${i + 1}/${phys.size}: ${img.name}"))
             flashPhysical(img, "a", fatal)
         }
         step("super.img")
         retry("super") { it.flash("super", superImg, progress) }
         if (deferred.isNotEmpty()) {
-            step(tr("Restart do bootloadera (${deferred.size} partycji)", "Rebooting to bootloader (${deferred.size} partitions)"))
+            step(tr("Restart do bootloadera (${deferred.size} partycji)", "Rebooting to bootloader (${deferred.size} partitions)", "Перезагрузка в bootloader (разделов: ${deferred.size})"))
             fb.command("reboot-bootloader", 30_000)
             fb = reconnect(180_000)
             log("== Bootloader: ${deferred.joinToString { it.second }} ==")
             for ((src, target) in deferred) {
                 try { retry(target) { it.flash(target, src, progress) } }
-                catch (e: Exception) { if (e is DeviceHungException) throw e; log(tr("UWAGA: nie wgrano $target - ${e.message}", "WARNING: $target not flashed - ${e.message}")) }
+                catch (e: Exception) { if (e is DeviceHungException) throw e; log(tr("UWAGA: nie wgrano $target - ${e.message}", "WARNING: $target not flashed - ${e.message}", "ВНИМАНИЕ: $target не прошит - ${e.message}")) }
             }
         }
-        try { fb.command("set_active:a", 30_000); log(tr("aktywny slot: a", "active slot: a")) } catch (e: Exception) { log("set_active:a - ${e.message}") }
+        try { fb.command("set_active:a", 30_000); log(tr("aktywny slot: a", "active slot: a", "активный слот: a")) } catch (e: Exception) { log("set_active:a - ${e.message}") }
         if (opt.wipeData) for (p in listOf("metadata", "userdata")) {
-            step(tr("Czyszczenie $p", "Wiping $p"))
-            try { fb.command("erase:$p", 10 * 60_000); log(tr("wyczyszczono $p", "wiped $p")) }
-            catch (e: Exception) { log(tr("UWAGA: nie wyczyszczono $p - ${e.message}", "WARNING: $p not wiped - ${e.message}")) }
+            step(tr("Czyszczenie $p", "Wiping $p", "Стирание $p"))
+            try { fb.command("erase:$p", 10 * 60_000); log(tr("wyczyszczono $p", "wiped $p", "стёрт $p")) }
+            catch (e: Exception) { log(tr("UWAGA: nie wyczyszczono $p - ${e.message}", "WARNING: $p not wiped - ${e.message}", "ВНИМАНИЕ: $p не стёрт - ${e.message}")) }
         }
-        if (opt.rebootAtEnd) { step(tr("Restart do systemu", "Rebooting to system")); fb.command("reboot", 30_000) }
-        step(tr("Gotowe", "Done"))
-        log(tr("== FLASH ZAKONCZONY ==", "== FLASH COMPLETE =="))
+        if (opt.rebootAtEnd) { step(tr("Restart do systemu", "Rebooting to system", "Перезагрузка в систему")); fb.command("reboot", 30_000) }
+        step(tr("Gotowe", "Done", "Готово"))
+        log(tr("== FLASH ZAKONCZONY ==", "== FLASH COMPLETE ==", "== ПРОШИВКА ЗАВЕРШЕНА =="))
     }
 
     private var freedOldSlot = false
 
     private fun prepareLogical(f: Fastboot, target: String, size: Long) {
         if (f.isLogical(target)) f.command("resize-logical-partition:$target:$size", 180_000)
-        else { f.command("create-logical-partition:$target:$size", 180_000); log(tr("utworzono $target", "created $target")) }
+        else { f.command("create-logical-partition:$target:$size", 180_000); log(tr("utworzono $target", "created $target", "создан $target")) }
     }
 
     private fun freeSlot(f: Fastboot, s: String) {
@@ -258,7 +260,7 @@ class FirmwareFlasher(
         for (p in parts.filter { it.endsWith("_$s") }) {
             try { f.command("delete-logical-partition:$p", 60_000); del += p } catch (_: Exception) {}
         }
-        log(tr("usunieto ${del.size} partycji slotu $s", "deleted ${del.size} partitions of slot $s") + if (del.isNotEmpty()) ": ${del.joinToString()}" else "")
+        log(tr("usunieto ${del.size} partycji slotu $s", "deleted ${del.size} partitions of slot $s", "удалено ${del.size} разделов слота $s") + if (del.isNotEmpty()) ": ${del.joinToString()}" else "")
     }
 
     private fun flashPhysical(img: DocImage, slot: String, fatal: Boolean) {
@@ -276,11 +278,11 @@ class FirmwareFlasher(
                 if (e is DeviceHungException) throw e
                 if ((e.message ?: "").contains("not permitted", true)) {
                     deferred += src to target
-                    log(tr("$target zablokowana w fastbootd - wgram ja na koncu w bootloaderze", "$target locked in fastbootd - will flash it in bootloader at the end"))
+                    log(tr("$target zablokowana w fastbootd - wgram ja na koncu w bootloaderze", "$target locked in fastbootd - will flash it in bootloader at the end", "$target заблокирован в fastbootd - будет прошит в bootloader в конце"))
                     continue
                 }
                 if (fatal) throw e
-                log(tr("UWAGA: pominieto $target - ${e.message}", "WARNING: skipped $target - ${e.message}"))
+                log(tr("UWAGA: pominieto $target - ${e.message}", "WARNING: skipped $target - ${e.message}", "ВНИМАНИЕ: пропущен $target - ${e.message}"))
             }
         }
     }
@@ -289,11 +291,11 @@ class FirmwareFlasher(
     private fun patchVbmeta(img: DocImage): ImageSource {
         val data = img.open().use { it.readBytes() }
         if (data.size < 124 || String(data, 0, 4, Charsets.US_ASCII) != "AVB0") {
-            log(tr("${img.name}: brak naglowka AVB0 - wgrywam bez zmian", "${img.name}: no AVB0 header - flashing unchanged"))
+            log(tr("${img.name}: brak naglowka AVB0 - wgrywam bez zmian", "${img.name}: no AVB0 header - flashing unchanged", "${img.name}: нет заголовка AVB0 - прошиваю без изменений"))
             return img
         }
         data[123] = (data[123].toInt() or 0x03).toByte()
-        log(tr("${img.name}: weryfikacja wylaczona (flagi AVB = 3)", "${img.name}: verification disabled (AVB flags = 3)"))
+        log(tr("${img.name}: weryfikacja wylaczona (flagi AVB = 3)", "${img.name}: verification disabled (AVB flags = 3)", "${img.name}: проверка отключена (флаги AVB = 3)"))
         return BytesImage(img.name, data)
     }
 }

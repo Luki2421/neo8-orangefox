@@ -61,7 +61,8 @@ class HybridZip(private val log: (String) -> Unit, private val progress: (Long, 
         val need = phys.sumOf { it.second.length() } + st.images.values.sumOf { it.length() } + 256 * MB
         if (out.parentFile!!.usableSpace < need) throw IOException(tr(
             "Za malo miejsca na ZIP: wolne ${out.parentFile!!.usableSpace / (1 shl 30)} GB, potrzeba ${need / (1 shl 30) + 1} GB",
-            "Not enough storage for ZIP: free ${out.parentFile!!.usableSpace / (1 shl 30)} GB, need ${need / (1 shl 30) + 1} GB"))
+            "Not enough storage for ZIP: free ${out.parentFile!!.usableSpace / (1 shl 30)} GB, need ${need / (1 shl 30) + 1} GB",
+            "Недостаточно места для ZIP: свободно ${out.parentFile!!.usableSpace / (1 shl 30)} ГБ, нужно ${need / (1 shl 30) + 1} ГБ"))
 
         // --- wpisy ---
         val entries = ArrayList<Entry>()
@@ -118,7 +119,8 @@ class HybridZip(private val log: (String) -> Unit, private val progress: (Long, 
         out.delete()
         if (!tmp.renameTo(out)) throw IOException("rename ${tmp.name}")
         log(tr("Hybrid ZIP gotowy: ${out.path} (${out.length() / MB} MB, ${entries.size} plikow)",
-            "Hybrid ZIP ready: ${out.path} (${out.length() / MB} MB, ${entries.size} files)"))
+            "Hybrid ZIP ready: ${out.path} (${out.length() / MB} MB, ${entries.size} files)",
+            "Гибридный ZIP готов: ${out.path} (${out.length() / MB} МБ, файлов: ${entries.size})"))
         return out
     }
 

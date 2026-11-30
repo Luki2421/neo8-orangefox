@@ -99,11 +99,11 @@ class MainActivity : Activity() {
                     if (l != null) l.countDown()
                     else if (busy) Unit
                     else if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) && dev != null) openDevice(dev)
-                    else log(tr("Brak zgody na dostep USB", "USB permission denied"))
+                    else log(tr("Brak zgody na dostep USB", "USB permission denied", "Нет разрешения USB"))
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     if (dev != null && dev.deviceName == transport?.device?.deviceName && !busy) {
-                        log(tr("Urzadzenie odlaczone", "Device disconnected"))
+                        log(tr("Urzadzenie odlaczone", "Device disconnected", "Устройство отключено"))
                         closeDevice()
                     }
                 }
@@ -113,9 +113,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        prefs.getString("lang", null)?.let { I18n.en = it == "en" }
-        UsbFastbootTransport.onAsyncDisabled = { log(tr("USB: szybki zapis wylaczony ($it) - zwykly tryb", "USB: fast write disabled ($it) - normal mode")) }
-        UsbFastbootTransport.onChunkDowngrade = { log(tr("USB: kontroler odrzucil duza paczke, przechodze na ${it / 1024} KB", "USB: controller rejected large packet, switching to ${it / 1024} KB")) }
+        prefs.getString("lang", null)?.let { I18n.lang = it }
+        UsbFastbootTransport.onAsyncDisabled = { log(tr("USB: szybki zapis wylaczony ($it) - zwykly tryb", "USB: fast write disabled ($it) - normal mode", "USB: быстрая запись отключена ($it) - обычный режим")) }
+        UsbFastbootTransport.onChunkDowngrade = { log(tr("USB: kontroler odrzucil duza paczke, przechodze na ${it / 1024} KB", "USB: controller rejected large packet, switching to ${it / 1024} KB", "USB: контроллер отклонил большой пакет, переключаюсь на ${it / 1024} КБ")) }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         logFile = try {
             val dir = java.io.File(getExternalFilesDir(null), "logs").apply { mkdirs() }
@@ -134,9 +134,10 @@ class MainActivity : Activity() {
             val r = Dt2w.apply(this)
             Dt2w.watch(this)
             log(tr("Dotknij dwukrotnie, by wybudzic (ten telefon): przelacznik ${if (r.on) "wlaczony" else "wylaczony"}, panel: ${if (r.ok) "ustawiony" else "BLAD"} (${r.detail}; domena ${Dt2w.domain()})",
-                "Double tap to wake (this phone): switch ${if (r.on) "on" else "off"}, panel: ${if (r.ok) "set" else "ERROR"} (${r.detail}; domain ${Dt2w.domain()})"))
+                "Double tap to wake (this phone): switch ${if (r.on) "on" else "off"}, panel: ${if (r.ok) "set" else "ERROR"} (${r.detail}; domain ${Dt2w.domain()})",
+                "Двойное касание для пробуждения (этот телефон): переключатель ${if (r.on) "включён" else "выключен"}, панель: ${if (r.ok) "настроена" else "ОШИБКА"} (${r.detail}; домен ${Dt2w.domain()})"))
         }
-        log(tr("Podlacz drugi telefon w trybie fastboot (lub fastbootd) i nacisnij Polacz.", "Connect the second phone in fastboot (or fastbootd) mode and tap Connect."))
+        log(tr("Podlacz drugi telefon w trybie fastboot (lub fastbootd) i nacisnij Polacz.", "Connect the second phone in fastboot (or fastbootd) mode and tap Connect.", "Подключите второй телефон в режиме fastboot (или fastbootd) и нажмите «Подключить»."))
         handleIntent(intent)
     }
 
@@ -166,9 +167,9 @@ class MainActivity : Activity() {
     private lateinit var connDot: android.view.View
 
     private fun setConn(connected: Boolean, name: String? = null) = runOnUiThread {
-        status.text = if (connected) (name ?: tr("Polaczono", "Connected")) else tr("Nie polaczono", "Not connected")
+        status.text = if (connected) (name ?: tr("Polaczono", "Connected", "Подключено")) else tr("Nie polaczono", "Not connected", "Не подключено")
         (connDot.background as android.graphics.drawable.GradientDrawable).setColor(if (connected) Ui.OK else Ui.MUTED)
-        if (!connected) slotChip.text = tr("Slot -", "Slot -")
+        if (!connected) slotChip.text = tr("Slot -", "Slot -", "Слот -")
     }
 
     private fun buildUi() {
@@ -193,12 +194,12 @@ class MainActivity : Activity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD); setPadding(ui.dp(14), 0, 0, 0)
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         head.addView(TextView(this).apply {
-            text = BuildConfigCompat.version(this@MainActivity) + "  ·  " + (if (I18n.en) "EN" else "PL")
+            text = BuildConfigCompat.version(this@MainActivity) + "  ·  " + I18n.lang.uppercase()
             textSize = 13f; setTextColor(Ui.TEXT2); setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8))
             background = ui.glass(14f, alphaTop = 20, alphaBottom = 8)
             setOnClickListener {
-                I18n.en = !I18n.en
-                prefs.edit().putString("lang", if (I18n.en) "en" else "pl").apply()
+                I18n.lang = I18n.next()
+                prefs.edit().putString("lang", I18n.lang).apply()
                 recreate()
             }
         })
@@ -220,7 +221,7 @@ class MainActivity : Activity() {
         slotChip = TextView(this).apply { textSize = 13.5f; setTextColor(Ui.TEXT2); isSingleLine = true; text = "Slot -" }
         strip.addView(slotChip, LinearLayout.LayoutParams(0, WRAP_CONTENT, 0.8f))
         strip.addView(divider(), LinearLayout.LayoutParams(ui.dp(1), ui.dp(22)).apply { marginEnd = ui.dp(12) })
-        stateChip = TextView(this).apply { textSize = 13.5f; setTextColor(Ui.TEXT2); isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END; text = tr("Gotowy", "Ready") }
+        stateChip = TextView(this).apply { textSize = 13.5f; setTextColor(Ui.TEXT2); isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END; text = tr("Gotowy", "Ready", "Готово") }
         strip.addView(stateChip, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         root.addView(strip, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(ui.dp(16), 0, ui.dp(16), ui.dp(4)) })
         setConn(false)
@@ -233,146 +234,151 @@ class MainActivity : Activity() {
 
         // Strona 1: Fastboot
         val p1 = pages[0]
-        p1.addView(ui.title("Fastboot", tr("Drugi telefon przez kabel OTG", "Second phone over OTG cable")))
-        val cConn = ui.card(p1, tr("Polaczenie", "Connection"))
-        ui.row(cConn, ui.button(tr("Polacz", "Connect"), B, ::connect))
+        p1.addView(ui.title("Fastboot", tr("Drugi telefon przez kabel OTG", "Second phone over OTG cable", "Второй телефон по кабелю OTG")))
+        val cConn = ui.card(p1, tr("Polaczenie", "Connection", "Подключение"))
+        ui.row(cConn, ui.button(tr("Polacz", "Connect", "Подключить"), B, ::connect))
         ui.row(cConn, ui.button("Info", G, ::info), ui.button("getvar all", G, ::getvarAll))
-        val cReb = ui.card(p1, tr("Restart", "Reboot"))
+        val cReb = ui.card(p1, tr("Restart", "Reboot", "Перезагрузка"))
         ui.row(cReb, ui.button("fastbootd", G) { simple("reboot-fastboot", true) }, ui.button("bootloader", G) { simple("reboot-bootloader", true) })
         ui.row(cReb, ui.button("system", G) { simple("reboot", true) }, ui.button("recovery", G) { simple("reboot-recovery", true) })
-        val cSelf = ui.card(p1, tr("Restart tego telefonu (root)", "Reboot this phone (root)"))
+        val cSelf = ui.card(p1, tr("Restart tego telefonu (root)", "Reboot this phone (root)", "Перезагрузить этот телефон (root)"))
         ui.row(cSelf, ui.button("recovery", G) { selfReboot("recovery") }, ui.button("bootloader", G) { selfReboot("bootloader") })
         ui.row(cSelf, ui.button("fastbootd", G) { selfReboot("fastboot") }, ui.button("system", G) { selfReboot("") })
-        val cSlot = ui.card(p1, tr("Aktywny slot", "Active slot"))
+        val cSlot = ui.card(p1, tr("Aktywny slot", "Active slot", "Активный слот"))
         ui.row(cSlot, ui.button("Slot A", G) { simple("set_active:a", false) }, ui.button("Slot B", G) { simple("set_active:b", false) })
-        val cImg = ui.card(p1, tr("Pojedynczy obraz", "Single image"))
-        cImg.addView(ui.sectionLabel(tr("1. Partycja", "1. Partition")).apply { setPadding(0, 0, 0, ui.dp(4)) })
-        partEdit = ui.input(tr("np. boot_a - wybierz z listy albo wpisz", "e.g. boot_a - pick from list or type"))
+        val cImg = ui.card(p1, tr("Pojedynczy obraz", "Single image", "Один образ"))
+        cImg.addView(ui.sectionLabel(tr("1. Partycja", "1. Partition", "1. Раздел")).apply { setPadding(0, 0, 0, ui.dp(4)) })
+        partEdit = ui.input(tr("np. boot_a - wybierz z listy albo wpisz", "e.g. boot_a - pick from list or type", "напр. boot_a - выберите из списка или введите"))
         cImg.addView(partEdit, ui.lp(bottom = 10))
-        ui.row(cImg, ui.button(tr("Lista partycji", "Partition list"), G, ::pickPartition))
-        cImg.addView(ui.sectionLabel(tr("2. Plik obrazu", "2. Image file")).apply { setPadding(0, ui.dp(4), 0, ui.dp(4)) })
+        ui.row(cImg, ui.button(tr("Lista partycji", "Partition list", "Список разделов"), G, ::pickPartition))
+        cImg.addView(ui.sectionLabel(tr("2. Plik obrazu", "2. Image file", "2. Файл образа")).apply { setPadding(0, ui.dp(4), 0, ui.dp(4)) })
         imgLabel = ui.value("-")
         cImg.addView(imgLabel, ui.lp(bottom = 10))
-        ui.row(cImg, ui.button(tr("Wybierz plik", "Pick file"), G, ::pickImage))
-        ui.row(cImg, ui.button(tr("3. Flashuj", "3. Flash"), B, ::flashSingle), top = 4)
-        val cWipe = ui.card(p1, tr("Dane", "Data"))
-        ui.row(cWipe, ui.button(tr("Wyczysc dane (format)", "Wipe data (format)"), D) { confirmWipe() })
+        ui.row(cImg, ui.button(tr("Wybierz plik", "Pick file", "Выбрать файл"), G, ::pickImage))
+        ui.row(cImg, ui.button(tr("3. Flashuj", "3. Flash", "3. Прошить"), B, ::flashSingle), top = 4)
+        val cWipe = ui.card(p1, tr("Dane", "Data", "Данные"))
+        ui.row(cWipe, ui.button(tr("Wyczysc dane (format)", "Wipe data (format)", "Стереть данные (форматировать)"), D) { confirmWipe() })
 
         // Strona: Pobieranie OTA
         val pDl = pages[4]
-        pDl.addView(ui.title(tr("Pobierz", "Download"), tr("Pelne OTA z serwerow realme / OPPO / OnePlus", "Full OTA from realme / OPPO / OnePlus servers")))
-        val cDl = ui.card(pDl, tr("Szukaj i pobierz OTA (serwery OPlus)", "Search and download OTA (OPlus servers)"))
-        otaModelEdit = ui.input(tr("model, np. RMX8899 albo RMX5210_11.A", "model, e.g. RMX8899 or RMX5210_11.A")).apply { setText(prefs.getString("dlModel", "RMX8899")) }
+        pDl.addView(ui.title(tr("Pobierz", "Download", "Скачать"), tr("Pelne OTA z serwerow realme / OPPO / OnePlus", "Full OTA from realme / OPPO / OnePlus servers", "Полная OTA с серверов realme / OPPO / OnePlus")))
+        val cDl = ui.card(pDl, tr("Szukaj i pobierz OTA (serwery OPlus)", "Search and download OTA (OPlus servers)", "Поиск и скачивание OTA (серверы OPlus)"))
+        otaModelEdit = ui.input(tr("model, np. RMX8899 albo RMX5210_11.A", "model, e.g. RMX8899 or RMX5210_11.A", "модель, напр. RMX8899 или RMX5210_11.A")).apply { setText(prefs.getString("dlModel", "RMX8899")) }
         cDl.addView(otaModelEdit, ui.lp(bottom = 8))
-        otaRegionBtn = ui.button(tr("Region: ", "Region: ") + prefs.getString("dlRegion", "CN"), G) { pickOtaRegion() }
+        otaRegionBtn = ui.button(tr("Region: ", "Region: ", "Регион: ") + prefs.getString("dlRegion", "CN"), G) { pickOtaRegion() }
         ui.row(cDl, otaRegionBtn)
-        ui.toggle(cDl, tr("wersje beta (taste)", "beta versions (taste)"), { prefs.getBoolean("dlTaste", false) }, { prefs.edit().putBoolean("dlTaste", it).apply() })
-        otaFound = ui.body(tr("Wpisz model i region, potem Szukaj. Wynik: najnowsze pelne OTA.", "Enter model and region, then Search. Result: latest full OTA."))
+        ui.toggle(cDl, tr("wersje beta (taste)", "beta versions (taste)", "бета-версии (taste)"), { prefs.getBoolean("dlTaste", false) }, { prefs.edit().putBoolean("dlTaste", it).apply() })
+        otaFound = ui.body(tr("Wpisz model i region, potem Szukaj. Wynik: najnowsze pelne OTA.", "Enter model and region, then Search. Result: latest full OTA.", "Введите модель и регион, затем «Искать». Результат: последняя полная OTA."))
         cDl.addView(otaFound, ui.lp(bottom = 10))
-        ui.row(cDl, ui.button(tr("Szukaj", "Search"), B) { searchOta() }, ui.button(tr("Pobierz", "Download"), B) { downloadOta() })
-        ui.row(cDl, ui.button(tr("Szukaj we wszystkich regionach", "Search all regions"), G) { searchAllOta() })
-        ui.row(cDl, ui.button(tr("Historia wersji (archiwum)", "Version history (archive)"), G) { showOtaArchive() })
-        ui.row(cDl, ui.button(tr("Pobierz wybrane partycje (bez calego OTA)", "Download selected partitions (no full OTA)"), B) { remotePartitions() })
-        ui.row(cDl, ui.button(tr("Przerwij pobieranie", "Stop download"), G) { dlCancel = true }, ui.button(tr("Usun niedokonczone", "Delete unfinished"), D) { deletePartialDownloads() })
-        val cLink = ui.card(pDl, tr("Link do OTA (jak w OMT)", "OTA link (like OMT)"))
-        otaLinkEdit = ui.input(tr("wklej link do OTA (ZIP albo downloadCheck)", "paste an OTA link (ZIP or downloadCheck)")).apply { setText(prefs.getString("dlLink", "")) }
+        ui.row(cDl, ui.button(tr("Szukaj", "Search", "Искать"), B) { searchOta() }, ui.button(tr("Pobierz", "Download", "Скачать"), B) { downloadOta() })
+        ui.row(cDl, ui.button(tr("Szukaj we wszystkich regionach", "Search all regions", "Искать во всех регионах"), G) { searchAllOta() })
+        ui.row(cDl, ui.button(tr("Historia wersji (archiwum)", "Version history (archive)", "История версий (архив)"), G) { showOtaArchive() })
+        ui.row(cDl, ui.button(tr("Pobierz wybrane partycje (bez calego OTA)", "Download selected partitions (no full OTA)", "Скачать выбранные разделы (без полной OTA)"), B) { remotePartitions() })
+        ui.row(cDl, ui.button(tr("Przerwij pobieranie", "Stop download", "Остановить загрузку"), G) { dlCancel = true }, ui.button(tr("Usun niedokonczone", "Delete unfinished", "Удалить незавершённые"), D) { deletePartialDownloads() })
+        val cLink = ui.card(pDl, tr("Link do OTA (jak w OMT)", "OTA link (like OMT)", "Ссылка OTA (как в OMT)"))
+        otaLinkEdit = ui.input(tr("wklej link do OTA (ZIP albo downloadCheck)", "paste an OTA link (ZIP or downloadCheck)", "вставьте ссылку OTA (ZIP или downloadCheck)")).apply { setText(prefs.getString("dlLink", "")) }
         cLink.addView(otaLinkEdit, ui.lp(bottom = 8))
         otaLinkFound = ui.body(tr("Wklej link i Wczytaj - wersja i rozmiar sa czytane z serwera bez pobierania calosci. Potem Pobierz albo Wybrane partycje.",
-            "Paste a link and Load - version and size are read from the server without downloading it all. Then Download or Selected partitions."))
+            "Paste a link and Load - version and size are read from the server without downloading it all. Then Download or Selected partitions.",
+            "Вставьте ссылку и нажмите «Загрузить» - версия и размер читаются с сервера без скачивания всего файла. Затем «Скачать» или «Выбранные разделы»."))
         cLink.addView(otaLinkFound, ui.lp(bottom = 10))
-        ui.row(cLink, ui.button(tr("Wklej", "Paste"), G) { pasteOtaLink() }, ui.button(tr("Wczytaj link", "Load link"), B) { loadOtaLink() })
-        ui.row(cLink, ui.button(tr("Pobierz cale OTA", "Download full OTA"), B) { downloadOta() }, ui.button(tr("Wybrane partycje", "Selected partitions"), B) { remotePartitions() })
-        ui.row(cLink, ui.button(tr("Przerwij", "Stop"), G) { dlCancel = true }, ui.button(tr("Usun niedokonczone", "Delete unfinished"), D) { deletePartialDownloads() })
-        val cDlNext = ui.card(pDl, tr("Dalej", "Next"))
+        ui.row(cLink, ui.button(tr("Wklej", "Paste", "Вставить"), G) { pasteOtaLink() }, ui.button(tr("Wczytaj link", "Load link", "Загрузить ссылку"), B) { loadOtaLink() })
+        ui.row(cLink, ui.button(tr("Pobierz cale OTA", "Download full OTA", "Скачать полную OTA"), B) { downloadOta() }, ui.button(tr("Wybrane partycje", "Selected partitions", "Выбранные разделы"), B) { remotePartitions() })
+        ui.row(cLink, ui.button(tr("Przerwij", "Stop", "Стоп"), G) { dlCancel = true }, ui.button(tr("Usun niedokonczone", "Delete unfinished", "Удалить незавершённые"), D) { deletePartialDownloads() })
+        val cDlNext = ui.card(pDl, tr("Dalej", "Next", "Далее"))
         cDlNext.addView(ui.body(tr("Pobrany plik trafia do FrankenFlasher/OTA i jest od razu ustawiony w zakladce OTA - tam Rozpakuj jako BAZA albo DAWCA.",
-            "The file goes to FrankenFlasher/OTA and is set in the OTA tab right away - there Extract as BASE or DONOR.")), ui.lp())
+            "The file goes to FrankenFlasher/OTA and is set in the OTA tab right away - there Extract as BASE or DONOR.",
+            "Файл сохраняется в FrankenFlasher/OTA и сразу выбирается во вкладке OTA - там распакуйте его как БАЗУ или ДОНОРА.")), ui.lp())
 
         // Strona 2: OTA
         val p2 = pages[1]
-        p2.addView(ui.title("OTA", tr("Rozpakowanie payload.bin z sumami SHA-256", "Extract payload.bin with SHA-256 checks")))
-        val cOta = ui.card(p2, tr("Zrodlo i cel", "Source and target"))
-        otaView = ui.value("OTA: -   " + tr("cel", "target") + ": -")
+        p2.addView(ui.title("OTA", tr("Rozpakowanie payload.bin z sumami SHA-256", "Extract payload.bin with SHA-256 checks", "Распаковка payload.bin с проверкой SHA-256")))
+        val cOta = ui.card(p2, tr("Zrodlo i cel", "Source and target", "Источник и цель"))
+        otaView = ui.value("OTA: -   " + tr("cel", "target", "цель") + ": -")
         cOta.addView(otaView, ui.lp(bottom = 12))
-        ui.row(cOta, ui.button(tr("Wybierz OTA", "Pick OTA"), G, ::pickOta), ui.button(tr("Cel", "Target"), G, ::pickOtaOut))
-        val cOta2 = ui.card(p2, tr("Akcja", "Action"))
-        ui.row(cOta2, ui.button(tr("Rozpakuj jako BAZA", "Extract as BASE"), B) { extractRole(true) }, ui.button(tr("Rozpakuj jako DAWCA", "Extract as DONOR"), B) { extractRole(false) })
+        ui.row(cOta, ui.button(tr("Wybierz OTA", "Pick OTA", "Выбрать OTA"), G, ::pickOta), ui.button(tr("Cel", "Target", "Цель"), G, ::pickOtaOut))
+        val cOta2 = ui.card(p2, tr("Akcja", "Action", "Действие"))
+        ui.row(cOta2, ui.button(tr("Rozpakuj jako BAZA", "Extract as BASE", "Распаковать как БАЗУ"), B) { extractRole(true) }, ui.button(tr("Rozpakuj jako DAWCA", "Extract as DONOR", "Распаковать как ДОНОРА"), B) { extractRole(false) })
         cOta2.addView(ui.body(tr("Bez wybierania celu: FrankenFlasher/Baza|Dawca/<wersja oprogramowania>, ustawia od razu baze/dawce Frankena.",
-            "No target needed: FrankenFlasher/Baza|Dawca/<firmware version>, sets the Franken base/donor right away.")), ui.lp(bottom = 10))
-        ui.row(cOta2, ui.button(tr("Rozpakuj do wybranego folderu", "Extract to chosen folder"), G) { extractOta(false) })
-        ui.row(cOta2, ui.button(tr("OTA zip -> hybrid ZIP (super flasher)", "OTA zip -> hybrid ZIP (super flasher)"), G) { extractOta(true) })
-        ui.row(cOta2, ui.button(tr("Sprawdz sumy folderu z OTA", "Verify folder checksums against OTA"), G, ::verifyOta))
+            "No target needed: FrankenFlasher/Baza|Dawca/<firmware version>, sets the Franken base/donor right away.",
+            "Цель не нужна: FrankenFlasher/Baza|Dawca/<версия прошивки>, сразу задаёт базу/донора для Franken.")), ui.lp(bottom = 10))
+        ui.row(cOta2, ui.button(tr("Rozpakuj do wybranego folderu", "Extract to chosen folder", "Распаковать в выбранную папку"), G) { extractOta(false) })
+        ui.row(cOta2, ui.button(tr("OTA zip -> hybrid ZIP (super flasher)", "OTA zip -> hybrid ZIP (super flasher)", "OTA zip -> гибридный ZIP (super flasher)"), G) { extractOta(true) })
+        ui.row(cOta2, ui.button(tr("Sprawdz sumy folderu z OTA", "Verify folder checksums against OTA", "Сверить контрольные суммы папки с OTA"), G, ::verifyOta))
 
         // Strona 3: Firmware
         val p3 = pages[2]
-        p3.addView(ui.title("Firmware", tr("Folder jak w FFF, wszystko w fastbootd", "FFF-style folder, everything in fastbootd")))
-        val cFw = ui.card(p3, tr("Folder", "Folder"))
-        fwSummary = ui.body(tr("Nie wybrano folderu", "No folder selected"), 14f, Ui.TEXT)
+        p3.addView(ui.title("Firmware", tr("Folder jak w FFF, wszystko w fastbootd", "FFF-style folder, everything in fastbootd", "Папка в стиле FFF, всё в fastbootd")))
+        val cFw = ui.card(p3, tr("Folder", "Folder", "Папка"))
+        fwSummary = ui.body(tr("Nie wybrano folderu", "No folder selected", "Папка не выбрана"), 14f, Ui.TEXT)
         fwSummary.typeface = Typeface.MONOSPACE
         cFw.addView(fwSummary, ui.lp(bottom = 12))
-        ui.row(cFw, ui.button(tr("Wybierz folder", "Pick folder"), G, ::pickFirmware))
-        val cOpt = ui.card(p3, tr("Opcje", "Options"))
-        ui.toggle(cOpt, tr("przelacz na drugi slot i wgraj na niego (jak FFF)", "switch to the other slot and flash it (like FFF)"), { opt.switchSlot }, { opt.switchSlot = it })
-        ui.toggle(cOpt, tr("od razu usun system starego slotu (szybciej)", "delete old slot system right away (faster)"), { opt.freeOldSlotFirst }, { opt.freeOldSlotFirst = it })
-        ui.toggle(cOpt, tr("bez przelaczania: oba sloty (fizyczne a+b, logiczne a)", "no switching: both slots (physical a+b, logical a)"), { opt.bothSlots }, { opt.bothSlots = it })
-        ui.toggle(cOpt, tr("vbmeta off (wylacz weryfikacje)", "vbmeta off (disable verification)"), { opt.disableVbmeta }, { opt.disableVbmeta = it })
+        ui.row(cFw, ui.button(tr("Wybierz folder", "Pick folder", "Выбрать папку"), G, ::pickFirmware))
+        val cOpt = ui.card(p3, tr("Opcje", "Options", "Параметры"))
+        ui.toggle(cOpt, tr("przelacz na drugi slot i wgraj na niego (jak FFF)", "switch to the other slot and flash it (like FFF)", "переключиться на другой слот и прошить его (как FFF)"), { opt.switchSlot }, { opt.switchSlot = it })
+        ui.toggle(cOpt, tr("od razu usun system starego slotu (szybciej)", "delete old slot system right away (faster)", "сразу удалить систему старого слота (быстрее)"), { opt.freeOldSlotFirst }, { opt.freeOldSlotFirst = it })
+        ui.toggle(cOpt, tr("bez przelaczania: oba sloty (fizyczne a+b, logiczne a)", "no switching: both slots (physical a+b, logical a)", "без переключения: оба слота (физические a+b, логические a)"), { opt.bothSlots }, { opt.bothSlots = it })
+        ui.toggle(cOpt, tr("vbmeta off (wylacz weryfikacje)", "vbmeta off (disable verification)", "vbmeta выкл. (отключить проверку)"), { opt.disableVbmeta }, { opt.disableVbmeta = it })
         ui.toggle(cOpt, "CRITICAL + EXTRA", { opt.flashCritical }, { opt.flashCritical = it; opt.flashExtra = it })
         ui.toggle(cOpt, "MODEM", { opt.flashModem }, { opt.flashModem = it })
-        ui.toggle(cOpt, tr("super_empty.img (jesli jest)", "super_empty.img (if present)"), { opt.useSuperEmpty }, { opt.useSuperEmpty = it })
-        ui.toggle(cOpt, tr("usun partycje 2. slotu z super", "delete other-slot partitions from super"), { opt.deleteOtherSlot }, { opt.deleteOtherSlot = it })
-        ui.toggle(cOpt, tr("restart do systemu na koniec", "reboot to system at the end"), { opt.rebootAtEnd }, { opt.rebootAtEnd = it })
-        ui.toggle(cOpt, tr("wyczysc dane (userdata + metadata)", "wipe data (userdata + metadata)"), { opt.wipeData }, { opt.wipeData = it }, danger = true)
-        ui.row(p3, ui.button(tr("Flashuj firmware", "Flash firmware"), B, ::flashFirmware))
+        ui.toggle(cOpt, tr("super_empty.img (jesli jest)", "super_empty.img (if present)", "super_empty.img (если есть)"), { opt.useSuperEmpty }, { opt.useSuperEmpty = it })
+        ui.toggle(cOpt, tr("usun partycje 2. slotu z super", "delete other-slot partitions from super", "удалить разделы другого слота из super"), { opt.deleteOtherSlot }, { opt.deleteOtherSlot = it })
+        ui.toggle(cOpt, tr("restart do systemu na koniec", "reboot to system at the end", "в конце перезагрузить в систему"), { opt.rebootAtEnd }, { opt.rebootAtEnd = it })
+        ui.toggle(cOpt, tr("wyczysc dane (userdata + metadata)", "wipe data (userdata + metadata)", "стереть данные (userdata + metadata)"), { opt.wipeData }, { opt.wipeData = it }, danger = true)
+        ui.row(p3, ui.button(tr("Flashuj firmware", "Flash firmware", "Прошить прошивку"), B, ::flashFirmware))
 
         val cSup = ui.card(p3, "Super flasher")
         cSup.addView(ui.body(tr("Z rozpakowanego OTA: SYSTEM -> SUPER/super.img + skrypty flash_all.bat/.sh na PC. Rozmiar super z OTA - telefon niepotrzebny.",
-            "From an extracted OTA: SYSTEM -> SUPER/super.img + flash_all.bat/.sh scripts for PC. Super size from the OTA - no phone needed.")), ui.lp(bottom = 10))
-        superEdit = ui.input(tr("rozmiar super (puste = z OTA, META/super_def.json)", "super size (empty = from OTA, META/super_def.json)"))
+            "From an extracted OTA: SYSTEM -> SUPER/super.img + flash_all.bat/.sh scripts for PC. Super size from the OTA - no phone needed.",
+            "Из распакованной OTA: SYSTEM -> SUPER/super.img + скрипты flash_all.bat/.sh для ПК. Размер super из OTA - телефон не нужен.")), ui.lp(bottom = 10))
+        superEdit = ui.input(tr("rozmiar super (puste = z OTA, META/super_def.json)", "super size (empty = from OTA, META/super_def.json)", "размер super (пусто = из OTA, META/super_def.json)"))
         superEdit.inputType = android.text.InputType.TYPE_CLASS_NUMBER
         cSup.addView(superEdit, ui.lp(bottom = 10))
-        ui.row(cSup, ui.button(tr("Aplikacje do usuniecia (debloat)", "Apps to remove (debloat)"), G) { superImages()?.let { chooseDebloat(it) } })
-        ui.row(cSup, ui.button(tr("Zbuduj super.img", "Build super.img"), G) { buildSuperFlasher(false) })
-        ui.row(cSup, ui.button(tr("Zbuduj hybrid ZIP (recovery + PC)", "Build hybrid ZIP (recovery + PC)"), G) { buildSuperFlasher(true) })
-        ui.toggle(cSup, tr("flashuj przez super.img, jesli jest w folderze", "flash via super.img if present in the folder"), { opt.useSuperImage }, { opt.useSuperImage = it })
+        ui.row(cSup, ui.button(tr("Aplikacje do usuniecia (debloat)", "Apps to remove (debloat)", "Удаляемые приложения (debloat)"), G) { superImages()?.let { chooseDebloat(it) } })
+        ui.row(cSup, ui.button(tr("Zbuduj super.img", "Build super.img", "Собрать super.img"), G) { buildSuperFlasher(false) })
+        ui.row(cSup, ui.button(tr("Zbuduj hybrid ZIP (recovery + PC)", "Build hybrid ZIP (recovery + PC)", "Собрать гибридный ZIP (recovery + ПК)"), G) { buildSuperFlasher(true) })
+        ui.toggle(cSup, tr("flashuj przez super.img, jesli jest w folderze", "flash via super.img if present in the folder", "прошивать через super.img, если он есть в папке"), { opt.useSuperImage }, { opt.useSuperImage = it })
 
         // Strona 4: Franken
         val p4 = pages[3]
-        p4.addView(ui.title("Franken", tr("Sprzet z bazy, system z dawcy", "Hardware from base, system from donor")))
+        p4.addView(ui.title("Franken", tr("Sprzet z bazy, system z dawcy", "Hardware from base, system from donor", "Железо из базы, система от донора")))
         val steps = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; isBaselineAligned = false }
-        steps.addView(ui.step(1, tr("Zbuduj", "Build"), true, ::buildFranken), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        steps.addView(ui.step(2, tr("Flashuj", "Flash"), false, ::flashFranken), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = ui.dp(10) })
+        steps.addView(ui.step(1, tr("Zbuduj", "Build", "Собрать"), true, ::buildFranken), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        steps.addView(ui.step(2, tr("Flashuj", "Flash", "Прошить"), false, ::flashFranken), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = ui.dp(10) })
         p4.addView(steps, ui.lp(bottom = 14))
-        val cSrc = ui.card(p4, tr("Firmware", "Firmware"))
-        cSrc.addView(ui.sectionLabel(tr("Baza (sprzet)", "Base (hardware)")).apply { setPadding(0, 0, 0, ui.dp(2)) })
+        val cSrc = ui.card(p4, tr("Firmware", "Firmware", "Прошивка"))
+        cSrc.addView(ui.sectionLabel(tr("Baza (sprzet)", "Base (hardware)", "База (железо)")).apply { setPadding(0, 0, 0, ui.dp(2)) })
         frBaseView = ui.value("-")
         cSrc.addView(frBaseView, ui.lp(bottom = 10))
-        cSrc.addView(ui.sectionLabel(tr("Dawca (system)", "Donor (system)")).apply { setPadding(0, 0, 0, ui.dp(2)) })
+        cSrc.addView(ui.sectionLabel(tr("Dawca (system)", "Donor (system)", "Донор (система)")).apply { setPadding(0, 0, 0, ui.dp(2)) })
         frDonorView = ui.value("-")
         cSrc.addView(frDonorView, ui.lp(bottom = 12))
-        ui.row(cSrc, ui.button(tr("Baza (Neo 8)", "Base (Neo 8)"), G) { pickTree(REQ_FR_BASE) }, ui.button(tr("Dawca (GT 8 Pro)", "Donor (GT 8 Pro)"), G) { pickTree(REQ_FR_DONOR) })
-        ui.row(cSrc, ui.button(tr("Partycje: baza / dawca", "Partitions: base / donor"), G, ::choosePartitions))
-        ui.row(cSrc, ui.button(tr("Aplikacje do usuniecia (debloat)", "Apps to remove (debloat)"), G) { frankenGroups()?.get("SYSTEM")?.let { l -> chooseDebloat(l.associateBy { it.name.removeSuffix(".img") }) } })
-        ui.row(cSrc, ui.button(tr("Franken -> hybrid ZIP (recovery, bez OTG)", "Franken -> hybrid ZIP (recovery, no OTG)"), B, ::frankenHybrid))
-        val cFr = ui.card(p4, tr("Poprawki", "Fixes"))
-        ui.toggle(cFr, tr("my_product: konfiguracja sprzetu z bazy", "my_product: hardware config from base"), { frOpt.patchMyProduct }, { frOpt.patchMyProduct = it })
-        ui.toggle(cFr, tr("wibracje z bazy (bez qcom_lmvibrator)", "vibration from base (no qcom_lmvibrator)"), { frOpt.fixVibration }, { frOpt.fixVibration = it })
-        ui.toggle(cFr, tr("nakladka wyswietlacza z bazy", "display overlay from base"), { frOpt.displayOverlayFromBase }, { frOpt.displayOverlayFromBase = it })
-        ui.toggle(cFr, tr("my_manifest: wersja dawcy", "my_manifest: donor version"), { frOpt.patchMyManifest }, { frOpt.patchMyManifest = it })
-        ui.toggle(cFr, tr("odm: producent/marka dawcy", "odm: donor manufacturer/brand"), { frOpt.patchOdmIdentity }, { frOpt.patchOdmIdentity = it })
-        ui.toggle(cFr, tr("app_v2: odblokuj Telefon/Kontakty/SMS", "app_v2: unlock Phone/Contacts/SMS"), { frOpt.unlockAppV2 }, { frOpt.unlockAppV2 = it })
-        ui.toggle(cFr, tr("dzwonki z haptic_ringtone do product", "ringtones from haptic_ringtone to product"), { frOpt.ringtones }, { frOpt.ringtones = it })
+        ui.row(cSrc, ui.button(tr("Baza (Neo 8)", "Base (Neo 8)", "База (Neo 8)"), G) { pickTree(REQ_FR_BASE) }, ui.button(tr("Dawca (GT 8 Pro)", "Donor (GT 8 Pro)", "Донор (GT 8 Pro)"), G) { pickTree(REQ_FR_DONOR) })
+        ui.row(cSrc, ui.button(tr("Partycje: baza / dawca", "Partitions: base / donor", "Разделы: база / донор"), G, ::choosePartitions))
+        ui.row(cSrc, ui.button(tr("Aplikacje do usuniecia (debloat)", "Apps to remove (debloat)", "Удаляемые приложения (debloat)"), G) { frankenGroups()?.get("SYSTEM")?.let { l -> chooseDebloat(l.associateBy { it.name.removeSuffix(".img") }) } })
+        ui.row(cSrc, ui.button(tr("Franken -> hybrid ZIP (recovery, bez OTG)", "Franken -> hybrid ZIP (recovery, no OTG)", "Franken -> гибридный ZIP (recovery, без OTG)"), B, ::frankenHybrid))
+        val cFr = ui.card(p4, tr("Poprawki", "Fixes", "Исправления"))
+        ui.toggle(cFr, tr("my_product: konfiguracja sprzetu z bazy", "my_product: hardware config from base", "my_product: конфигурация железа из базы"), { frOpt.patchMyProduct }, { frOpt.patchMyProduct = it })
+        ui.toggle(cFr, tr("wibracje z bazy (bez qcom_lmvibrator)", "vibration from base (no qcom_lmvibrator)", "вибрация из базы (без qcom_lmvibrator)"), { frOpt.fixVibration }, { frOpt.fixVibration = it })
+        ui.toggle(cFr, tr("nakladka wyswietlacza z bazy", "display overlay from base", "оверлей дисплея из базы"), { frOpt.displayOverlayFromBase }, { frOpt.displayOverlayFromBase = it })
+        ui.toggle(cFr, tr("my_manifest: wersja dawcy", "my_manifest: donor version", "my_manifest: версия донора"), { frOpt.patchMyManifest }, { frOpt.patchMyManifest = it })
+        ui.toggle(cFr, tr("odm: producent/marka dawcy", "odm: donor manufacturer/brand", "odm: производитель/бренд донора"), { frOpt.patchOdmIdentity }, { frOpt.patchOdmIdentity = it })
+        ui.toggle(cFr, tr("app_v2: odblokuj Telefon/Kontakty/SMS", "app_v2: unlock Phone/Contacts/SMS", "app_v2: разблокировать Телефон/Контакты/SMS"), { frOpt.unlockAppV2 }, { frOpt.unlockAppV2 = it })
+        ui.toggle(cFr, tr("dzwonki z haptic_ringtone do product", "ringtones from haptic_ringtone to product", "рингтоны из haptic_ringtone в product"), { frOpt.ringtones }, { frOpt.ringtones = it })
         ui.toggle(cFr, tr("Franken Flasher jako aplikacja systemowa (restart bez roota; dawca AOSP: dotknij dwukrotnie, by wybudzic)",
-            "Franken Flasher as system app (reboot without root; AOSP donor: double tap to wake)"), { frEmbed }, { frEmbed = it })
-        ui.toggle(cFr, tr("biblioteki my_product/lib64 do product (Aparat)", "my_product/lib64 libraries to product (Camera)"), { frOpt.productLibs }, { frOpt.productLibs = it })
-        ui.toggle(cFr, tr("nagrywanie rozmow (flagi regionu, jak modul Callrec)", "call recording (region flags, like the Callrec module)"), { frOpt.callRecording }, { frOpt.callRecording = it })
-        ui.toggle(cFr, tr("pomin my_preload", "skip my_preload"), { frOpt.skipMyPreload }, { frOpt.skipMyPreload = it })
-        val cTools = ui.card(p4, tr("Narzedzia / testy", "Tools / tests"))
-        ui.row(cTools, ui.button(tr("Dostep do plikow", "File access"), G, ::requestAllFiles), ui.button(tr("Test narzedzi EROFS", "Test EROFS tools"), G, ::testErofsTools))
-        ui.row(cTools, ui.button(tr("Test: wypakuj obraz EROFS", "Test: extract EROFS image"), G) {
+            "Franken Flasher as system app (reboot without root; AOSP donor: double tap to wake)",
+            "Franken Flasher как системное приложение (перезагрузка без root; донор AOSP: двойное касание для пробуждения)"), { frEmbed }, { frEmbed = it })
+        ui.toggle(cFr, tr("biblioteki my_product/lib64 do product (Aparat)", "my_product/lib64 libraries to product (Camera)", "библиотеки my_product/lib64 в product (Камера)"), { frOpt.productLibs }, { frOpt.productLibs = it })
+        ui.toggle(cFr, tr("nagrywanie rozmow (flagi regionu, jak modul Callrec)", "call recording (region flags, like the Callrec module)", "запись звонков (флаги региона, как модуль Callrec)"), { frOpt.callRecording }, { frOpt.callRecording = it })
+        ui.toggle(cFr, tr("pomin my_preload", "skip my_preload", "пропустить my_preload"), { frOpt.skipMyPreload }, { frOpt.skipMyPreload = it })
+        val cTools = ui.card(p4, tr("Narzedzia / testy", "Tools / tests", "Инструменты / тесты"))
+        ui.row(cTools, ui.button(tr("Dostep do plikow", "File access", "Доступ к файлам"), G, ::requestAllFiles), ui.button(tr("Test narzedzi EROFS", "Test EROFS tools", "Тест утилит EROFS"), G, ::testErofsTools))
+        ui.row(cTools, ui.button(tr("Test: wypakuj obraz EROFS", "Test: extract EROFS image", "Тест: распаковать образ EROFS"), G) {
             erofsWriteTest = false
             @Suppress("DEPRECATION")
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_EROFS_TEST)
         })
-        ui.row(cTools, ui.button(tr("Test: zapis do kopii obrazu", "Test: write to image copy"), G) {
+        ui.row(cTools, ui.button(tr("Test: zapis do kopii obrazu", "Test: write to image copy", "Тест: запись в копию образа"), G) {
             erofsWriteTest = true
             @Suppress("DEPRECATION")
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_EROFS_TEST)
@@ -405,9 +411,9 @@ class MainActivity : Activity() {
         fun small(t: String, a: () -> Unit) = TextView(this).apply {
             text = t; textSize = 12.5f; setTextColor(Ui.ACCENT); setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4)); setOnClickListener { a() }
         }
-        logBar.addView(small(tr("Zapisz", "Save")) { saveLog() })
-        logBar.addView(small(tr("Udostepnij", "Share")) { shareLog() })
-        logBar.addView(small(tr("Wyczysc", "Clear")) { logView.text = "" })
+        logBar.addView(small(tr("Zapisz", "Save", "Сохранить")) { saveLog() })
+        logBar.addView(small(tr("Udostepnij", "Share", "Поделиться")) { shareLog() })
+        logBar.addView(small(tr("Wyczysc", "Clear", "Очистить")) { logView.text = "" })
         act.addView(logBar)
         act.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, ui.dp(120)))
         root.addView(act, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(8)) })
@@ -415,7 +421,7 @@ class MainActivity : Activity() {
         // --- dolna nawigacja ---
         val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; background = ui.glass(26f, alphaTop = 30, alphaBottom = 14); setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6)) }
         val items = listOf(
-            ui.navItem(R.drawable.ic_nav_fastboot, "Fastboot"), ui.navItem(R.drawable.ic_nav_download, tr("Pobierz", "Get")),
+            ui.navItem(R.drawable.ic_nav_fastboot, "Fastboot"), ui.navItem(R.drawable.ic_nav_download, tr("Pobierz", "Get", "Получить")),
             ui.navItem(R.drawable.ic_nav_ota, "OTA"), ui.navItem(R.drawable.ic_nav_firmware, "Firmware"), ui.navItem(R.drawable.ic_nav_franken, "Franken"),
         )
         val order = listOf(0, 4, 1, 2, 3) // pozycja w nawigacji -> strona
@@ -479,7 +485,7 @@ class MainActivity : Activity() {
     private fun shareLog() {
         val text = logView.text.toString().takeLast(400_000)
         startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
-            .putExtra(Intent.EXTRA_SUBJECT, "Franken Flasher log").putExtra(Intent.EXTRA_TEXT, text), tr("Udostepnij log", "Share log")))
+            .putExtra(Intent.EXTRA_SUBJECT, "Franken Flasher log").putExtra(Intent.EXTRA_TEXT, text), tr("Udostepnij log", "Share log", "Поделиться логом")))
     }
 
     /** Pasek + tekst: ile z ilu, procent, predkosc (srednia z ostatnich sekund) i pozostaly czas. */
@@ -500,7 +506,7 @@ class MainActivity : Activity() {
         if (pSpeed > 0) {
             sb.append("  ·  %.1f MB/s".format(pSpeed / (1 shl 20)))
             val eta = ((total - done) / pSpeed).toLong()
-            if (eta > 0) sb.append("  ·  " + tr("zostalo ", "left ") + (if (eta >= 60) "${eta / 60} min ${eta % 60} s" else "$eta s"))
+            if (eta > 0) sb.append("  ·  " + tr("zostalo ", "left ", "осталось ") + (if (eta >= 60) "${eta / 60} min ${eta % 60} s" else "$eta s"))
         }
         progressText.text = sb
         progressText.visibility = android.view.View.VISIBLE
@@ -509,9 +515,9 @@ class MainActivity : Activity() {
     // ---------------- USB ----------------
 
     private fun connect() {
-        if (fb != null) { log(tr("Juz polaczono: ${transport?.device?.productName}", "Already connected: ${transport?.device?.productName}")); return }
+        if (fb != null) { log(tr("Juz polaczono: ${transport?.device?.productName}", "Already connected: ${transport?.device?.productName}", "Уже подключено: ${transport?.device?.productName}")); return }
         val dev = usb.deviceList.values.firstOrNull { UsbFastbootTransport.findInterface(it) != null }
-        if (dev == null) { log(tr("Nie znaleziono urzadzenia fastboot. Sprawdz kabel OTG i tryb fastboot.", "No fastboot device found. Check the OTG cable and fastboot mode.")); return }
+        if (dev == null) { log(tr("Nie znaleziono urzadzenia fastboot. Sprawdz kabel OTG i tryb fastboot.", "No fastboot device found. Check the OTG cable and fastboot mode.", "Устройство fastboot не найдено. Проверьте кабель OTG и режим fastboot.")); return }
         requestOrOpen(dev)
     }
 
@@ -520,7 +526,7 @@ class MainActivity : Activity() {
         val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
         val pi = PendingIntent.getBroadcast(this, 0, Intent(ACTION_PERM).setPackage(packageName), flags)
         usb.requestPermission(dev, pi)
-        log(tr("Prosba o dostep do USB...", "Requesting USB access..."))
+        log(tr("Prosba o dostep do USB...", "Requesting USB access...", "Запрос доступа к USB..."))
     }
 
     private fun openDevice(dev: UsbDevice, showInfo: Boolean = true) {
@@ -529,11 +535,11 @@ class MainActivity : Activity() {
             val t = UsbFastbootTransport.open(usb, dev)
             transport = t
             fb = Fastboot(t, ::log)
-            log(tr("Polaczono: ${dev.manufacturerName ?: ""} ${dev.productName ?: ""} (${dev.deviceName})", "Connected: ${dev.manufacturerName ?: ""} ${dev.productName ?: ""} (${dev.deviceName})"))
+            log(tr("Polaczono: ${dev.manufacturerName ?: ""} ${dev.productName ?: ""} (${dev.deviceName})", "Connected: ${dev.manufacturerName ?: ""} ${dev.productName ?: ""} (${dev.deviceName})", "Подключено: ${dev.manufacturerName ?: ""} ${dev.productName ?: ""} (${dev.deviceName})"))
             setConn(true, dev.productName ?: dev.deviceName)
             if (showInfo) info()
         } catch (e: Exception) {
-            log(tr("Blad polaczenia: ${e.message}", "Connection error: ${e.message}"))
+            log(tr("Blad polaczenia: ${e.message}", "Connection error: ${e.message}", "Ошибка подключения: ${e.message}"))
         }
     }
 
@@ -545,7 +551,7 @@ class MainActivity : Activity() {
     }
 
     private fun withFb(block: (Fastboot) -> Unit) {
-        val f = fb ?: run { log(tr("Najpierw nacisnij Polacz", "Tap Connect first")); return }
+        val f = fb ?: run { log(tr("Najpierw nacisnij Polacz", "Tap Connect first", "Сначала нажмите «Подключить»")); return }
         exec.execute {
             busy = true
             try { block(f) } catch (e: Exception) { log("BLAD: ${e.message}") } finally { busy = false }
@@ -555,7 +561,7 @@ class MainActivity : Activity() {
     /** Czeka, az urzadzenie wroci po restarcie (fastboot/fastbootd) i laczy sie ponownie. Wywolywac z watku roboczego. */
     private fun reconnectBlocking(timeoutMs: Long): Fastboot {
         closeDevice()
-        log(tr("Czekam na ponowne polaczenie...", "Waiting for reconnection..."))
+        log(tr("Czekam na ponowne polaczenie...", "Waiting for reconnection...", "Ожидание повторного подключения..."))
         Thread.sleep(4000)
         val end = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < end) {
@@ -575,7 +581,7 @@ class MainActivity : Activity() {
             }
             Thread.sleep(1500)
         }
-        throw FastbootException(tr("Urzadzenie nie wrocilo po restarcie", "Device did not come back after reboot"))
+        throw FastbootException(tr("Urzadzenie nie wrocilo po restarcie", "Device did not come back after reboot", "Устройство не вернулось после перезагрузки"))
     }
 
     private fun setStep(s: String) = runOnUiThread { stepView.text = s; stateChip.text = s.substringBefore(':').take(24) }
@@ -610,7 +616,7 @@ class MainActivity : Activity() {
             }
             if (ok && groups.isNotEmpty()) {
                 frResult = FirmwareFolder(groups)
-                log(tr("Ostatni Franken gotowy do flashowania (bez ponownego budowania):\n", "Last Franken ready to flash (no rebuild needed):\n") + frResult!!.summary())
+                log(tr("Ostatni Franken gotowy do flashowania (bez ponownego budowania):\n", "Last Franken ready to flash (no rebuild needed):\n", "Последний Franken готов к прошивке (без повторной сборки):\n") + frResult!!.summary())
             }
         }
     }
@@ -633,9 +639,9 @@ class MainActivity : Activity() {
                 val fw = FirmwareFolder.scan(this, tree)
                 firmware = fw
                 runOnUiThread { fwSummary.text = fw.summary() }
-                log(tr("Folder firmware:\n", "Firmware folder:\n") + fw.summary())
-                if (fw.groups.isEmpty()) log(tr("Brak podfolderow BOOTLOADER/CRITICAL/SYSTEM... - wybierz glowny folder firmware", "No BOOTLOADER/CRITICAL/SYSTEM... subfolders - pick the main firmware folder"))
-            } catch (e: Exception) { log(tr("Blad odczytu folderu: ${e.message}", "Folder read error: ${e.message}")) }
+                log(tr("Folder firmware:\n", "Firmware folder:\n", "Папка прошивки:\n") + fw.summary())
+                if (fw.groups.isEmpty()) log(tr("Brak podfolderow BOOTLOADER/CRITICAL/SYSTEM... - wybierz glowny folder firmware", "No BOOTLOADER/CRITICAL/SYSTEM... subfolders - pick the main firmware folder", "Нет подпапок BOOTLOADER/CRITICAL/SYSTEM... - выберите основную папку прошивки"))
+            } catch (e: Exception) { log(tr("Blad odczytu folderu: ${e.message}", "Folder read error: ${e.message}", "Ошибка чтения папки: ${e.message}")) }
         }
     }
 
@@ -648,7 +654,7 @@ class MainActivity : Activity() {
     private fun pickOtaOut() { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_OTA_OUT) }
 
     private fun updateOtaView() = runOnUiThread {
-        otaView.text = "OTA: ${otaName.ifEmpty { "-" }}\n" + tr("cel", "target") + ": ${otaOut?.lastPathSegment?.substringAfterLast(':') ?: "-"}"
+        otaView.text = "OTA: ${otaName.ifEmpty { "-" }}\n" + tr("cel", "target", "цель") + ": ${otaOut?.lastPathSegment?.substringAfterLast(':') ?: "-"}"
     }
 
     private fun docIdToFile(id: String): File? {
@@ -674,38 +680,39 @@ class MainActivity : Activity() {
     }
 
     private fun extractOta(thenHybrid: Boolean = false) {
-        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes")); return }
+        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
         // juz rozpakowane wczesniej - od razu buduj hybrid ZIP (bez ponownego rozpakowania)
         if (thenHybrid) findExtracted()?.let { prev ->
             log(tr("OTA juz rozpakowane: ${prev.path.removePrefix("/storage/emulated/0/")} - pomijam rozpakowanie, buduje hybrid ZIP",
-                "OTA already extracted: ${prev.path.removePrefix("/storage/emulated/0/")} - skipping extraction, building hybrid ZIP"))
+                "OTA already extracted: ${prev.path.removePrefix("/storage/emulated/0/")} - skipping extraction, building hybrid ZIP",
+                "OTA уже распакована: ${prev.path.removePrefix("/storage/emulated/0/")} - пропускаю распаковку, собираю гибридный ZIP"))
             superFolder = prev
             buildSuperFlasher(true)
             return
         }
-        val inUri = otaUri ?: run { log(tr("Najpierw wybierz plik OTA", "Pick an OTA file first")); return }
-        val out = otaOut ?: run { log(tr("Najpierw wybierz folder docelowy", "Pick a target folder first")); return }
+        val inUri = otaUri ?: run { log(tr("Najpierw wybierz plik OTA", "Pick an OTA file first", "Сначала выберите файл OTA")); return }
+        val out = otaOut ?: run { log(tr("Najpierw wybierz folder docelowy", "Pick a target folder first", "Сначала выберите целевую папку")); return }
         busy = true
         exec.execute {
             var dir: File? = null
             try {
-                setStep(tr("Rozpakowywanie $otaName...", "Extracting $otaName..."))
-                log(tr("Rozpakowywanie $otaName", "Extracting $otaName"))
+                setStep(tr("Rozpakowywanie $otaName...", "Extracting $otaName...", "Распаковка $otaName..."))
+                log(tr("Rozpakowywanie $otaName", "Extracting $otaName", "Распаковка $otaName"))
                 val t0 = System.currentTimeMillis()
                 val r = OtaExtractor(this, ::log, ::setProgress).extract(inUri, otaName, out)
                 val fw = FirmwareFolder.scan(this, r.tree, r.folderDocId)
                 firmware = fw
                 runOnUiThread { fwSummary.text = fw.summary() }
-                log(tr("Gotowe w ${(System.currentTimeMillis() - t0) / 1000} s. Folder ustawiony do flashowania:\n", "Done in ${(System.currentTimeMillis() - t0) / 1000} s. Folder set for flashing:\n") + fw.summary())
-                setStep(tr("Rozpakowano - mozna flashowac", "Extracted - ready to flash"))
+                log(tr("Gotowe w ${(System.currentTimeMillis() - t0) / 1000} s. Folder ustawiony do flashowania:\n", "Done in ${(System.currentTimeMillis() - t0) / 1000} s. Folder set for flashing:\n", "Готово за ${(System.currentTimeMillis() - t0) / 1000} с. Папка задана для прошивки:\n") + fw.summary())
+                setStep(tr("Rozpakowano - mozna flashowac", "Extracted - ready to flash", "Распаковано - готово к прошивке"))
                 docIdToFile(r.folderDocId)?.takeIf { it.isDirectory }?.let { prefs.edit().putString("lastExtract", it.path).putString("lastExtractOta", otaName).apply() }
                 if (thenHybrid) {
                     dir = docIdToFile(r.folderDocId)
-                    if (dir == null || !dir.isDirectory) { dir = null; log(tr("Nie moge znalezc rozpakowanego folderu jako sciezki - wybierz go w zakladce Firmware", "Cannot map the extracted folder to a path - pick it in the Firmware tab")) }
+                    if (dir == null || !dir.isDirectory) { dir = null; log(tr("Nie moge znalezc rozpakowanego folderu jako sciezki - wybierz go w zakladce Firmware", "Cannot map the extracted folder to a path - pick it in the Firmware tab", "Не удаётся определить путь распакованной папки - выберите её во вкладке «Прошивка»")) }
                 }
             } catch (e: Exception) {
-                log(tr("BLAD rozpakowania: ${e.message ?: e}", "EXTRACTION ERROR: ${e.message ?: e}"))
-                setStep(tr("BLAD rozpakowania", "EXTRACTION ERROR"))
+                log(tr("BLAD rozpakowania: ${e.message ?: e}", "EXTRACTION ERROR: ${e.message ?: e}", "ОШИБКА РАСПАКОВКИ: ${e.message ?: e}"))
+                setStep(tr("BLAD rozpakowania", "EXTRACTION ERROR", "ОШИБКА РАСПАКОВКИ"))
             } finally { setProgress(0, 0); busy = false }
             dir?.let { d -> superFolder = d; runOnUiThread { buildSuperFlasher(true) } }
         }
@@ -718,8 +725,8 @@ class MainActivity : Activity() {
 
     /** Rozpakowanie OTA do FrankenFlasher/Baza|Dawca/<wersja> (dostep do wszystkich plikow, bez wyboru folderu). */
     private fun extractRole(base: Boolean) {
-        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes")); return }
-        val inUri = otaUri ?: run { log(tr("Najpierw wybierz plik OTA", "Pick an OTA file first")); return }
+        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
+        val inUri = otaUri ?: run { log(tr("Najpierw wybierz plik OTA", "Pick an OTA file first", "Сначала выберите файл OTA")); return }
         if (!hasAllFiles()) { requestAllFiles(); return }
         busy = true
         exec.execute {
@@ -730,15 +737,15 @@ class MainActivity : Activity() {
                 val role = if (base) "Baza" else "Dawca"
                 val d = File(File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/$role"), name)
                 if (isExtracted(d) && File(d, "extract_ok.txt").takeIf { it.isFile }?.readText()?.trim().let { it == null || it == otaName }) {
-                    log(tr("$role: $name juz rozpakowane - pomijam rozpakowanie", "$role: $name already extracted - skipping extraction"))
+                    log(tr("$role: $name juz rozpakowane - pomijam rozpakowanie", "$role: $name already extracted - skipping extraction", "$role: $name уже распакована - пропускаю распаковку"))
                 } else {
                     if (d.exists()) d.deleteRecursively()
                     val free = android.os.Environment.getExternalStorageDirectory().usableSpace
-                    log(tr("Rozpakowywanie $otaName -> FrankenFlasher/$role/$name (wolne ${free / (1 shl 30)} GB)", "Extracting $otaName -> FrankenFlasher/$role/$name (free ${free / (1 shl 30)} GB)"))
-                    setStep(tr("Rozpakowywanie ($role)...", "Extracting ($role)..."))
+                    log(tr("Rozpakowywanie $otaName -> FrankenFlasher/$role/$name (wolne ${free / (1 shl 30)} GB)", "Extracting $otaName -> FrankenFlasher/$role/$name (free ${free / (1 shl 30)} GB)", "Распаковка $otaName -> FrankenFlasher/$role/$name (свободно ${free / (1 shl 30)} ГБ)"))
+                    setStep(tr("Rozpakowywanie ($role)...", "Extracting ($role)...", "Распаковка ($role)..."))
                     val t0 = System.currentTimeMillis()
                     ex.extractToDir(inUri, otaName, d)
-                    log(tr("Gotowe w ${(System.currentTimeMillis() - t0) / 1000} s", "Done in ${(System.currentTimeMillis() - t0) / 1000} s"))
+                    log(tr("Gotowe w ${(System.currentTimeMillis() - t0) / 1000} s", "Done in ${(System.currentTimeMillis() - t0) / 1000} s", "Готово за ${(System.currentTimeMillis() - t0) / 1000} с"))
                 }
                 dir = d
                 val fw = dirFirmware(d)
@@ -752,10 +759,10 @@ class MainActivity : Activity() {
                     frResult = null
                     saveFranken(null)
                 }
-                log(tr("Franken: ${if (base) "BAZA" else "DAWCA"} = FrankenFlasher/$role/$name\n", "Franken: ${if (base) "BASE" else "DONOR"} = FrankenFlasher/$role/$name\n") + fw.summary())
-                setStep(tr("Rozpakowano ($role: $name)", "Extracted ($role: $name)"))
+                log(tr("Franken: ${if (base) "BAZA" else "DAWCA"} = FrankenFlasher/$role/$name\n", "Franken: ${if (base) "BASE" else "DONOR"} = FrankenFlasher/$role/$name\n", "Franken: ${if (base) "БАЗА" else "ДОНОР"} = FrankenFlasher/$role/$name\n") + fw.summary())
+                setStep(tr("Rozpakowano ($role: $name)", "Extracted ($role: $name)", "Распаковано ($role: $name)"))
             } catch (e: Exception) {
-                log(tr("BLAD rozpakowania: ${e.message ?: e}", "EXTRACTION ERROR: ${e.message ?: e}")); setStep(tr("BLAD rozpakowania", "EXTRACTION ERROR"))
+                log(tr("BLAD rozpakowania: ${e.message ?: e}", "EXTRACTION ERROR: ${e.message ?: e}", "ОШИБКА РАСПАКОВКИ: ${e.message ?: e}")); setStep(tr("BLAD rozpakowania", "EXTRACTION ERROR", "ОШИБКА РАСПАКОВКИ"))
             } finally { busy = false; setProgress(0, 0) }
         }
     }
@@ -764,26 +771,26 @@ class MainActivity : Activity() {
 
     private fun pickOtaRegion() {
         val regs = pl.luki.frankenflasher.ota.OplusOta.REGIONS
-        val names = mapOf("CN" to tr("Chiny", "China"), "EU" to tr("Europa (EEA)", "Europe (EEA)"), "IN" to tr("Indie", "India"),
-            "GL" to "Global", "SG" to "Singapur / Global", "RU" to tr("Rosja", "Russia"), "TR" to tr("Turcja", "Turkey"),
+        val names = mapOf("CN" to tr("Chiny", "China", "Китай"), "EU" to tr("Europa (EEA)", "Europe (EEA)", "Европа (EEA)"), "IN" to tr("Indie", "India", "Индия"),
+            "GL" to "Global", "SG" to "Singapur / Global", "RU" to tr("Rosja", "Russia", "Россия"), "TR" to tr("Turcja", "Turkey", "Турция"),
             "TH" to "Tajlandia", "ID" to "Indonezja", "TW" to "Tajwan", "MY" to "Malezja", "VN" to "Wietnam")
-        searchableSingle(tr("Region OTA", "OTA region"), regs.map { "${it.id}  ·  ${names[it.id] ?: it.id}" }) { i ->
+        searchableSingle(tr("Region OTA", "OTA region", "Регион OTA"), regs.map { "${it.id}  ·  ${names[it.id] ?: it.id}" }) { i ->
             prefs.edit().putString("dlRegion", regs[i].id).apply()
-            otaRegionBtn.text = tr("Region: ", "Region: ") + regs[i].id
+            otaRegionBtn.text = tr("Region: ", "Region: ", "Регион: ") + regs[i].id
         }
     }
 
     private fun searchOta() {
-        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes")); return }
+        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
         val input = otaModelEdit.text.toString().trim()
-        if (input.isEmpty()) { log(tr("Wpisz model, np. RMX8899", "Enter a model, e.g. RMX8899")); return }
+        if (input.isEmpty()) { log(tr("Wpisz model, np. RMX8899", "Enter a model, e.g. RMX8899", "Введите модель, напр. RMX8899")); return }
         val region = prefs.getString("dlRegion", "CN")!!
         val taste = prefs.getBoolean("dlTaste", false)
         prefs.edit().putString("dlModel", input).apply()
         busy = true
         exec.execute {
             try {
-                setStep(tr("Szukanie OTA...", "Searching OTA..."))
+                setStep(tr("Szukanie OTA...", "Searching OTA...", "Поиск OTA..."))
                 val r = pl.luki.frankenflasher.ota.OplusOta(::log).query(input, region, null, taste)
                 otaRes = r
                 otaRequery = { pl.luki.frankenflasher.ota.OplusOta { }.query(input, region, null, taste) }
@@ -792,26 +799,27 @@ class MainActivity : Activity() {
                 val best = r.best()
                 runOnUiThread { otaFound.text = txt }
                 log("OTA: " + txt.replace('\n', ' ').take(400))
-                best?.let { log(tr("Adres: ${it.url}", "URL: ${it.url}")) }
-                r.changelog?.let { log(tr("Lista zmian: $it", "Changelog: $it")) }
-                setStep(if (best != null) tr("Znaleziono OTA - Pobierz", "OTA found - Download") else tr("Nie znaleziono OTA", "No OTA found"))
+                best?.let { log(tr("Adres: ${it.url}", "URL: ${it.url}", "URL: ${it.url}")) }
+                r.changelog?.let { log(tr("Lista zmian: $it", "Changelog: $it", "Список изменений: $it")) }
+                setStep(if (best != null) tr("Znaleziono OTA - Pobierz", "OTA found - Download", "OTA найдена - «Скачать»") else tr("Nie znaleziono OTA", "No OTA found", "OTA не найдена"))
             } catch (e: Exception) {
-                log(tr("BLAD wyszukiwania OTA: ${e.message ?: e}", "OTA search ERROR: ${e.message ?: e}")); setStep(tr("BLAD wyszukiwania", "Search ERROR"))
+                log(tr("BLAD wyszukiwania OTA: ${e.message ?: e}", "OTA search ERROR: ${e.message ?: e}", "ОШИБКА поиска OTA: ${e.message ?: e}")); setStep(tr("BLAD wyszukiwania", "Search ERROR", "ОШИБКА поиска"))
             } finally { busy = false }
         }
     }
 
     private fun otaText(r: pl.luki.frankenflasher.ota.OplusOta.Result, region: String? = null): String {
         val best = r.best() ?: return tr("Brak wyniku (kod ${r.code}${r.err?.let { ": $it" } ?: ""}). Sprawdz model i region - np. modele EU maja sufiks EEA.",
-            "No result (code ${r.code}${r.err?.let { ": $it" } ?: ""}). Check model and region - e.g. EU models use the EEA suffix.")
+            "No result (code ${r.code}${r.err?.let { ": $it" } ?: ""}). Check model and region - e.g. EU models use the EEA suffix.",
+            "Нет результата (код ${r.code}${r.err?.let { ": $it" } ?: ""}). Проверьте модель и регион - напр. модели для ЕС используют суффикс EEA.")
         return buildString {
             region?.let { append("[$it] ") }
             append(r.versionName ?: r.otaVersion ?: "?").append('\n')
             r.otaVersion?.let { append(it).append('\n') }
             append("Android ${r.android ?: "?"} · ${r.os ?: ""}").append('\n')
-            r.patch?.let { append(tr("Poprawki: ", "Patch: ")).append(it).append('\n') }
-            r.published?.let { append(tr("Wydano: ", "Published: ")).append(java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date(it))).append('\n') }
-            append(tr("Rozmiar: ", "Size: ")).append("%.2f GB".format(best.size / 1073741824.0))
+            r.patch?.let { append(tr("Poprawki: ", "Patch: ", "Патч: ")).append(it).append('\n') }
+            r.published?.let { append(tr("Wydano: ", "Published: ", "Опубликовано: ")).append(java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date(it))).append('\n') }
+            append(tr("Rozmiar: ", "Size: ", "Размер: ")).append("%.2f GB".format(best.size / 1073741824.0))
             if (best.md5 != null) append(" · MD5")
         }
     }
@@ -830,8 +838,8 @@ class MainActivity : Activity() {
     private fun archiveResults(model: String, res: List<Triple<String, Boolean, pl.luki.frankenflasher.ota.OplusOta.Result>>) {
         try {
             val n = otaArchive().add(model, res.filter { it.third.best() != null })
-            if (n > 0) log(tr("Archiwum: dopisano $n nowych wersji", "Archive: added $n new versions"))
-        } catch (e: Exception) { log(tr("Archiwum: ${e.message}", "Archive: ${e.message}")) }
+            if (n > 0) log(tr("Archiwum: dopisano $n nowych wersji", "Archive: added $n new versions", "Архив: добавлено новых версий: $n"))
+        } catch (e: Exception) { log(tr("Archiwum: ${e.message}", "Archive: ${e.message}", "Архив: ${e.message}")) }
     }
 
     private fun showOtaArchive() {
@@ -840,7 +848,8 @@ class MainActivity : Activity() {
             val list = otaArchive().forModel(model)
             if (list.isEmpty()) {
                 log(tr("Archiwum puste dla ${model.ifEmpty { "wszystkich modeli" }} - kazde Szukaj dopisuje znalezione wersje",
-                    "Archive empty for ${model.ifEmpty { "all models" }} - every Search adds found versions")); return@execute
+                    "Archive empty for ${model.ifEmpty { "all models" }} - every Search adds found versions",
+                    "Архив пуст для ${model.ifEmpty { "всех моделей" }} - каждый поиск добавляет найденные версии")); return@execute
             }
             val df = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
             val labels = list.map { e ->
@@ -848,14 +857,15 @@ class MainActivity : Activity() {
                     (if (model.isEmpty()) "  ·  ${e.model}" else "")
             }
             runOnUiThread {
-                searchableSingle(tr("Historia wersji ${model.ifEmpty { "" }} (${list.size})", "Version history ${model.ifEmpty { "" }} (${list.size})"), labels) { i ->
+                searchableSingle(tr("Historia wersji ${model.ifEmpty { "" }} (${list.size})", "Version history ${model.ifEmpty { "" }} (${list.size})", "История версий ${model.ifEmpty { "" }} (${list.size})"), labels) { i ->
                     val e = list[i]
                     otaRes = e.toResult()
                     otaRequery = seriesRequery(e.model, e.otaVersion, e.region, e.taste)
                     otaFound.text = otaText(otaRes!!, e.region + if (e.taste) " beta" else "") +
-                        tr("\nZ archiwum (znalezione ${df.format(java.util.Date(e.found))})", "\nFrom archive (found ${df.format(java.util.Date(e.found))})")
+                        tr("\nZ archiwum (znalezione ${df.format(java.util.Date(e.found))})", "\nFrom archive (found ${df.format(java.util.Date(e.found))})", "\nИз архива (найдено ${df.format(java.util.Date(e.found))})")
                     log(tr("Wybrano z archiwum: ${labels[i]} - nacisnij Pobierz (stary adres moze wygasnac - wtedy Szukaj)",
-                        "Selected from archive: ${labels[i]} - tap Download (old URL may expire - then Search)"))
+                        "Selected from archive: ${labels[i]} - tap Download (old URL may expire - then Search)",
+                        "Выбрано из архива: ${labels[i]} - нажмите «Скачать» (старый URL может устареть - тогда «Искать»)"))
                 }
             }
         }
@@ -863,9 +873,9 @@ class MainActivity : Activity() {
 
     /** Wszystkie regiony x (stabilne, beta) - serwer podaje tylko najnowsza wersje, wiec to sa wszystkie aktualnie dostepne pelne OTA. */
     private fun searchAllOta() {
-        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes")); return }
+        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
         val input = otaModelEdit.text.toString().trim()
-        if (input.isEmpty()) { log(tr("Wpisz model, np. RMX8899", "Enter a model, e.g. RMX8899")); return }
+        if (input.isEmpty()) { log(tr("Wpisz model, np. RMX8899", "Enter a model, e.g. RMX8899", "Введите модель, напр. RMX8899")); return }
         prefs.edit().putString("dlModel", input).apply()
         busy = true
         exec.execute {
@@ -877,7 +887,7 @@ class MainActivity : Activity() {
                 val regs = pl.luki.frankenflasher.ota.OplusOta.REGIONS.map { it.id }
                 val jobs = regs.flatMap { r -> letters.map { l -> Triple(r, "${base}_11.$l", false) } } +
                     regs.flatMap { r -> listOf("J", "K", "L").map { l -> Triple(r, "${base}_11.$l", true) } }
-                setStep(tr("Szukanie: ${regs.size} regionow x ${letters.size} serii (${jobs.size} zapytan)...", "Searching: ${regs.size} regions x ${letters.size} series (${jobs.size} queries)..."))
+                setStep(tr("Szukanie: ${regs.size} regionow x ${letters.size} serii (${jobs.size} zapytan)...", "Searching: ${regs.size} regions x ${letters.size} series (${jobs.size} queries)...", "Поиск: ${regs.size} регионов x ${letters.size} серий (${jobs.size} запросов)..."))
                 val quiet = pl.luki.frankenflasher.ota.OplusOta { }
                 val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
                 val done = java.util.concurrent.atomic.AtomicInteger()
@@ -899,25 +909,25 @@ class MainActivity : Activity() {
                     Triple(g.map { it.first }.distinct().joinToString("/"), g.first().second, g.first().third)
                 }.sortedByDescending { it.third!!.published ?: 0L }
                 if (hits.isEmpty()) {
-                    log(tr("Nie znaleziono OTA dla $input w zadnym regionie", "No OTA for $input in any region")); setStep(tr("Nie znaleziono OTA", "No OTA found")); return@execute
+                    log(tr("Nie znaleziono OTA dla $input w zadnym regionie", "No OTA for $input in any region", "Нет OTA для $input ни в одном регионе")); setStep(tr("Nie znaleziono OTA", "No OTA found", "OTA не найдена")); return@execute
                 }
                 val df = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
                 val labels = hits.map { (reg, taste, r) ->
                     "$reg${if (taste) " beta" else ""}  ·  ${r!!.versionName ?: r.otaVersion}  ·  ${r.published?.let { df.format(java.util.Date(it)) } ?: "?"}  ·  ${"%.1f".format(r.best()!!.size / 1073741824.0)} GB"
                 }
                 labels.forEach { log("OTA: $it") }
-                setStep(tr("Znaleziono ${hits.size} wersji", "Found ${hits.size} versions"))
+                setStep(tr("Znaleziono ${hits.size} wersji", "Found ${hits.size} versions", "Найдено версий: ${hits.size}"))
                 runOnUiThread {
-                    searchableSingle(tr("Wersje $input (${hits.size}) - wybierz do pobrania", "$input versions (${hits.size}) - pick to download"), labels) { i ->
+                    searchableSingle(tr("Wersje $input (${hits.size}) - wybierz do pobrania", "$input versions (${hits.size}) - pick to download", "$input: версии (${hits.size}) - выберите для скачивания"), labels) { i ->
                         val (reg, taste, r) = hits[i]
                         otaRes = r
                         otaRequery = seriesRequery(base, r!!.otaVersion, reg, taste)
                         otaFound.text = otaText(r!!, reg + if (taste) " beta" else "")
-                        log(tr("Wybrano: ${labels[i]} - nacisnij Pobierz", "Selected: ${labels[i]} - tap Download"))
+                        log(tr("Wybrano: ${labels[i]} - nacisnij Pobierz", "Selected: ${labels[i]} - tap Download", "Выбрано: ${labels[i]} - нажмите «Скачать»"))
                     }
                 }
             } catch (e: Exception) {
-                log(tr("BLAD wyszukiwania OTA: ${e.message ?: e}", "OTA search ERROR: ${e.message ?: e}")); setStep(tr("BLAD wyszukiwania", "Search ERROR"))
+                log(tr("BLAD wyszukiwania OTA: ${e.message ?: e}", "OTA search ERROR: ${e.message ?: e}", "ОШИБКА поиска OTA: ${e.message ?: e}")); setStep(tr("BLAD wyszukiwania", "Search ERROR", "ОШИБКА поиска"))
             } finally { busy = false }
         }
     }
@@ -925,78 +935,78 @@ class MainActivity : Activity() {
     private fun pasteOtaLink() {
         val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
         val t = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
-        if (t.isNullOrBlank()) { log(tr("Schowek jest pusty", "Clipboard is empty")); return }
+        if (t.isNullOrBlank()) { log(tr("Schowek jest pusty", "Clipboard is empty", "Буфер обмена пуст")); return }
         otaLinkEdit.setText(pl.luki.frankenflasher.ota.OtaLink.extract(t) ?: t.trim())
         loadOtaLink()
     }
 
     /** Niedokonczone pobierania (pliki .part w FrankenFlasher/OTA) - wybor i usuniecie. */
     private fun deletePartialDownloads() {
-        if (busy) { log(tr("Trwa operacja - najpierw Przerwij pobieranie i poczekaj, az sie zatrzyma", "An operation is running - Stop the download first and wait until it stops")); return }
+        if (busy) { log(tr("Trwa operacja - najpierw Przerwij pobieranie i poczekaj, az sie zatrzyma", "An operation is running - Stop the download first and wait until it stops", "Выполняется операция - сначала остановите загрузку и дождитесь остановки")); return }
         if (!hasAllFiles()) { requestAllFiles(); return }
         val dir = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/OTA")
         val parts = dir.listFiles { f -> f.isFile && f.name.endsWith(".part") }?.sortedByDescending { it.lastModified() }.orEmpty()
-        if (parts.isEmpty()) { log(tr("Brak niedokonczonych pobieran w FrankenFlasher/OTA", "No unfinished downloads in FrankenFlasher/OTA")); return }
+        if (parts.isEmpty()) { log(tr("Brak niedokonczonych pobieran w FrankenFlasher/OTA", "No unfinished downloads in FrankenFlasher/OTA", "Нет незавершённых загрузок в FrankenFlasher/OTA")); return }
         fun sz(b: Long) = if (b >= (1L shl 30)) "%.2f GB".format(b / 1073741824.0) else "${b / (1 shl 20)} MB"
         val labels = parts.map { f ->
             val got = pl.luki.frankenflasher.ota.FastDownload.downloadedBytes(f)
-            f.name.removeSuffix(".part") + "  ·  " + (if (got != f.length()) tr("pobrano ${sz(got)} z ${sz(f.length())}", "${sz(got)} of ${sz(f.length())}") else sz(got))
+            f.name.removeSuffix(".part") + "  ·  " + (if (got != f.length()) tr("pobrano ${sz(got)} z ${sz(f.length())}", "${sz(got)} of ${sz(f.length())}", "${sz(got)} из ${sz(f.length())}") else sz(got))
         }
         val checked = BooleanArray(parts.size) { true }
-        searchableMulti(tr("Usun niedokonczone (${parts.size})", "Delete unfinished (${parts.size})"), labels, checked, {
+        searchableMulti(tr("Usun niedokonczone (${parts.size})", "Delete unfinished (${parts.size})", "Удалить незавершённые (${parts.size})"), labels, checked, {
             val sel = parts.filterIndexed { i, _ -> checked[i] }
-            if (sel.isEmpty()) { log(tr("Nic nie zaznaczono", "Nothing selected")); return@searchableMulti }
-            if (busy) { log(tr("Trwa inna operacja", "Another operation is running")); return@searchableMulti }
+            if (sel.isEmpty()) { log(tr("Nic nie zaznaczono", "Nothing selected", "Ничего не выбрано")); return@searchableMulti }
+            if (busy) { log(tr("Trwa inna operacja", "Another operation is running", "Выполняется другая операция")); return@searchableMulti }
             var freed = 0L; var n = 0
-            for (f in sel) { val len = pl.luki.frankenflasher.ota.FastDownload.downloadedBytes(f); if (f.delete()) { pl.luki.frankenflasher.ota.FastDownload.mapFile(f).delete(); freed += len; n++ } else log(tr("Nie mozna usunac ${f.name}", "Cannot delete ${f.name}")) }
-            log(tr("Usunieto $n niedokonczonych pobieran, zwolniono ${freed / (1 shl 20)} MB", "Deleted $n unfinished downloads, freed ${freed / (1 shl 20)} MB"))
-            setStep(tr("Usunieto niedokonczone pobierania", "Unfinished downloads deleted"))
+            for (f in sel) { val len = pl.luki.frankenflasher.ota.FastDownload.downloadedBytes(f); if (f.delete()) { pl.luki.frankenflasher.ota.FastDownload.mapFile(f).delete(); freed += len; n++ } else log(tr("Nie mozna usunac ${f.name}", "Cannot delete ${f.name}", "Не удаётся удалить ${f.name}")) }
+            log(tr("Usunieto $n niedokonczonych pobieran, zwolniono ${freed / (1 shl 20)} MB", "Deleted $n unfinished downloads, freed ${freed / (1 shl 20)} MB", "Удалено незавершённых загрузок: $n, освобождено ${freed / (1 shl 20)} МБ"))
+            setStep(tr("Usunieto niedokonczone pobierania", "Unfinished downloads deleted", "Незавершённые загрузки удалены"))
         })
     }
 
     /** Link do OTA -> otaRes, wiec dzialaja zwykle Pobierz i Pobierz wybrane partycje. */
     private fun loadOtaLink() {
-        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes")); return }
+        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
         val text = otaLinkEdit.text.toString()
-        if (pl.luki.frankenflasher.ota.OtaLink.extract(text) == null) { log(tr("Wklej link http(s) do OTA", "Paste an http(s) OTA link")); return }
+        if (pl.luki.frankenflasher.ota.OtaLink.extract(text) == null) { log(tr("Wklej link http(s) do OTA", "Paste an http(s) OTA link", "Вставьте ссылку OTA http(s)")); return }
         prefs.edit().putString("dlLink", text.trim()).apply()
         otaLinkEdit.clearFocus()
         (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(otaLinkEdit.windowToken, 0)
         busy = true
         exec.execute {
             try {
-                setStep(tr("Wczytywanie linku...", "Loading link..."))
+                setStep(tr("Wczytywanie linku...", "Loading link...", "Загрузка ссылки..."))
                 val l = pl.luki.frankenflasher.ota.OtaLink.load(text, ::log)
                 otaRes = l.result
                 otaRequery = null
-                val txt = otaText(l.result, "link") + l.warnings.joinToString("") { "\n" + tr("Uwaga: ", "Note: ") + it }
+                val txt = otaText(l.result, "link") + l.warnings.joinToString("") { "\n" + tr("Uwaga: ", "Note: ", "Примечание: ") + it }
                 runOnUiThread { otaLinkFound.text = txt; otaFound.text = txt }
-                log(tr("Link: ${l.result.versionName} (${l.result.best()!!.size / (1 shl 20)} MB)", "Link: ${l.result.versionName} (${l.result.best()!!.size / (1 shl 20)} MB)"))
-                l.warnings.forEach { log(tr("Uwaga: ", "Note: ") + it) }
-                setStep(tr("Link wczytany - Pobierz cale OTA albo Wybrane partycje", "Link loaded - Download full OTA or Selected partitions"))
+                log(tr("Link: ${l.result.versionName} (${l.result.best()!!.size / (1 shl 20)} MB)", "Link: ${l.result.versionName} (${l.result.best()!!.size / (1 shl 20)} MB)", "Ссылка: ${l.result.versionName} (${l.result.best()!!.size / (1 shl 20)} МБ)"))
+                l.warnings.forEach { log(tr("Uwaga: ", "Note: ", "Примечание: ") + it) }
+                setStep(tr("Link wczytany - Pobierz cale OTA albo Wybrane partycje", "Link loaded - Download full OTA or Selected partitions", "Ссылка загружена - «Скачать полную OTA» или «Выбранные разделы»"))
             } catch (e: Exception) {
-                log(tr("BLAD linku: ${e.message ?: e}", "Link ERROR: ${e.message ?: e}")); setStep(tr("BLAD linku", "Link ERROR"))
-                runOnUiThread { otaLinkFound.text = tr("Blad: ", "Error: ") + (e.message ?: e.toString()) }
+                log(tr("BLAD linku: ${e.message ?: e}", "Link ERROR: ${e.message ?: e}", "ОШИБКА ссылки: ${e.message ?: e}")); setStep(tr("BLAD linku", "Link ERROR", "ОШИБКА ссылки"))
+                runOnUiThread { otaLinkFound.text = tr("Blad: ", "Error: ", "Ошибка: ") + (e.message ?: e.toString()) }
             } finally { busy = false }
         }
     }
 
     /** Wybrane partycje prosto z serwera (HTTP Range na payload.bin w ZIP) - bez pobierania calego OTA. */
     private fun remotePartitions() {
-        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes")); return }
+        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
         val r = otaRes; val pkg = r?.best()
-        if (pkg == null) { log(tr("Najpierw Szukaj, wybierz wersje z historii albo Wczytaj link", "Search, pick a version from history or Load link first")); return }
+        if (pkg == null) { log(tr("Najpierw Szukaj, wybierz wersje z historii albo Wczytaj link", "Search, pick a version from history or Load link first", "Сначала выполните поиск, выберите версию из истории или загрузите ссылку")); return }
         if (!hasAllFiles()) { requestAllFiles(); return }
         busy = true
         exec.execute {
             var ok = false
             try {
-                setStep(tr("Czytanie listy partycji z serwera...", "Reading partition list from server..."))
+                setStep(tr("Czytanie listy partycji z serwera...", "Reading partition list from server...", "Чтение списка разделов с сервера..."))
                 val url = pl.luki.frankenflasher.ota.OplusOta(::log).resolve(pkg.url)
                 val ex = OtaExtractor(this, ::log, ::setProgress)
                 val (ch, info) = ex.remoteInfo(url)
                 val parts = info.parts.sortedBy { it.name }
-                log(tr("Serwer: ${parts.size} partycji (odczytano ${ch.bytesRead / 1024} KB)", "Server: ${parts.size} partitions (read ${ch.bytesRead / 1024} KB)"))
+                log(tr("Serwer: ${parts.size} partycji (odczytano ${ch.bytesRead / 1024} KB)", "Server: ${parts.size} partitions (read ${ch.bytesRead / 1024} KB)", "Сервер: разделов ${parts.size} (прочитано ${ch.bytesRead / 1024} КБ)"))
                 val labels = parts.map { p ->
                     "${p.name}  ·  ${pl.luki.frankenflasher.ota.Classifier.folder(p.name, info.dynamic)}  ·  " +
                         (if (p.size >= (1L shl 20)) "${p.size / (1 shl 20)} MB" else "${p.size / 1024} KB")
@@ -1005,10 +1015,10 @@ class MainActivity : Activity() {
                 ok = true
                 runOnUiThread {
                     busy = false
-                    searchableMulti(tr("Partycje do pobrania (${parts.size})", "Partitions to download (${parts.size})"), labels, checked, {
+                    searchableMulti(tr("Partycje do pobrania (${parts.size})", "Partitions to download (${parts.size})", "Разделы для скачивания (${parts.size})"), labels, checked, {
                         val sel = parts.filterIndexed { i, _ -> checked[i] }
-                        if (sel.isEmpty()) { log(tr("Nic nie zaznaczono", "Nothing selected")); ch.close(); return@searchableMulti }
-                        if (busy) { log(tr("Trwa inna operacja", "Another operation is running")); ch.close(); return@searchableMulti }
+                        if (sel.isEmpty()) { log(tr("Nic nie zaznaczono", "Nothing selected", "Ничего не выбрано")); ch.close(); return@searchableMulti }
+                        if (busy) { log(tr("Trwa inna operacja", "Another operation is running", "Выполняется другая операция")); ch.close(); return@searchableMulti }
                         busy = true
                         exec.execute {
                             try {
@@ -1016,91 +1026,94 @@ class MainActivity : Activity() {
                                 val dir = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/Partycje/$name")
                                 val total = sel.sumOf { it.size }
                                 log(tr("Pobieranie ${sel.size} partycji (${total / (1 shl 20)} MB po rozpakowaniu) -> FrankenFlasher/Partycje/$name",
-                                    "Downloading ${sel.size} partitions (${total / (1 shl 20)} MB unpacked) -> FrankenFlasher/Partycje/$name"))
-                                setStep(tr("Pobieranie partycji...", "Downloading partitions..."))
+                                    "Downloading ${sel.size} partitions (${total / (1 shl 20)} MB unpacked) -> FrankenFlasher/Partycje/$name",
+                                    "Скачивание разделов: ${sel.size} (${total / (1 shl 20)} МБ в распакованном виде) -> FrankenFlasher/Partycje/$name"))
+                                setStep(tr("Pobieranie partycji...", "Downloading partitions...", "Скачивание разделов..."))
                                 val t0 = System.currentTimeMillis()
                                 ex.extractRemote(ch, name, dir, sel.map { it.name }.toSet())
                                 log(tr("Gotowe w ${(System.currentTimeMillis() - t0) / 1000} s, pobrano z sieci ${ch.bytesRead / (1 shl 20)} MB (zamiast ${pkg.size / (1 shl 20)} MB calego OTA)",
-                                    "Done in ${(System.currentTimeMillis() - t0) / 1000} s, downloaded ${ch.bytesRead / (1 shl 20)} MB (instead of ${pkg.size / (1 shl 20)} MB full OTA)"))
-                                setStep(tr("Partycje pobrane: FrankenFlasher/Partycje/$name", "Partitions downloaded: FrankenFlasher/Partycje/$name"))
+                                    "Done in ${(System.currentTimeMillis() - t0) / 1000} s, downloaded ${ch.bytesRead / (1 shl 20)} MB (instead of ${pkg.size / (1 shl 20)} MB full OTA)",
+                                    "Готово за ${(System.currentTimeMillis() - t0) / 1000} с, скачано ${ch.bytesRead / (1 shl 20)} МБ (вместо ${pkg.size / (1 shl 20)} МБ полной OTA)"))
+                                setStep(tr("Partycje pobrane: FrankenFlasher/Partycje/$name", "Partitions downloaded: FrankenFlasher/Partycje/$name", "Разделы скачаны: FrankenFlasher/Partycje/$name"))
                             } catch (e: Exception) {
-                                log(tr("BLAD pobierania partycji: ${e.message ?: e}", "Partition download ERROR: ${e.message ?: e}")); setStep(tr("BLAD pobierania partycji", "Partition download ERROR"))
+                                log(tr("BLAD pobierania partycji: ${e.message ?: e}", "Partition download ERROR: ${e.message ?: e}", "ОШИБКА скачивания разделов: ${e.message ?: e}")); setStep(tr("BLAD pobierania partycji", "Partition download ERROR", "ОШИБКА скачивания разделов"))
                             } finally { try { ch.close() } catch (_: Exception) {}; busy = false; setProgress(0, 0) }
                         }
                     })
                 }
             } catch (e: Exception) {
-                log(tr("BLAD odczytu OTA z serwera: ${e.message ?: e} (stary adres z archiwum? - Szukaj ponownie)", "Server OTA read ERROR: ${e.message ?: e} (old archive URL? - Search again)"))
-                setStep(tr("BLAD odczytu z serwera", "Server read ERROR"))
+                log(tr("BLAD odczytu OTA z serwera: ${e.message ?: e} (stary adres z archiwum? - Szukaj ponownie)", "Server OTA read ERROR: ${e.message ?: e} (old archive URL? - Search again)", "ОШИБКА чтения OTA с сервера: ${e.message ?: e} (старый URL из архива? - выполните поиск заново)"))
+                setStep(tr("BLAD odczytu z serwera", "Server read ERROR", "ОШИБКА чтения с сервера"))
             } finally { if (!ok) busy = false }
         }
     }
 
     private fun downloadOta() {
-        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes")); return }
+        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
         val r = otaRes; val pkg = r?.best()
-        if (pkg == null) { log(tr("Najpierw Szukaj albo Wczytaj link", "Search or Load link first")); return }
+        if (pkg == null) { log(tr("Najpierw Szukaj albo Wczytaj link", "Search or Load link first", "Сначала выполните поиск или загрузите ссылку")); return }
         if (!hasAllFiles()) { requestAllFiles(); return }
         val name = (r.versionName ?: r.otaVersion ?: "ota").replace(Regex("""[\\/:*?"<>|\s]+"""), "_").take(80)
         val out = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/OTA/$name.zip")
         val free = android.os.Environment.getExternalStorageDirectory().usableSpace
         if (!out.isFile && free < pkg.size - pl.luki.frankenflasher.ota.FastDownload.downloadedBytes(File(out.path + ".part"), pkg.size) + (512L shl 20)) {
-            log(tr("Za malo miejsca: potrzeba ${pkg.size / (1 shl 30)} GB, wolne ${free / (1 shl 30)} GB", "Not enough space: need ${pkg.size / (1 shl 30)} GB, free ${free / (1 shl 30)} GB")); return
+            log(tr("Za malo miejsca: potrzeba ${pkg.size / (1 shl 30)} GB, wolne ${free / (1 shl 30)} GB", "Not enough space: need ${pkg.size / (1 shl 30)} GB, free ${free / (1 shl 30)} GB", "Недостаточно места: нужно ${pkg.size / (1 shl 30)} ГБ, свободно ${free / (1 shl 30)} ГБ")); return
         }
         busy = true; dlCancel = false
         exec.execute {
             try {
-                if (out.isFile && out.length() == pkg.size) log(tr("Juz pobrane: FrankenFlasher/OTA/${out.name}", "Already downloaded: FrankenFlasher/OTA/${out.name}"))
+                if (out.isFile && out.length() == pkg.size) log(tr("Juz pobrane: FrankenFlasher/OTA/${out.name}", "Already downloaded: FrankenFlasher/OTA/${out.name}", "Уже скачано: FrankenFlasher/OTA/${out.name}"))
                 else {
-                    setStep(tr("Pobieranie $name...", "Downloading $name..."))
-                    log(tr("Pobieranie -> FrankenFlasher/OTA/${out.name} (${pkg.size / (1 shl 20)} MB)", "Downloading -> FrankenFlasher/OTA/${out.name} (${pkg.size / (1 shl 20)} MB)"))
+                    setStep(tr("Pobieranie $name...", "Downloading $name...", "Скачивание $name..."))
+                    log(tr("Pobieranie -> FrankenFlasher/OTA/${out.name} (${pkg.size / (1 shl 20)} MB)", "Downloading -> FrankenFlasher/OTA/${out.name} (${pkg.size / (1 shl 20)} MB)", "Скачивание -> FrankenFlasher/OTA/${out.name} (${pkg.size / (1 shl 20)} МБ)"))
                     val t0 = System.currentTimeMillis()
                     pl.luki.frankenflasher.ota.OplusOta(::log).download(pkg, out, { dlCancel }, ::setProgress, otaRequery)
                     val s = (System.currentTimeMillis() - t0) / 1000
-                    log(tr("Pobrano w ${s / 60} min ${s % 60} s", "Downloaded in ${s / 60} min ${s % 60} s"))
+                    log(tr("Pobrano w ${s / 60} min ${s % 60} s", "Downloaded in ${s / 60} min ${s % 60} s", "Скачано за ${s / 60} мин ${s % 60} с"))
                 }
                 otaUri = Uri.fromFile(out); otaName = out.name
                 prefs.edit().putString("otaUri", otaUri.toString()).putString("otaName", otaName).apply()
                 updateOtaView()
-                log(tr("OTA ustawione: ${out.name} - teraz Rozpakuj jako BAZA albo DAWCA", "OTA set: ${out.name} - now Extract as BASE or DONOR"))
-                setStep(tr("Pobrano - Rozpakuj jako BAZA/DAWCA", "Downloaded - Extract as BASE/DONOR"))
+                log(tr("OTA ustawione: ${out.name} - teraz Rozpakuj jako BAZA albo DAWCA", "OTA set: ${out.name} - now Extract as BASE or DONOR", "OTA выбрана: ${out.name} - теперь распакуйте как БАЗУ или ДОНОРА"))
+                setStep(tr("Pobrano - Rozpakuj jako BAZA/DAWCA", "Downloaded - Extract as BASE/DONOR", "Скачано - распакуйте как БАЗУ/ДОНОРА"))
             } catch (e: InterruptedException) {
-                log(e.message ?: "stop"); setStep(tr("Pobieranie przerwane", "Download stopped"))
+                log(e.message ?: "stop"); setStep(tr("Pobieranie przerwane", "Download stopped", "Загрузка остановлена"))
             } catch (e: Exception) {
                 log(tr("BLAD pobierania: ${e.message ?: e} - Pobierz wznowi od miejsca przerwania (po bledzie adresu: najpierw Szukaj)",
-                    "Download ERROR: ${e.message ?: e} - Download resumes where it stopped (after a URL error: Search first)"))
-                setStep(tr("BLAD pobierania", "Download ERROR"))
+                    "Download ERROR: ${e.message ?: e} - Download resumes where it stopped (after a URL error: Search first)",
+                    "ОШИБКА загрузки: ${e.message ?: e} - «Скачать» продолжит с места остановки (после ошибки URL: сначала «Искать»)"))
+                setStep(tr("BLAD pobierania", "Download ERROR", "ОШИБКА загрузки"))
             } finally { busy = false; setProgress(0, 0) }
         }
     }
 
     private fun verifyOta() {
-        val inUri = otaUri ?: run { log(tr("Najpierw wybierz plik OTA", "Pick an OTA file first")); return }
-        val fw = firmware ?: run { log(tr("Najpierw wybierz folder firmware (sekcja Firmware)", "Pick a firmware folder first (Firmware tab)")); return }
+        val inUri = otaUri ?: run { log(tr("Najpierw wybierz plik OTA", "Pick an OTA file first", "Сначала выберите файл OTA")); return }
+        val fw = firmware ?: run { log(tr("Najpierw wybierz folder firmware (sekcja Firmware)", "Pick a firmware folder first (Firmware tab)", "Сначала выберите папку прошивки (вкладка «Прошивка»)")); return }
         exec.execute {
             try {
-                setStep(tr("Sprawdzanie sum...", "Verifying checksums..."))
+                setStep(tr("Sprawdzanie sum...", "Verifying checksums...", "Проверка контрольных сумм..."))
                 val images = fw.groups.values.flatten().filter { it.uri != null }.associate { it.base to it.uri!! }
                 val bad = OtaExtractor(this, ::log, ::setProgress).verify(inUri, otaName, images)
-                if (bad.isEmpty()) { log(tr("Wszystkie sumy SHA-256 zgodne", "All SHA-256 checksums match")); setStep(tr("Sumy OK - mozna flashowac", "Checksums OK - ready to flash")) }
-                else { bad.forEach { log("BLAD: $it") }; setStep(tr("BLEDNE SUMY (${bad.size}) - nie flashuj", "BAD CHECKSUMS (${bad.size}) - do not flash")) }
+                if (bad.isEmpty()) { log(tr("Wszystkie sumy SHA-256 zgodne", "All SHA-256 checksums match", "Все контрольные суммы SHA-256 совпадают")); setStep(tr("Sumy OK - mozna flashowac", "Checksums OK - ready to flash", "Контрольные суммы в порядке - готово к прошивке")) }
+                else { bad.forEach { log("BLAD: $it") }; setStep(tr("BLEDNE SUMY (${bad.size}) - nie flashuj", "BAD CHECKSUMS (${bad.size}) - do not flash", "НЕВЕРНЫЕ КОНТРОЛЬНЫЕ СУММЫ (${bad.size}) - не прошивайте")) }
             } catch (e: Exception) {
-                log(tr("BLAD sprawdzania: ${e.message ?: e}", "VERIFY ERROR: ${e.message ?: e}")); setStep(tr("BLAD sprawdzania", "VERIFY ERROR"))
+                log(tr("BLAD sprawdzania: ${e.message ?: e}", "VERIFY ERROR: ${e.message ?: e}", "ОШИБКА ПРОВЕРКИ: ${e.message ?: e}")); setStep(tr("BLAD sprawdzania", "VERIFY ERROR", "ОШИБКА ПРОВЕРКИ"))
             } finally { setProgress(0, 0) }
         }
     }
 
     private fun flashFirmware() {
-        val fw = firmware ?: run { log(tr("Najpierw wybierz folder firmware", "Pick a firmware folder first")); return }
+        val fw = firmware ?: run { log(tr("Najpierw wybierz folder firmware", "Pick a firmware folder first", "Сначала выберите папку прошивки")); return }
         flashFolder(fw, "Flash firmware")
     }
 
     private fun flashFolder(fw: FirmwareFolder, title: String) {
-        if (fb == null) { log(tr("Najpierw nacisnij Polacz", "Tap Connect first")); return }
+        if (fb == null) { log(tr("Najpierw nacisnij Polacz", "Tap Connect first", "Сначала нажмите «Подключить»")); return }
         AlertDialog.Builder(this)
             .setTitle(title)
-            .setMessage(fw.summary() + tr("\n\nWgrac na podlaczony telefon (", "\n\nFlash to the connected phone (") + (if (opt.switchSlot) tr("przelaczenie na drugi slot", "switch to the other slot") else if (opt.bothSlots) tr("oba sloty", "both slots") else tr("aktualny slot", "current slot")) + tr(")? Wszystko w fastbootd. Nie odlaczaj kabla do konca.", ")? Everything in fastbootd. Do not unplug the cable until done.") +
-                (if (opt.wipeData) tr("\n\nUWAGA: WSZYSTKIE DANE na telefonie (zdjecia, aplikacje, konta) zostana USUNIETE.", "\n\nWARNING: ALL DATA on the phone (photos, apps, accounts) will be ERASED.") else ""))
+            .setMessage(fw.summary() + tr("\n\nWgrac na podlaczony telefon (", "\n\nFlash to the connected phone (", "\n\nПрошить подключённый телефон (") + (if (opt.switchSlot) tr("przelaczenie na drugi slot", "switch to the other slot", "переключение на другой слот") else if (opt.bothSlots) tr("oba sloty", "both slots", "оба слота") else tr("aktualny slot", "current slot", "текущий слот")) + tr(")? Wszystko w fastbootd. Nie odlaczaj kabla do konca.", ")? Everything in fastbootd. Do not unplug the cable until done.", ")? Всё в fastbootd. Не отключайте кабель до окончания.") +
+                (if (opt.wipeData) tr("\n\nUWAGA: WSZYSTKIE DANE na telefonie (zdjecia, aplikacje, konta) zostana USUNIETE.", "\n\nWARNING: ALL DATA on the phone (photos, apps, accounts) will be ERASED.", "\n\nВНИМАНИЕ: ВСЕ ДАННЫЕ на телефоне (фото, приложения, аккаунты) будут СТЁРТЫ.") else ""))
             .setPositiveButton("Flash") { _, _ ->
                 withFb { f ->
                     try {
@@ -1111,7 +1124,7 @@ class MainActivity : Activity() {
                     } finally { setProgress(0, 0) }
                 }
             }
-            .setNegativeButton(tr("Anuluj", "Cancel"), null)
+            .setNegativeButton(tr("Anuluj", "Cancel", "Отмена"), null)
             .show()
     }
 
@@ -1136,29 +1149,29 @@ class MainActivity : Activity() {
     private fun selfReboot(mode: String) {
         val label = mode.ifEmpty { "system" }
         AlertDialog.Builder(this)
-            .setTitle(tr("Restart tego telefonu", "Reboot this phone"))
-            .setMessage(tr("Uruchomic ten telefon ponownie do: $label?", "Reboot this phone to: $label?"))
-            .setPositiveButton(tr("Restart", "Reboot")) { _, _ ->
+            .setTitle(tr("Restart tego telefonu", "Reboot this phone", "Перезагрузить этот телефон"))
+            .setMessage(tr("Uruchomic ten telefon ponownie do: $label?", "Reboot this phone to: $label?", "Перезагрузить этот телефон в: $label?"))
+            .setPositiveButton(tr("Restart", "Reboot", "Перезагрузить")) { _, _ ->
                 // aplikacja systemowa (wbudowana przez Franken): uprawnienia REBOOT/RECOVERY, bez roota
                 if (checkSelfPermission("android.permission.REBOOT") == android.content.pm.PackageManager.PERMISSION_GRANTED) {
                     try {
-                        log(tr("Restart do: $label (aplikacja systemowa)", "Rebooting to: $label (system app)"))
+                        log(tr("Restart do: $label (aplikacja systemowa)", "Rebooting to: $label (system app)", "Перезагрузка в: $label (системное приложение)"))
                         (getSystemService(POWER_SERVICE) as android.os.PowerManager).reboot(mode.ifEmpty { null })
                         return@setPositiveButton
-                    } catch (e: Exception) { log(tr("Restart systemowy nieudany: ${e.message} - probuje przez root", "System reboot failed: ${e.message} - trying root")) }
+                    } catch (e: Exception) { log(tr("Restart systemowy nieudany: ${e.message} - probuje przez root", "System reboot failed: ${e.message} - trying root", "Системная перезагрузка не удалась: ${e.message} - пробую через root")) }
                 }
                 Thread {
                     try {
                         val p = ProcessBuilder("su", "-c", if (mode.isEmpty()) "reboot" else "reboot $mode").redirectErrorStream(true).start()
                         val out = p.inputStream.bufferedReader().readText().trim()
                         val rc = p.waitFor()
-                        if (rc != 0) log(tr("Restart nieudany (kod $rc): $out - brak roota albo odmowa w menedzerze roota", "Reboot failed (code $rc): $out - no root or denied in the root manager"))
+                        if (rc != 0) log(tr("Restart nieudany (kod $rc): $out - brak roota albo odmowa w menedzerze roota", "Reboot failed (code $rc): $out - no root or denied in the root manager", "Перезагрузка не удалась (код $rc): $out - нет root или отказано в менеджере root"))
                     } catch (e: Exception) {
-                        log(tr("Brak roota (su): ${e.message} - restart tego telefonu wymaga Magisk/KernelSU/APatch", "No root (su): ${e.message} - rebooting this phone needs Magisk/KernelSU/APatch"))
+                        log(tr("Brak roota (su): ${e.message} - restart tego telefonu wymaga Magisk/KernelSU/APatch", "No root (su): ${e.message} - rebooting this phone needs Magisk/KernelSU/APatch", "Нет root (su): ${e.message} - для перезагрузки этого телефона нужен Magisk/KernelSU/APatch"))
                     }
                 }.start()
             }
-            .setNegativeButton(tr("Anuluj", "Cancel"), null)
+            .setNegativeButton(tr("Anuluj", "Cancel", "Отмена"), null)
             .show()
     }
 
@@ -1167,28 +1180,28 @@ class MainActivity : Activity() {
         val r = f.command(cmd, 30_000)
         log("OKAY $r")
         if (reboot) {
-            log(tr("Urzadzenie sie restartuje - po uruchomieniu nacisnij Polacz.", "Device is rebooting - tap Connect when it is back."))
+            log(tr("Urzadzenie sie restartuje - po uruchomieniu nacisnij Polacz.", "Device is rebooting - tap Connect when it is back.", "Устройство перезагружается - нажмите «Подключить», когда оно вернётся."))
             closeDevice()
         }
     }
 
     /** Odpowiednik "fastboot -w": erase userdata + metadata. System sformatuje je przy starcie. */
     private fun confirmWipe() {
-        if (fb == null) { log(tr("Najpierw nacisnij Polacz", "Tap Connect first")); return }
+        if (fb == null) { log(tr("Najpierw nacisnij Polacz", "Tap Connect first", "Сначала нажмите «Подключить»")); return }
         AlertDialog.Builder(this)
-            .setTitle(tr("Wyczysc dane", "Wipe data"))
-            .setMessage(tr("Usunac WSZYSTKIE dane z drugiego telefonu (userdata + metadata, jak fastboot -w)?\n\nAplikacje, zdjecia, konta i pamiec wewnetrzna zostana skasowane. Tego nie da sie cofnac.", "Erase ALL data on the second phone (userdata + metadata, like fastboot -w)?\n\nApps, photos, accounts and internal storage will be wiped. This cannot be undone."))
-            .setPositiveButton(tr("Wyczysc", "Clear")) { _, _ ->
+            .setTitle(tr("Wyczysc dane", "Wipe data", "Стереть данные"))
+            .setMessage(tr("Usunac WSZYSTKIE dane z drugiego telefonu (userdata + metadata, jak fastboot -w)?\n\nAplikacje, zdjecia, konta i pamiec wewnetrzna zostana skasowane. Tego nie da sie cofnac.", "Erase ALL data on the second phone (userdata + metadata, like fastboot -w)?\n\nApps, photos, accounts and internal storage will be wiped. This cannot be undone.", "Стереть ВСЕ данные на втором телефоне (userdata + metadata, как fastboot -w)?\n\nПриложения, фото, аккаунты и внутренняя память будут удалены. Это нельзя отменить."))
+            .setPositiveButton(tr("Wyczysc", "Clear", "Стереть")) { _, _ ->
                 withFb { f ->
                     for (p in listOf("metadata", "userdata")) {
                         log("> erase:$p")
-                        try { f.command("erase:$p", 10 * 60_000); log(tr("wyczyszczono $p", "wiped $p")) }
-                        catch (e: Exception) { log(tr("BLAD erase:$p - ${e.message}", "ERROR erase:$p - ${e.message}")) }
+                        try { f.command("erase:$p", 10 * 60_000); log(tr("wyczyszczono $p", "wiped $p", "стёрт $p")) }
+                        catch (e: Exception) { log(tr("BLAD erase:$p - ${e.message}", "ERROR erase:$p - ${e.message}", "ОШИБКА erase:$p - ${e.message}")) }
                     }
-                    log(tr("Gotowe. Pierwsze uruchomienie systemu potrwa dluzej (formatowanie).", "Done. First boot will take longer (formatting)."))
+                    log(tr("Gotowe. Pierwsze uruchomienie systemu potrwa dluzej (formatowanie).", "Done. First boot will take longer (formatting).", "Готово. Первая загрузка займёт больше времени (форматирование)."))
                 }
             }
-            .setNegativeButton(tr("Anuluj", "Cancel"), null)
+            .setNegativeButton(tr("Anuluj", "Cancel", "Отмена"), null)
             .show()
     }
 
@@ -1224,8 +1237,8 @@ class MainActivity : Activity() {
     private fun hasAllFiles() = Build.VERSION.SDK_INT < 30 || android.os.Environment.isExternalStorageManager()
 
     private fun requestAllFiles() {
-        if (hasAllFiles()) { log(tr("Dostep do wszystkich plikow: jest", "All files access: granted")); return }
-        log(tr("Franken potrzebuje dostepu do wszystkich plikow (narzedzia EROFS czytaja obrazy bezposrednio). Wlacz go i wroc.", "Franken needs All files access (EROFS tools read images directly). Enable it and come back."))
+        if (hasAllFiles()) { log(tr("Dostep do wszystkich plikow: jest", "All files access: granted", "Доступ ко всем файлам: предоставлен")); return }
+        log(tr("Franken potrzebuje dostepu do wszystkich plikow (narzedzia EROFS czytaja obrazy bezposrednio). Wlacz go i wroc.", "Franken needs All files access (EROFS tools read images directly). Enable it and come back.", "Franken нужен доступ ко всем файлам (утилиты EROFS читают образы напрямую). Включите его и вернитесь."))
         try {
             startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
         } catch (_: Exception) {
@@ -1244,10 +1257,10 @@ class MainActivity : Activity() {
     }
 
     private fun buildFranken() {
-        val b = frBase ?: run { log(tr("Wybierz folder bazy (Neo 8)", "Pick the base folder (Neo 8)")); return }
-        val d = frDonor ?: run { log(tr("Wybierz folder dawcy (GT 8 Pro)", "Pick the donor folder (GT 8 Pro)")); return }
+        val b = frBase ?: run { log(tr("Wybierz folder bazy (Neo 8)", "Pick the base folder (Neo 8)", "Выберите папку базы (Neo 8)")); return }
+        val d = frDonor ?: run { log(tr("Wybierz folder dawcy (GT 8 Pro)", "Pick the donor folder (GT 8 Pro)", "Выберите папку донора (GT 8 Pro)")); return }
         if (!hasAllFiles()) { requestAllFiles(); return }
-        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes")); return }
+        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
         busy = true
         val out = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/franken")
         exec.execute {
@@ -1257,8 +1270,8 @@ class MainActivity : Activity() {
                     // wbudowanie aplikacji: kopia product dawcy (dawca AOSP z ext4 - przepisany na EROFS)
                     (if (frEmbed) File(File(d, "SYSTEM"), "product.img").length() else 0L)
                 val free = android.os.Environment.getExternalStorageDirectory().usableSpace
-                log(tr("Franken: wolne miejsce ${free / (1 shl 30)} GB, potrzeba ok. ${need / (1 shl 30) + 1} GB", "Franken: free space ${free / (1 shl 30)} GB, need about ${need / (1 shl 30) + 1} GB"))
-                if (free < need) throw java.io.IOException(tr("Za malo miejsca", "Not enough storage"))
+                log(tr("Franken: wolne miejsce ${free / (1 shl 30)} GB, potrzeba ok. ${need / (1 shl 30) + 1} GB", "Franken: free space ${free / (1 shl 30)} GB, need about ${need / (1 shl 30) + 1} GB", "Franken: свободно ${free / (1 shl 30)} ГБ, нужно около ${need / (1 shl 30) + 1} ГБ"))
+                if (free < need) throw java.io.IOException(tr("Za malo miejsca", "Not enough storage", "Недостаточно памяти"))
                 out.deleteRecursively()
                 val t0 = System.currentTimeMillis()
                 val tools = pl.luki.frankenflasher.franken.erofsTools(this, ::log)
@@ -1267,10 +1280,10 @@ class MainActivity : Activity() {
                 val fw = FirmwareFolder(r.groups.mapValues { (_, l) -> l.map { pl.luki.frankenflasher.firmware.DocImage(it) } })
                 frResult = fw
                 saveFranken(r)
-                log(tr("== FRANKEN GOTOWY (${(System.currentTimeMillis() - t0) / 1000} s) ==\n", "== FRANKEN READY (${(System.currentTimeMillis() - t0) / 1000} s) ==\n") + fw.summary())
-                setStep(tr("Franken gotowy - podlacz drugi telefon i nacisnij Flashuj Franken", "Franken ready - connect the second phone and tap Flash Franken"))
+                log(tr("== FRANKEN GOTOWY (${(System.currentTimeMillis() - t0) / 1000} s) ==\n", "== FRANKEN READY (${(System.currentTimeMillis() - t0) / 1000} s) ==\n", "== FRANKEN ГОТОВ (${(System.currentTimeMillis() - t0) / 1000} с) ==\n") + fw.summary())
+                setStep(tr("Franken gotowy - podlacz drugi telefon i nacisnij Flashuj Franken", "Franken ready - connect the second phone and tap Flash Franken", "Franken готов - подключите второй телефон и нажмите «Прошить Franken»"))
             } catch (e: Exception) {
-                log(tr("BLAD Franken: $e", "Franken ERROR: $e")); e.stackTrace.take(6).forEach { log("    at $it") }
+                log(tr("BLAD Franken: $e", "Franken ERROR: $e", "ОШИБКА Franken: $e")); e.stackTrace.take(6).forEach { log("    at $it") }
                 setStep("BLAD: ${e.message}")
             } finally { busy = false }
         }
@@ -1279,17 +1292,17 @@ class MainActivity : Activity() {
     /** Jak okno Franken w FFF: ktore partycje logiczne z bazy (zaznaczone), reszta z dawcy. */
     private fun choosePartitions() {
         val b = frBase; val d = frDonor
-        if (b == null || d == null) { log(tr("Najpierw wybierz baze i dawce", "Pick base and donor first")); return }
+        if (b == null || d == null) { log(tr("Najpierw wybierz baze i dawce", "Pick base and donor first", "Сначала выберите базу и донора")); return }
         fun names(dir: File) = File(dir, "SYSTEM").listFiles { f -> f.name.endsWith(".img") }.orEmpty().map { it.name.removeSuffix(".img") }.toSet()
         val nb = names(b); val nd = names(d)
         val all = (nb + nd).filter { it != "my_manifest" && it != "my_product" }.sorted()
-        val labels = all.map { n -> n + when { n !in nb -> tr("  (tylko dawca)", "  (donor only)"); n !in nd -> tr("  (tylko baza)", "  (base only)"); else -> "" } }.toTypedArray()
+        val labels = all.map { n -> n + when { n !in nb -> tr("  (tylko dawca)", "  (donor only)", "  (только донор)"); n !in nd -> tr("  (tylko baza)", "  (base only)", "  (только база)"); else -> "" } }.toTypedArray()
         val checked = all.map { it in frOpt.fromBase }.toBooleanArray()
-        searchableMulti(tr("Zaznaczone = z BAZY, reszta z dawcy", "Checked = from BASE, rest from donor"), labels.toList(), checked, {
+        searchableMulti(tr("Zaznaczone = z BAZY, reszta z dawcy", "Checked = from BASE, rest from donor", "Отмечено = из БАЗЫ, остальное от донора"), labels.toList(), checked, {
                 frOpt.fromBase = all.filterIndexed { i, _ -> checked[i] }.toMutableSet()
                 frResult = null
                 saveFranken(null)
-                log(tr("Franken: z bazy: ${frOpt.fromBase.sorted().joinToString().ifEmpty { "(nic)" }}; z dawcy: ${all.count { it !in frOpt.fromBase && it in nd } + 2} (z my_product i my_manifest*)", "Franken: from base: ${frOpt.fromBase.sorted().joinToString().ifEmpty { "(none)" }}; from donor: ${all.count { it !in frOpt.fromBase && it in nd } + 2} (incl. my_product and my_manifest*)"))
+                log(tr("Franken: z bazy: ${frOpt.fromBase.sorted().joinToString().ifEmpty { "(nic)" }}; z dawcy: ${all.count { it !in frOpt.fromBase && it in nd } + 2} (z my_product i my_manifest*)", "Franken: from base: ${frOpt.fromBase.sorted().joinToString().ifEmpty { "(none)" }}; from donor: ${all.count { it !in frOpt.fromBase && it in nd } + 2} (incl. my_product and my_manifest*)", "Franken: из базы: ${frOpt.fromBase.sorted().joinToString().ifEmpty { "(нет)" }}; от донора: ${all.count { it !in frOpt.fromBase && it in nd } + 2} (вкл. my_product и my_manifest*)"))
             })
     }
 
@@ -1297,18 +1310,19 @@ class MainActivity : Activity() {
     private var superFolder: File? = null
 
     private fun buildSuperFlasher(hybrid: Boolean = superHybrid) {
-        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes")); return }
+        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
         superHybrid = hybrid
         val u = prefs.getString("fwTree", null)?.let { Uri.parse(it) }
         val folder = superFolder ?: u?.let { treeToFile(it) }
         if (folder == null || !File(folder, "SYSTEM").isDirectory) { log(tr("Najpierw wybierz folder firmware z podfolderem SYSTEM (rozpakowane OTA) albo uzyj 'OTA zip -> hybrid ZIP' w zakladce OTA",
-            "Pick a firmware folder with a SYSTEM subfolder (extracted OTA) or use 'OTA zip -> hybrid ZIP' in the OTA tab")); return }
+            "Pick a firmware folder with a SYSTEM subfolder (extracted OTA) or use 'OTA zip -> hybrid ZIP' in the OTA tab",
+            "Выберите папку прошивки с подпапкой SYSTEM (распакованная OTA) или используйте «OTA zip -> гибридный ZIP» во вкладке OTA")); return }
         if (!hasAllFiles()) { requestAllFiles(); return }
         busy = true
         // rozmiar super: wpisany > z OTA (super_def.json) > zapamietany z telefonu (Polacz) > wyliczony z grupy w payload
         val size = superEdit.text.toString().trim().toLongOrNull()?.takeIf { it > 0 }
             ?: prefs.getLong("superSize", 0L).takeIf { it > 0 && !File(folder, "super_def.json").isFile }?.also {
-                log(tr("super: rozmiar zapamietany z telefonu: $it B", "super: size remembered from the phone: $it B"))
+                log(tr("super: rozmiar zapamietany z telefonu: $it B", "super: size remembered from the phone: $it B", "super: размер запомнен с телефона: $it Б"))
             }
         exec.execute {
             busy = true
@@ -1319,15 +1333,17 @@ class MainActivity : Activity() {
                     contentResolver.openFileDescriptor(zu, "r")?.use { pfd ->
                         val ch = java.io.FileInputStream(pfd.fileDescriptor).channel
                         pl.luki.frankenflasher.ota.ZipLocator.readEntry(ch) { n -> n.contains("META/") && n.substringAfterLast('/').startsWith("super_def") && n.endsWith(".json") }
-                            ?.let { (n, b) -> defFile.writeBytes(b); log(tr("super_def.json z $otaName ($n)", "super_def.json from $otaName ($n)")) }
+                            ?.let { (n, b) -> defFile.writeBytes(b); log(tr("super_def.json z $otaName ($n)", "super_def.json from $otaName ($n)", "super_def.json из $otaName ($n)")) }
                     }
                 }
                 if (!defFile.isFile && size == null && File(folder, "super_groups.txt").isFile) {
                     log(tr("super: brak super_def.json - rozmiar wyliczony z grupy w payload (grupa + 4 MB, jak w konfiguracjach Qualcomm Virtual A/B)",
-                        "super: no super_def.json - size derived from the payload group (group + 4 MB, as in Qualcomm Virtual A/B configs)"))
+                        "super: no super_def.json - size derived from the payload group (group + 4 MB, as in Qualcomm Virtual A/B configs)",
+                        "super: нет super_def.json - размер вычислен из группы payload (группа + 4 МБ, как в конфигурациях Qualcomm Virtual A/B)"))
                 } else if (!defFile.isFile && size == null) {
                     log(tr("Brak super_def.json w folderze - wybierz plik OTA zip tego firmware (wystarczy odczyt, bez rozpakowania)",
-                        "No super_def.json in the folder - pick the OTA zip of this firmware (read only, no extraction)"))
+                        "No super_def.json in the folder - pick the OTA zip of this firmware (read only, no extraction)",
+                        "В папке нет super_def.json - выберите OTA zip этой прошивки (только чтение, без распаковки)"))
                     runOnUiThread {
                         @Suppress("DEPRECATION")
                         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_SUPER_OTA)
@@ -1336,7 +1352,7 @@ class MainActivity : Activity() {
                 }
                 val t0 = System.currentTimeMillis()
                 if (hybrid) {
-                    setStep(tr("Budowanie hybrid ZIP", "Building hybrid ZIP"))
+                    setStep(tr("Budowanie hybrid ZIP", "Building hybrid ZIP", "Сборка гибридного ZIP"))
                     val zip = File(folder.parentFile, folder.name + "_hybrid.zip")
                     val groups = listOf("CRITICAL", "EXTRA", "MODEM", "BOOTLOADER", "SYSTEM").associateWith { g ->
                         File(folder, g).listFiles { f -> f.isFile && f.name.endsWith(".img") && f.length() > 0 }.orEmpty().sortedBy { it.name }
@@ -1346,18 +1362,19 @@ class MainActivity : Activity() {
                     groups["SYSTEM"] = deb.values.toList()
                     pl.luki.frankenflasher.franken.HybridZip(::log, ::setProgress).build(groups, folder, size, vbmetaOff(deb != sys), zip)
                     log(tr("Recovery (OrangeFox/AERA/TWRP): Install -> ${zip.name}. PC: rozpakuj ZIP i uruchom flash_all.bat w bootloaderze.",
-                        "Recovery (OrangeFox/AERA/TWRP): Install -> ${zip.name}. PC: extract the ZIP and run flash_all.bat in bootloader."))
+                        "Recovery (OrangeFox/AERA/TWRP): Install -> ${zip.name}. PC: extract the ZIP and run flash_all.bat in bootloader.",
+                        "Recovery (OrangeFox/AERA/TWRP): Install -> ${zip.name}. ПК: распакуйте ZIP и запустите flash_all.bat в режиме bootloader."))
                 } else {
-                    setStep(tr("Budowanie super.img", "Building super.img"))
+                    setStep(tr("Budowanie super.img", "Building super.img", "Сборка super.img"))
                     val sys = File(folder, "SYSTEM").listFiles { f -> f.isFile && f.name.endsWith(".img") && f.length() > 0 }.orEmpty().associateBy { it.name.removeSuffix(".img") }
                     val imgs = debloatTool().apply(sys, debloatSet(), debloatWork(), ::setStep)
                     pl.luki.frankenflasher.franken.SuperFlasher(::log, ::setProgress).build(folder, size, imgs, vbmetaOff(imgs != sys))
                 }
-                log(tr("Super flasher gotowy w ${(System.currentTimeMillis() - t0) / 1000} s: ${folder.path}", "Super flasher ready in ${(System.currentTimeMillis() - t0) / 1000} s: ${folder.path}"))
-                setStep(tr("Super flasher gotowy", "Super flasher ready"))
+                log(tr("Super flasher gotowy w ${(System.currentTimeMillis() - t0) / 1000} s: ${folder.path}", "Super flasher ready in ${(System.currentTimeMillis() - t0) / 1000} s: ${folder.path}", "Super flasher готов за ${(System.currentTimeMillis() - t0) / 1000} с: ${folder.path}"))
+                setStep(tr("Super flasher gotowy", "Super flasher ready", "Super flasher готов"))
                 if (superFolder == null) u?.let { loadFirmware(it, save = false) }
             } catch (e: Exception) {
-                log(tr("BLAD super: $e", "super ERROR: $e")); setStep(tr("BLAD super", "super ERROR"))
+                log(tr("BLAD super: $e", "super ERROR: $e", "ОШИБКА super: $e")); setStep(tr("BLAD super", "super ERROR", "ОШИБКА super"))
             } finally { debloatWork().deleteRecursively(); busy = false; setProgress(0, 0) }
         }
     }
@@ -1367,7 +1384,7 @@ class MainActivity : Activity() {
     private fun dpx(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     private fun searchBox(): EditText = EditText(this).apply {
-        hint = tr("Szukaj...", "Search...")
+        hint = tr("Szukaj...", "Search...", "Поиск...")
         isSingleLine = true
         inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
     }
@@ -1386,16 +1403,16 @@ class MainActivity : Activity() {
         var shown = labels.indices.toList()
         val count = TextView(this).apply { setPadding(dpx(4), dpx(4), 0, dpx(4)) }
         // Przeglad wyboru: tylko zaznaczone (np. po "Zaznacz zalecane"); odznaczony wpis znika przy nastepnym odswiezeniu.
-        val onlyChecked = android.widget.CheckBox(this).apply { text = tr("Pokaz tylko zaznaczone", "Show checked only") }
+        val onlyChecked = android.widget.CheckBox(this).apply { text = tr("Pokaz tylko zaznaczone", "Show checked only", "Показывать только отмеченные") }
         fun refresh() {
             shown = labels.indices.filter { (!onlyChecked.isChecked || checked[it]) && matches(labels[it], box.text.toString()) }
             list.adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_list_item_multiple_choice, shown.map { labels[it] })
             shown.forEachIndexed { pos, i -> list.setItemChecked(pos, checked[i]) }
-            count.text = tr("zaznaczone: ${checked.count { it }}  ·  widoczne: ${shown.size}/${labels.size}", "checked: ${checked.count { it }}  ·  shown: ${shown.size}/${labels.size}")
+            count.text = tr("zaznaczone: ${checked.count { it }}  ·  widoczne: ${shown.size}/${labels.size}", "checked: ${checked.count { it }}  ·  shown: ${shown.size}/${labels.size}", "отмечено: ${checked.count { it }}  ·  показано: ${shown.size}/${labels.size}")
         }
         list.setOnItemClickListener { _, _, pos, _ ->
             val i = shown[pos]; checked[i] = list.isItemChecked(pos)
-            count.text = tr("zaznaczone: ${checked.count { it }}  ·  widoczne: ${shown.size}/${labels.size}", "checked: ${checked.count { it }}  ·  shown: ${shown.size}/${labels.size}")
+            count.text = tr("zaznaczone: ${checked.count { it }}  ·  widoczne: ${shown.size}/${labels.size}", "checked: ${checked.count { it }}  ·  shown: ${shown.size}/${labels.size}", "отмечено: ${checked.count { it }}  ·  показано: ${shown.size}/${labels.size}")
         }
         box.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -1421,7 +1438,7 @@ class MainActivity : Activity() {
         }
         val b = AlertDialog.Builder(this).setTitle(title).setView(root)
             .setPositiveButton("OK") { _, _ -> onOk() }
-            .setNegativeButton(tr("Anuluj", "Cancel"), null)
+            .setNegativeButton(tr("Anuluj", "Cancel", "Отмена"), null)
         neutral?.let { (t, f) -> b.setNeutralButton(t) { _, _ -> f() } }
         fitDialog(b.show())
     }
@@ -1453,7 +1470,7 @@ class MainActivity : Activity() {
             addView(box)
             addView(list, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         }
-        dlg = AlertDialog.Builder(this).setTitle(title).setView(root).setNegativeButton(tr("Anuluj", "Cancel"), null).create()
+        dlg = AlertDialog.Builder(this).setTitle(title).setView(root).setNegativeButton(tr("Anuluj", "Cancel", "Отмена"), null).create()
         dlg.show()
         fitDialog(dlg)
     }
@@ -1470,14 +1487,14 @@ class MainActivity : Activity() {
     private fun superImages(): Map<String, File>? {
         val folder = superFolder ?: prefs.getString("fwTree", null)?.let { treeToFile(Uri.parse(it)) }
         val sys = folder?.let { File(it, "SYSTEM") }
-        if (sys == null || !sys.isDirectory) { log(tr("Najpierw wybierz folder firmware z podfolderem SYSTEM (rozpakowane OTA)", "Pick a firmware folder with a SYSTEM subfolder (extracted OTA) first")); return null }
+        if (sys == null || !sys.isDirectory) { log(tr("Najpierw wybierz folder firmware z podfolderem SYSTEM (rozpakowane OTA)", "Pick a firmware folder with a SYSTEM subfolder (extracted OTA) first", "Сначала выберите папку прошивки с подпапкой SYSTEM (распакованная OTA)")); return null }
         return sys.listFiles { f -> f.isFile && f.name.endsWith(".img") && f.length() > 0 }.orEmpty().associateBy { it.name.removeSuffix(".img") }
     }
 
     /** Grupy ostatniego Frankena (sciezki z prefs). */
     private fun frankenGroups(): Map<String, List<File>>? {
         val txt = prefs.getString("frResult", null)
-        if (frResult == null || txt == null) { log(tr("Najpierw nacisnij Zbuduj Franken", "Tap Build Franken first")); return null }
+        if (frResult == null || txt == null) { log(tr("Najpierw nacisnij Zbuduj Franken", "Tap Build Franken first", "Сначала нажмите «Собрать Franken»")); return null }
         val groups = LinkedHashMap<String, MutableList<File>>()
         txt.lines().filter { it.contains('|') }.forEach { l -> val (g, p) = l.split('|', limit = 2); groups.getOrPut(g) { ArrayList() } += File(p) }
         return groups
@@ -1486,22 +1503,22 @@ class MainActivity : Activity() {
     private fun chooseDebloat(images: Map<String, File>) {
         if (!hasAllFiles()) { requestAllFiles(); return }
         exec.execute {
-            setStep(tr("Szukanie aplikacji w obrazach i odczyt nazw pakietow...", "Scanning images for apps and reading package names..."))
+            setStep(tr("Szukanie aplikacji w obrazach i odczyt nazw pakietow...", "Scanning images for apps and reading package names...", "Сканирование образов на приложения и чтение имён пакетов..."))
             val tools = pl.luki.frankenflasher.franken.erofsTools(this, ::log)
             val apps = debloatTool().scan(images) { img, apk -> tools.apkPackage(img, apk) }
-            if (apps.isEmpty()) { setStep(tr("Gotowe", "Done")); log(tr("debloat: nie znaleziono aplikacji", "debloat: no apps found")); return@execute }
-            setStep(tr("Lista UAD-ng...", "UAD-ng list..."))
+            if (apps.isEmpty()) { setStep(tr("Gotowe", "Done", "Готово")); log(tr("debloat: nie znaleziono aplikacji", "debloat: no apps found", "debloat: приложения не найдены")); return@execute }
+            setStep(tr("Lista UAD-ng...", "UAD-ng list...", "Список UAD-ng..."))
             val uad = pl.luki.frankenflasher.franken.UadList(File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/uad_lists.json"), ::log).load()
-            setStep(tr("Gotowe", "Done"))
+            setStep(tr("Gotowe", "Done", "Готово"))
             val lvl = apps.map { a -> a.pkg?.let { uad[it] } }
-            if (uad.isNotEmpty()) log(tr("UAD-ng: ", "UAD-ng: ") + pl.luki.frankenflasher.franken.UadList.LEVELS.joinToString(" · ") { l ->
-                "${pl.luki.frankenflasher.franken.UadList.short(l)} ${lvl.count { it?.removal == l }}" } + tr(" · brak w UAD ${lvl.count { it == null }}", " · not in UAD ${lvl.count { it == null }}"))
+            if (uad.isNotEmpty()) log(tr("UAD-ng: ", "UAD-ng: ", "UAD-ng: ") + pl.luki.frankenflasher.franken.UadList.LEVELS.joinToString(" · ") { l ->
+                "${pl.luki.frankenflasher.franken.UadList.short(l)} ${lvl.count { it?.removal == l }}" } + tr(" · brak w UAD ${lvl.count { it == null }}", " · not in UAD ${lvl.count { it == null }}", " · нет в UAD ${lvl.count { it == null }}"))
             val sel = debloatSet().toMutableSet()
             runOnUiThread {
                 val labels = apps.mapIndexed { i, a ->
                     val e = lvl[i]
                     val desc = e?.description?.lineSequence()?.firstOrNull { it.isNotBlank() }?.let { if (it.length > 110) it.take(107) + "..." else it }
-                    val trk = if (a.pkg?.let { it in pl.luki.frankenflasher.franken.UadList.TRACKING } == true) tr("  ·  logi/sledzenie", "  ·  logs/tracking") else ""
+                    val trk = if (a.pkg?.let { it in pl.luki.frankenflasher.franken.UadList.TRACKING } == true) tr("  ·  logi/sledzenie", "  ·  logs/tracking", "  ·  логи/трекинг") else ""
                     "${a.name}  ·  [${pl.luki.frankenflasher.franken.UadList.short(e?.removal)}]$trk  ·  ${"%.1f".format(a.size / 1048576.0)} MB\n" +
                         "${a.pkg ?: "?"}  ·  ${a.image}/${a.path.substringBeforeLast('/')}" + (desc?.let { "\n$it" } ?: "")
                 }
@@ -1514,31 +1531,32 @@ class MainActivity : Activity() {
                 // "Moje": nazwa pakietu albo nazwa katalogu aplikacji
                 val mine = apps.indices.filter { i -> apps[i].name in mineSet || apps[i].pkg?.let { it in mineSet } == true }
                 val missing = mineSet.filter { e -> apps.none { it.name == e || it.pkg == e } }
-                if (missing.isNotEmpty()) log(tr("debloat: z listy Moje nie ma w obrazach (${missing.size}): ", "debloat: Mine entries not in the images (${missing.size}): ") + missing.joinToString())
+                if (missing.isNotEmpty()) log(tr("debloat: z listy Moje nie ma w obrazach (${missing.size}): ", "debloat: Mine entries not in the images (${missing.size}): ", "debloat: записи «Мои», которых нет в образах (${missing.size}): ") + missing.joinToString())
                 val actions = listOfNotNull(
-                    if (uad.isEmpty()) null else tr("Zalecane (${recommended.size})", "Recommended (${recommended.size})") to { recommended.forEach { checked[it] = true } },
-                    tr("Logi i sledzenie (${tracking.size})", "Logs & tracking (${tracking.size})") to { tracking.forEach { checked[it] = true } },
-                    tr("Moje (${mine.size})", "Mine (${mine.size})") to { mine.forEach { checked[it] = true } },
-                    tr("Zapisz zaznaczone jako Moje", "Save checked as Mine") to {
+                    if (uad.isEmpty()) null else tr("Zalecane (${recommended.size})", "Recommended (${recommended.size})", "Рекомендуемые (${recommended.size})") to { recommended.forEach { checked[it] = true } },
+                    tr("Logi i sledzenie (${tracking.size})", "Logs & tracking (${tracking.size})", "Логи и трекинг (${tracking.size})") to { tracking.forEach { checked[it] = true } },
+                    tr("Moje (${mine.size})", "Mine (${mine.size})", "Мои (${mine.size})") to { mine.forEach { checked[it] = true } },
+                    tr("Zapisz zaznaczone jako Moje", "Save checked as Mine", "Сохранить отмеченные как «Мои»") to {
                         val sel = apps.indices.filter { checked[it] }.map { apps[it].pkg ?: apps[it].name }
-                        try { pl.luki.frankenflasher.franken.UadList.save(mineFile, sel); log(tr("debloat: zapisano ${sel.size} pozycji jako Moje (FrankenFlasher/debloat_moje.txt)", "debloat: saved ${sel.size} entries as Mine (FrankenFlasher/debloat_moje.txt)")) }
-                        catch (e: Exception) { log(tr("debloat: nie udalo sie zapisac Moje: ${e.message}", "debloat: could not save Mine: ${e.message}")) }
+                        try { pl.luki.frankenflasher.franken.UadList.save(mineFile, sel); log(tr("debloat: zapisano ${sel.size} pozycji jako Moje (FrankenFlasher/debloat_moje.txt)", "debloat: saved ${sel.size} entries as Mine (FrankenFlasher/debloat_moje.txt)", "debloat: сохранено записей как «Мои»: ${sel.size} (FrankenFlasher/debloat_moje.txt)")) }
+                        catch (e: Exception) { log(tr("debloat: nie udalo sie zapisac Moje: ${e.message}", "debloat: could not save Mine: ${e.message}", "debloat: не удалось сохранить «Мои»: ${e.message}")) }
                     },
-                    tr("Odznacz wszystko", "Uncheck all") to { checked.fill(false) })
-                searchableMulti(tr("Zaznacz aplikacje do USUNIECIA (${apps.size})", "Check apps to REMOVE (${apps.size})"), labels, checked, {
+                    tr("Odznacz wszystko", "Uncheck all", "Снять все отметки") to { checked.fill(false) })
+                searchableMulti(tr("Zaznacz aplikacje do USUNIECIA (${apps.size})", "Check apps to REMOVE (${apps.size})", "Отметьте приложения для УДАЛЕНИЯ (${apps.size})"), labels, checked, {
                         apps.forEachIndexed { i, a -> if (checked[i]) sel += a.key else sel -= a.key }
                         prefs.edit().putString("debloat", sel.joinToString("\n")).apply()
                         val risky = apps.indices.filter { checked[it] && lvl[it]?.removal.let { r -> r == "Expert" || r == "Unsafe" } }
-                        if (risky.isNotEmpty()) log(tr("UWAGA UAD-ng: zaznaczone Ekspert/NIEBEZPIECZNE: ", "WARNING UAD-ng: checked Expert/UNSAFE: ") +
+                        if (risky.isNotEmpty()) log(tr("UWAGA UAD-ng: zaznaczone Ekspert/NIEBEZPIECZNE: ", "WARNING UAD-ng: checked Expert/UNSAFE: ", "ВНИМАНИЕ UAD-ng: отмечены Expert/UNSAFE: ") +
                             risky.joinToString { "${apps[it].name} (${pl.luki.frankenflasher.franken.UadList.short(lvl[it]?.removal)})" } +
-                            tr(" - mozliwy bootloop albo niedzialajace funkcje", " - possible bootloop or broken features"))
-                        log(tr("debloat: do usuniecia ${apps.count { it.key in sel }}: ", "debloat: to remove ${apps.count { it.key in sel }}: ") + apps.filter { it.key in sel }.joinToString { it.name } +
+                            tr(" - mozliwy bootloop albo niedzialajace funkcje", " - possible bootloop or broken features", " - возможен бутлуп или неработающие функции"))
+                        log(tr("debloat: do usuniecia ${apps.count { it.key in sel }}: ", "debloat: to remove ${apps.count { it.key in sel }}: ", "debloat: к удалению ${apps.count { it.key in sel }}: ") + apps.filter { it.key in sel }.joinToString { it.name } +
                             tr("\nUWAGA: nie usuwaj uslug systemowych (np. GmsCore, Phonesky, SystemUI, Launcher) - system moze sie nie uruchomic.",
-                                "\nWARNING: do not remove system services (e.g. GmsCore, Phonesky, SystemUI, Launcher) - the system may not boot."))
-                    }, tr("Wyczysc wybor", "Clear selection") to {
+                                "\nWARNING: do not remove system services (e.g. GmsCore, Phonesky, SystemUI, Launcher) - the system may not boot.",
+                                "\nВНИМАНИЕ: не удаляйте системные службы (напр. GmsCore, Phonesky, SystemUI, Launcher) - система может не загрузиться."))
+                    }, tr("Wyczysc wybor", "Clear selection", "Очистить выбор") to {
                         apps.forEach { sel -= it.key }
                         prefs.edit().putString("debloat", sel.joinToString("\n")).apply()
-                        log(tr("debloat: wybor wyczyszczony", "debloat: selection cleared"))
+                        log(tr("debloat: wybor wyczyszczony", "debloat: selection cleared", "debloat: выбор очищен"))
                     }, actions)
             }
         }
@@ -1546,25 +1564,26 @@ class MainActivity : Activity() {
 
     /** Zbudowany Franken jako hybrid ZIP: firmware bazy + SYSTEM z wyniku, rozmiar super z folderu bazy. */
     private fun frankenHybrid() {
-        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes")); return }
+        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
         val groups = (frankenGroups() ?: return).mapValues { it.value.toMutableList() }.toMutableMap()
-        groups.values.flatten().firstOrNull { !it.isFile }?.let { log(tr("Brak pliku ${it.path} - zbuduj Franken ponownie", "Missing ${it.path} - build Franken again")); return }
+        groups.values.flatten().firstOrNull { !it.isFile }?.let { log(tr("Brak pliku ${it.path} - zbuduj Franken ponownie", "Missing ${it.path} - build Franken again", "Отсутствует ${it.path} - соберите Franken заново")); return }
         val base = frBase ?: groups["SYSTEM"]?.firstOrNull { it.parentFile?.parentFile?.let { d -> File(d, "CRITICAL").isDirectory } == true }?.parentFile?.parentFile
-        if (base == null) { log(tr("Wybierz folder bazy (Neo 8)", "Pick the base folder (Neo 8)")); return }
+        if (base == null) { log(tr("Wybierz folder bazy (Neo 8)", "Pick the base folder (Neo 8)", "Выберите папку базы (Neo 8)")); return }
         if (!hasAllFiles()) { requestAllFiles(); return }
         val size = superEdit.text.toString().trim().toLongOrNull()?.takeIf { it > 0 }
             ?: prefs.getLong("superSize", 0L).takeIf { it > 0 && !File(base, "super_def.json").isFile && !File(base, "super_groups.txt").isFile }?.also {
-                log(tr("super: rozmiar zapamietany z telefonu: $it B", "super: size remembered from the phone: $it B"))
+                log(tr("super: rozmiar zapamietany z telefonu: $it B", "super: size remembered from the phone: $it B", "super: размер запомнен с телефона: $it Б"))
             }
         if (size == null && !File(base, "super_def.json").isFile && !File(base, "super_groups.txt").isFile) {
             log(tr("Folder bazy nie ma super_groups.txt ani super_def.json - rozpakuj baze w tej aplikacji (zakladka OTA), wpisz rozmiar super (Neo 8: 18790481920) albo raz podlacz telefon (Polacz)",
-                "Base folder has no super_groups.txt or super_def.json - extract the base in this app (OTA tab), enter the super size (Neo 8: 18790481920) or connect the phone once (Connect)"))
+                "Base folder has no super_groups.txt or super_def.json - extract the base in this app (OTA tab), enter the super size (Neo 8: 18790481920) or connect the phone once (Connect)",
+                "В папке базы нет super_groups.txt или super_def.json - распакуйте базу в этом приложении (вкладка OTA), введите размер super (Neo 8: 18790481920) или один раз подключите телефон («Подключить»)"))
             return
         }
         busy = true
         exec.execute {
             try {
-                setStep(tr("Budowanie Franken hybrid ZIP", "Building Franken hybrid ZIP"))
+                setStep(tr("Budowanie Franken hybrid ZIP", "Building Franken hybrid ZIP", "Сборка гибридного ZIP Franken"))
                 val t0 = System.currentTimeMillis()
                 val zip = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/Franken_hybrid.zip")
                 val sys = groups["SYSTEM"].orEmpty().associateBy { it.name.removeSuffix(".img") }
@@ -1572,10 +1591,11 @@ class MainActivity : Activity() {
                 // Franken zawsze wymaga wylaczonej weryfikacji: obrazy dawcy i poprawione nie pasuja do vbmeta bazy
                 pl.luki.frankenflasher.franken.HybridZip(::log, ::setProgress).build(groups, base, size, vbmetaOff(true), zip)
                 log(tr("Recovery (TWRP/AERA/OrangeFox): Install -> FrankenFlasher/${zip.name}, potem Format Data (zmiana systemu). Gotowe w ${(System.currentTimeMillis() - t0) / 1000} s",
-                    "Recovery (TWRP/AERA/OrangeFox): Install -> FrankenFlasher/${zip.name}, then Format Data (system change). Done in ${(System.currentTimeMillis() - t0) / 1000} s"))
-                setStep(tr("Franken hybrid ZIP gotowy", "Franken hybrid ZIP ready"))
+                    "Recovery (TWRP/AERA/OrangeFox): Install -> FrankenFlasher/${zip.name}, then Format Data (system change). Done in ${(System.currentTimeMillis() - t0) / 1000} s",
+                    "Recovery (TWRP/AERA/OrangeFox): Install -> FrankenFlasher/${zip.name}, затем Format Data (смена системы). Готово за ${(System.currentTimeMillis() - t0) / 1000} с"))
+                setStep(tr("Franken hybrid ZIP gotowy", "Franken hybrid ZIP ready", "Гибридный ZIP Franken готов"))
             } catch (e: Exception) {
-                log(tr("BLAD Franken hybrid: $e", "Franken hybrid ERROR: $e")); setStep(tr("BLAD Franken hybrid", "Franken hybrid ERROR"))
+                log(tr("BLAD Franken hybrid: $e", "Franken hybrid ERROR: $e", "ОШИБКА гибридного Franken: $e")); setStep(tr("BLAD Franken hybrid", "Franken hybrid ERROR", "ОШИБКА гибридного Franken"))
             } finally { debloatWork().deleteRecursively(); busy = false; setProgress(0, 0) }
         }
     }
@@ -1583,12 +1603,13 @@ class MainActivity : Activity() {
     /** vbmeta: wylaczona weryfikacja, gdy uzytkownik tak ustawil albo obrazy sa zmienione (Franken, debloat). */
     private fun vbmetaOff(modified: Boolean): Boolean {
         if (modified && !opt.disableVbmeta) log(tr("vbmeta: obrazy zmienione (Franken/debloat) - weryfikacja wylaczona mimo ustawienia, inaczej telefon by sie nie uruchomil",
-            "vbmeta: images modified (Franken/debloat) - verification disabled despite the setting, otherwise the phone would not boot"))
+            "vbmeta: images modified (Franken/debloat) - verification disabled despite the setting, otherwise the phone would not boot",
+            "vbmeta: образы изменены (Franken/debloat) - проверка отключена вопреки настройке, иначе телефон не загрузится"))
         return opt.disableVbmeta || modified
     }
 
     private fun flashFranken() {
-        val fw = frResult ?: run { log(tr("Najpierw nacisnij Zbuduj Franken", "Tap Build Franken first")); return }
+        val fw = frResult ?: run { log(tr("Najpierw nacisnij Zbuduj Franken", "Tap Build Franken first", "Сначала нажмите «Собрать Franken»")); return }
         if (!opt.disableVbmeta) { opt.disableVbmeta = vbmetaOff(true) }
         flashFolder(fw, "Flash Franken")
     }
@@ -1600,34 +1621,34 @@ class MainActivity : Activity() {
                 val t = pl.luki.frankenflasher.franken.erofsTools(this, ::log)
                 val work = File(getExternalFilesDir(null), "franken_test").apply { deleteRecursively(); mkdirs() }
                 val img = File(work, "in.img")
-                setStep(tr("Kopiowanie obrazu", "Copying image"))
+                setStep(tr("Kopiowanie obrazu", "Copying image", "Копирование образа"))
                 contentResolver.openInputStream(uri)!!.use { i -> img.outputStream().use { o -> i.copyTo(o, 1 shl 20) } }
                 if (write) {
-                    setStep(tr("Zapis testowy do kopii", "Test write to copy"))
+                    setStep(tr("Zapis testowy do kopii", "Test write to copy", "Тест записи в копию"))
                     val before = img.length()
                     pl.luki.frankenflasher.franken.ErofsPatcher(img).use { p ->
                         val dir = listOf("etc", "").first { it.isEmpty() || p.lookup(it) != null }
                         val path = (if (dir.isEmpty()) "" else "$dir/") + "franken_test.txt"
                         p.putFile(path, "Franken Flasher test\n".toByteArray())
-                        log(tr("Dodano /$path, dopisano ${p.commit()} B (obraz ${before / 1024} KB -> ${img.length() / 1024} KB)", "Added /$path, appended ${p.commit()} B (image ${before / 1024} KB -> ${img.length() / 1024} KB)"))
+                        log(tr("Dodano /$path, dopisano ${p.commit()} B (obraz ${before / 1024} KB -> ${img.length() / 1024} KB)", "Added /$path, appended ${p.commit()} B (image ${before / 1024} KB -> ${img.length() / 1024} KB)", "Добавлен /$path, дописано ${p.commit()} Б (образ ${before / 1024} КБ -> ${img.length() / 1024} КБ)"))
                     }
                     pl.luki.frankenflasher.franken.ErofsPatcher(img).use { p ->
                         val n = p.lookup("etc/franken_test.txt") ?: p.lookup("franken_test.txt")
-                        if (n != null) log(tr("Etykieta nowego pliku: ", "New file label: ") + p.xattrs(p.inode(n)).joinToString())
+                        if (n != null) log(tr("Etykieta nowego pliku: ", "New file label: ", "Метка нового файла: ") + p.xattrs(p.inode(n)).joinToString())
                     }
-                    log(tr("fsck.erofs zmienionego obrazu:", "fsck.erofs of modified image:"))
+                    log(tr("fsck.erofs zmienionego obrazu:", "fsck.erofs of modified image:", "fsck.erofs изменённого образа:"))
                     log("kod fsck: " + t.run(t.fsck.path, img.path))
                 }
-                log(tr("Obraz: ${img.length() / (1 shl 20)} MB -> wypakowanie", "Image: ${img.length() / (1 shl 20)} MB -> extracting"))
-                setStep(tr("Wypakowanie EROFS", "Extracting EROFS"))
+                log(tr("Obraz: ${img.length() / (1 shl 20)} MB -> wypakowanie", "Image: ${img.length() / (1 shl 20)} MB -> extracting", "Образ: ${img.length() / (1 shl 20)} МБ -> распаковка"))
+                setStep(tr("Wypakowanie EROFS", "Extracting EROFS", "Распаковка EROFS"))
                 val t0 = System.currentTimeMillis()
                 val out = File(work, "out")
                 val rc = t.extract(img, out)
                 var files = 0; var bytes = 0L
                 out.walkTopDown().forEach { if (it.isFile) { files++; bytes += it.length() } }
-                log(tr("kod $rc, plikow: $files, ${bytes / (1 shl 20)} MB, ${(System.currentTimeMillis() - t0) / 1000} s", "code $rc, files: $files, ${bytes / (1 shl 20)} MB, ${(System.currentTimeMillis() - t0) / 1000} s"))
+                log(tr("kod $rc, plikow: $files, ${bytes / (1 shl 20)} MB, ${(System.currentTimeMillis() - t0) / 1000} s", "code $rc, files: $files, ${bytes / (1 shl 20)} MB, ${(System.currentTimeMillis() - t0) / 1000} s", "код $rc, файлов: $files, ${bytes / (1 shl 20)} МБ, ${(System.currentTimeMillis() - t0) / 1000} с"))
                 log("Folder: ${out.path}")
-                setStep(tr("Gotowe", "Done"))
+                setStep(tr("Gotowe", "Done", "Готово"))
             } catch (e: Exception) { log("BLAD: ${e.message}") }
         }.start()
     }
@@ -1647,8 +1668,8 @@ class MainActivity : Activity() {
             data?.data?.let { u ->
                 try {
                     contentResolver.openOutputStream(u)?.use { it.write(logView.text.toString().toByteArray()) }
-                    log(tr("Log zapisany", "Log saved"))
-                } catch (e: Exception) { log(tr("Nie zapisano logu: ${e.message}", "Log not saved: ${e.message}")) }
+                    log(tr("Log zapisany", "Log saved", "Лог сохранён"))
+                } catch (e: Exception) { log(tr("Nie zapisano logu: ${e.message}", "Log not saved: ${e.message}", "Лог не сохранён: ${e.message}")) }
             }
             return
         }
@@ -1675,8 +1696,8 @@ class MainActivity : Activity() {
         if ((requestCode == REQ_FR_BASE || requestCode == REQ_FR_DONOR) && resultCode == RESULT_OK) {
             val u = data?.data ?: return
             val f = treeToFile(u)
-            if (f == null || !f.isDirectory) { log(tr("Nie moge zamienic folderu na sciezke - wybierz folder w pamieci wewnetrznej", "Cannot map folder to a path - pick a folder in internal storage")); return }
-            if (!File(f, "SYSTEM").isDirectory) log(tr("UWAGA: brak podfolderu SYSTEM w ${f.path}", "WARNING: no SYSTEM subfolder in ${f.path}"))
+            if (f == null || !f.isDirectory) { log(tr("Nie moge zamienic folderu na sciezke - wybierz folder w pamieci wewnetrznej", "Cannot map folder to a path - pick a folder in internal storage", "Не удаётся определить путь папки - выберите папку во внутренней памяти")); return }
+            if (!File(f, "SYSTEM").isDirectory) log(tr("UWAGA: brak podfolderu SYSTEM w ${f.path}", "WARNING: no SYSTEM subfolder in ${f.path}", "ВНИМАНИЕ: нет подпапки SYSTEM в ${f.path}"))
             if (requestCode == REQ_FR_BASE) { frBase = f; frBaseView.text = f.path.removePrefix("/storage/emulated/0/") } else { frDonor = f; frDonorView.text = f.path.removePrefix("/storage/emulated/0/") }
             frResult = null
             saveFranken(null)
@@ -1693,7 +1714,7 @@ class MainActivity : Activity() {
                     }
                     if (found != null) {
                         File(folder, "super_def.json").writeBytes(found.second)
-                        log(tr("Zapisano super_def.json z OTA (${found.first})", "Saved super_def.json from OTA (${found.first})"))
+                        log(tr("Zapisano super_def.json z OTA (${found.first})", "Saved super_def.json from OTA (${found.first})", "super_def.json сохранён из OTA (${found.first})"))
                     } else {
                         // brak META/super_def.json (OTA OPPO/realme) - grupy partycji z naglowka payload.bin
                         val groups = contentResolver.openFileDescriptor(zu, "r")?.use { pfd ->
@@ -1701,9 +1722,9 @@ class MainActivity : Activity() {
                             val base = pl.luki.frankenflasher.ota.ZipLocator.findStored(ch, "payload.bin") ?: 0L
                             pl.luki.frankenflasher.ota.PayloadParser.parse(ch, base).groups
                         }.orEmpty()
-                        if (groups.isEmpty()) { log(tr("W tym pliku nie ma ukladu super (ani META/super_def.json, ani grup w payload)", "No super layout in this file (no META/super_def.json, no payload groups)")); return@execute }
+                        if (groups.isEmpty()) { log(tr("W tym pliku nie ma ukladu super (ani META/super_def.json, ani grup w payload)", "No super layout in this file (no META/super_def.json, no payload groups)", "В этом файле нет разметки super (нет META/super_def.json, нет групп payload)")); return@execute }
                         File(folder, "super_groups.txt").writeText(groups.joinToString("\n") { g -> "${g.name} ${g.size} ${g.partitions.joinToString(",")}" } + "\n")
-                        log(tr("Uklad super z payload.bin: ${groups.joinToString { "${it.name} ${it.size / (1 shl 20)} MB" }}", "Super layout from payload.bin: ${groups.joinToString { "${it.name} ${it.size / (1 shl 20)} MB" }}"))
+                        log(tr("Uklad super z payload.bin: ${groups.joinToString { "${it.name} ${it.size / (1 shl 20)} MB" }}", "Super layout from payload.bin: ${groups.joinToString { "${it.name} ${it.size / (1 shl 20)} MB" }}", "Разметка super из payload.bin: ${groups.joinToString { "${it.name} ${it.size / (1 shl 20)} МБ" }}"))
                     }
                     runOnUiThread { buildSuperFlasher(superHybrid) }
                 } catch (e: Exception) { log("super_def: $e") }
@@ -1716,10 +1737,10 @@ class MainActivity : Activity() {
         }
         if (requestCode != REQ_IMAGE || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
-        val src = uriSource(uri) ?: run { log(tr("Nie mozna odczytac pliku", "Cannot read file")); return }
+        val src = uriSource(uri) ?: run { log(tr("Nie mozna odczytac pliku", "Cannot read file", "Не удаётся прочитать файл")); return }
         imgUri = uri
         imgLabel.text = "${src.name}  (${src.size / (1 shl 20)} MB)"
-        if (partEdit.text.isBlank()) log(tr("Plik: ${src.name} - teraz wybierz partycje", "File: ${src.name} - now pick the partition"))
+        if (partEdit.text.isBlank()) log(tr("Plik: ${src.name} - teraz wybierz partycje", "File: ${src.name} - now pick the partition", "Файл: ${src.name} - теперь выберите раздел"))
     }
 
     private var imgUri: Uri? = null
@@ -1729,7 +1750,7 @@ class MainActivity : Activity() {
     private fun pickPartition() {
         val common = listOf("boot", "init_boot", "vendor_boot", "recovery", "dtbo", "vbmeta", "vbmeta_system", "vbmeta_vendor", "modem", "abl", "xbl", "super")
         fun show(items: List<String>, fromDevice: Boolean) = runOnUiThread {
-            searchableSingle(if (fromDevice) tr("Partycje w telefonie (${items.size})", "Partitions on phone (${items.size})") else tr("Typowe partycje (polacz telefon, by zobaczyc wszystkie)", "Common partitions (connect phone to see all)"), items) { i ->
+            searchableSingle(if (fromDevice) tr("Partycje w telefonie (${items.size})", "Partitions on phone (${items.size})", "Разделы на телефоне (${items.size})") else tr("Typowe partycje (polacz telefon, by zobaczyc wszystkie)", "Common partitions (connect phone to see all)", "Типичные разделы (подключите телефон, чтобы увидеть все)"), items) { i ->
                 partEdit.setText(items[i].substringBefore("  "))
             }
         }
@@ -1749,7 +1770,7 @@ class MainActivity : Activity() {
                 if (sizes.isEmpty()) show(common, false)
                 else show(sizes.keys.sorted().map { n ->
                     val sz = sizes.getValue(n)
-                    n + "  " + (if (sz >= (1 shl 20)) "${sz / (1 shl 20)} MB" else "${sz / 1024} KB") + (if (n in logical) tr("  (logiczna)", "  (logical)") else "")
+                    n + "  " + (if (sz >= (1 shl 20)) "${sz / (1 shl 20)} MB" else "${sz / 1024} KB") + (if (n in logical) tr("  (logiczna)", "  (logical)", "  (логический)") else "")
                 }, true)
             } catch (e: Exception) { log("getvar all: ${e.message}"); show(common, false) }
             finally { busy = false }
@@ -1757,14 +1778,14 @@ class MainActivity : Activity() {
     }
 
     private fun flashSingle() {
-        val uri = imgUri ?: run { log(tr("Wybierz plik obrazu", "Pick an image file")); return }
+        val uri = imgUri ?: run { log(tr("Wybierz plik obrazu", "Pick an image file", "Выберите файл образа")); return }
         val part = partEdit.text.toString().trim()
-        if (part.isEmpty()) { log(tr("Wybierz partycje z listy albo wpisz nazwe", "Pick a partition from the list or type its name")); return }
-        if (fb == null) { log(tr("Najpierw nacisnij Polacz", "Tap Connect first")); return }
-        val src = uriSource(uri) ?: run { log(tr("Nie mozna odczytac pliku", "Cannot read file")); return }
+        if (part.isEmpty()) { log(tr("Wybierz partycje z listy albo wpisz nazwe", "Pick a partition from the list or type its name", "Выберите раздел из списка или введите его имя")); return }
+        if (fb == null) { log(tr("Najpierw nacisnij Polacz", "Tap Connect first", "Сначала нажмите «Подключить»")); return }
+        val src = uriSource(uri) ?: run { log(tr("Nie mozna odczytac pliku", "Cannot read file", "Не удаётся прочитать файл")); return }
         AlertDialog.Builder(this)
             .setTitle("Flash")
-            .setMessage(tr("Wgrac ${src.name} (${src.size / (1 shl 20)} MB) na partycje \"$part\"?", "Flash ${src.name} (${src.size / (1 shl 20)} MB) to partition \"$part\"?"))
+            .setMessage(tr("Wgrac ${src.name} (${src.size / (1 shl 20)} MB) na partycje \"$part\"?", "Flash ${src.name} (${src.size / (1 shl 20)} MB) to partition \"$part\"?", "Прошить ${src.name} (${src.size / (1 shl 20)} МБ) в раздел \"$part\"?"))
             .setPositiveButton("Flash") { _, _ ->
                 withFb { f ->
                     // bez sufiksu slotu (np. "vendor") -> biezacy slot, jak fastboot na PC
@@ -1777,15 +1798,16 @@ class MainActivity : Activity() {
                     if (f.isLogical(target)) {
                         val size = f.logicalSize(src)
                         log(tr("$target: partycja logiczna - rozmiar ${size / (1 shl 20)} MB (resize-logical-partition)",
-                            "$target: logical partition - size ${size / (1 shl 20)} MB (resize-logical-partition)"))
+                            "$target: logical partition - size ${size / (1 shl 20)} MB (resize-logical-partition)",
+                            "$target: логический раздел - размер ${size / (1 shl 20)} МБ (resize-logical-partition)"))
                         f.command("resize-logical-partition:$target:$size", 180_000)
                     }
                     f.flash(target, src, ::setProgress)
                     setProgress(0, 0)
-                    setStep(tr("Gotowe: $target", "Done: $target"))
+                    setStep(tr("Gotowe: $target", "Done: $target", "Готово: $target"))
                 }
             }
-            .setNegativeButton(tr("Anuluj", "Cancel"), null)
+            .setNegativeButton(tr("Anuluj", "Cancel", "Отмена"), null)
             .show()
     }
 

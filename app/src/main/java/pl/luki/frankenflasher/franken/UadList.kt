@@ -158,8 +158,8 @@ class UadList(private val cache: File, private val log: (String) -> Unit) {
             "com.oppo.instant.local.service", "com.heytap.openid", "com.heytap.mcs",
         )
         fun short(level: String?) = when (level) {
-            "Recommended" -> tr("Zalecane", "Recommended"); "Advanced" -> tr("Zaawans.", "Advanced")
-            "Expert" -> tr("Ekspert", "Expert"); "Unsafe" -> tr("NIEBEZPIECZNE", "UNSAFE"); else -> tr("brak w UAD", "not in UAD")
+            "Recommended" -> tr("Zalecane", "Recommended", "Рекомендуемые"); "Advanced" -> tr("Zaawans.", "Advanced", "Продвинутые")
+            "Expert" -> tr("Ekspert", "Expert", "Эксперт"); "Unsafe" -> tr("NIEBEZPIECZNE", "UNSAFE", "ОПАСНЫЕ"); else -> tr("brak w UAD", "not in UAD", "нет в UAD")
         }
     }
 
@@ -174,11 +174,12 @@ class UadList(private val cache: File, private val log: (String) -> Unit) {
                 JSONObject(String(bytes)) // poprawny JSON przed nadpisaniem kopii
                 cache.parentFile?.mkdirs()
                 File(cache.path + ".tmp").also { it.writeBytes(bytes) }.renameTo(cache)
-                log(tr("UAD-ng: pobrano liste debloat (${bytes.size / 1024} KB)", "UAD-ng: debloat list downloaded (${bytes.size / 1024} KB)"))
+                log(tr("UAD-ng: pobrano liste debloat (${bytes.size / 1024} KB)", "UAD-ng: debloat list downloaded (${bytes.size / 1024} KB)", "UAD-ng: список debloat загружен (${bytes.size / 1024} КБ)"))
             } finally { c.disconnect() }
         } catch (e: Exception) {
             log(tr("UAD-ng: nie udalo sie pobrac listy (${e.message})" + if (cache.isFile) " - uzywam zapisanej kopii" else "",
-                "UAD-ng: could not download the list (${e.message})" + if (cache.isFile) " - using the saved copy" else ""))
+                "UAD-ng: could not download the list (${e.message})" + if (cache.isFile) " - using the saved copy" else "",
+                "UAD-ng: не удалось загрузить список (${e.message})" + if (cache.isFile) " - используется сохранённая копия" else ""))
         }
         if (!cache.isFile) return emptyMap()
         return try {
@@ -189,6 +190,6 @@ class UadList(private val cache: File, private val log: (String) -> Unit) {
                 out[k] = Entry(v.optString("removal"), v.optString("description").trim(), v.optString("list"))
             }
             out
-        } catch (e: Exception) { log(tr("UAD-ng: uszkodzona lista (${e.message})", "UAD-ng: broken list (${e.message})")); emptyMap() }
+        } catch (e: Exception) { log(tr("UAD-ng: uszkodzona lista (${e.message})", "UAD-ng: broken list (${e.message})", "UAD-ng: повреждённый список (${e.message})")); emptyMap() }
     }
 }

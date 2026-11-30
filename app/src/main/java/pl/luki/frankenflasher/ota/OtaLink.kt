@@ -22,9 +22,9 @@ object OtaLink {
     class Loaded(val result: OplusOta.Result, val ranged: Boolean, val warnings: List<String>)
 
     fun load(text: String, log: (String) -> Unit): Loaded {
-        val link = extract(text) ?: throw IllegalArgumentException(tr("Brak linku http(s) w wklejonym tekscie", "No http(s) link in the pasted text"))
+        val link = extract(text) ?: throw IllegalArgumentException(tr("Brak linku http(s) w wklejonym tekscie", "No http(s) link in the pasted text", "В вставленном тексте нет ссылки http(s)"))
         val url = OplusOta(log).resolve(link)
-        if (url != link) log(tr("downloadCheck -> adres pliku", "downloadCheck -> file URL"))
+        if (url != link) log(tr("downloadCheck -> adres pliku", "downloadCheck -> file URL", "downloadCheck -> URL файла"))
         val fileName = try { URL(url).path.substringAfterLast('/') } catch (_: Exception) { "" }
         val warnings = ArrayList<String>()
         val props = HashMap<String, String>()
@@ -40,8 +40,9 @@ object OtaLink {
                 } catch (_: Exception) {}
                 val payload = try { ZipLocator.findStored(ch, "payload.bin") != null } catch (_: Exception) { false }
                 if (!payload) warnings += tr("W ZIP nie ma payload.bin - to nie jest pelne OTA A/B; pobranie mozliwe, rozpakowanie nie",
-                    "No payload.bin in the ZIP - not a full A/B OTA; download works, extraction does not")
-                log(tr("Odczytano z serwera ${ch.bytesRead / 1024} KB (naglowek ZIP i metadata)", "Read ${ch.bytesRead / 1024} KB from server (ZIP header and metadata)"))
+                    "No payload.bin in the ZIP - not a full A/B OTA; download works, extraction does not",
+                    "В ZIP нет payload.bin - это не полная A/B OTA; скачивание работает, распаковка - нет")
+                log(tr("Odczytano z serwera ${ch.bytesRead / 1024} KB (naglowek ZIP i metadata)", "Read ${ch.bytesRead / 1024} KB from server (ZIP header and metadata)", "Прочитано ${ch.bytesRead / 1024} КБ с сервера (заголовок ZIP и метаданные)"))
             }
         } catch (e: IOException) {
             // Serwer bez odczytu fragmentow: samo pobieranie calosci nadal dziala.
@@ -51,16 +52,18 @@ object OtaLink {
             try {
                 val code = c.responseCode
                 if (code == 403 || code == 404 || code == 410) throw IOException(tr("HTTP $code - link wygasl albo jest bledny (linki OTA wygasaja po kilku godzinach - wygeneruj nowy)",
-                    "HTTP $code - link expired or wrong (OTA links expire after a few hours - get a new one)"))
+                    "HTTP $code - link expired or wrong (OTA links expire after a few hours - get a new one)",
+                    "HTTP $code - ссылка устарела или неверна (ссылки OTA истекают через несколько часов - получите новую)"))
                 if (code !in 200..299) throw IOException("HTTP $code")
                 size = c.contentLengthLong
             } finally { c.disconnect() }
-            if (size <= 0) throw IOException(tr("Serwer nie podaje rozmiaru pliku", "Server does not report the file size"))
+            if (size <= 0) throw IOException(tr("Serwer nie podaje rozmiaru pliku", "Server does not report the file size", "Сервер не сообщает размер файла"))
             warnings += tr("Serwer nie obsluguje odczytu fragmentow - Wybrane partycje niedostepne, cale OTA mozna pobrac",
-                "Server does not support range reads - Selected partitions unavailable, the full OTA can be downloaded")
+                "Server does not support range reads - Selected partitions unavailable, the full OTA can be downloaded",
+                "Сервер не поддерживает чтение диапазонов - «Выбранные разделы» недоступны, полную OTA скачать можно")
         }
         if (!props["pre-build"].isNullOrEmpty() || !props["pre-build-incremental"].isNullOrEmpty())
-            warnings += tr("To OTA przyrostowe (pre-build) - do rozpakowania potrzebne pelne OTA", "This is an incremental OTA (pre-build) - extraction needs a full OTA")
+            warnings += tr("To OTA przyrostowe (pre-build) - do rozpakowania potrzebne pelne OTA", "This is an incremental OTA (pre-build) - extraction needs a full OTA", "Это инкрементальная OTA (pre-build) - для распаковки нужна полная OTA")
         val version = listOf("version_name", "ota_target_version", "display_id", "version_name_show")
             .firstNotNullOfOrNull { props[it]?.takeIf { s -> s.isNotBlank() } }
             ?: fileName.removeSuffix(".zip").takeIf { it.isNotBlank() }?.let { if (Regex("^[0-9a-fA-F]{24,}$").matches(it)) "ota_" + it.take(12) else it }

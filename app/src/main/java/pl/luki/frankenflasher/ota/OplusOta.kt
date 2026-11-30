@@ -102,7 +102,7 @@ class OplusOta(private val log: (String) -> Unit) {
         val pk = JSONObject().put("SCENE_1", JSONObject().put("protectedKey", protectedKey)
             .put("version", ((System.currentTimeMillis() + 86_400_000L) * 1_000_000L).toString()).put("negotiationVersion", r.keyVer))
 
-        log(tr("OTA: zapytanie $model / $ota / ${r.id}${if (taste) " (beta)" else ""}", "OTA: query $model / $ota / ${r.id}${if (taste) " (beta)" else ""}"))
+        log(tr("OTA: zapytanie $model / $ota / ${r.id}${if (taste) " (beta)" else ""}", "OTA: query $model / $ota / ${r.id}${if (taste) " (beta)" else ""}", "OTA: запрос $model / $ota / ${r.id}${if (taste) " (бета)" else ""}"))
         val c = URL("https://${r.host}/update/v6").openConnection() as HttpURLConnection
         c.connectTimeout = 15000; c.readTimeout = 30000
         c.requestMethod = "POST"; c.doOutput = true
@@ -121,7 +121,7 @@ class OplusOta(private val log: (String) -> Unit) {
         val code = res.optInt("responseCode", http)
         val err = res.optString("errMsg").takeIf { it.isNotEmpty() && it != "null" }
         val bodyStr = res.opt("body")?.takeIf { it != JSONObject.NULL }?.toString()
-        if (bodyStr.isNullOrEmpty()) return Result(code, err ?: tr("brak danych", "no data"), null, null, null, null, null, null, null, emptyList())
+        if (bodyStr.isNullOrEmpty()) return Result(code, err ?: tr("brak danych", "no data", "нет данных"), null, null, null, null, null, null, null, emptyList())
         val enc = JSONObject(bodyStr)
         val plain = aes(Cipher.DECRYPT_MODE, key, Base64.getDecoder().decode(enc.getString("iv")), Base64.getDecoder().decode(enc.getString("cipher")))
         val j = JSONObject(String(plain, Charsets.UTF_8))
@@ -157,7 +157,7 @@ class OplusOta(private val log: (String) -> Unit) {
             val code = c.responseCode
             val loc = c.getHeaderField("Location")
             if (code in 300..399 && !loc.isNullOrEmpty()) return loc
-            throw java.io.IOException(tr("downloadCheck: kod $code, brak przekierowania", "downloadCheck: code $code, no redirect"))
+            throw java.io.IOException(tr("downloadCheck: kod $code, brak przekierowania", "downloadCheck: code $code, no redirect", "downloadCheck: код $code, без перенаправления"))
         } finally { c.disconnect() }
     }
 
@@ -189,9 +189,9 @@ class OplusOta(private val log: (String) -> Unit) {
             c.connectTimeout = 20000; c.readTimeout = 60000
             if (have > 0) c.setRequestProperty("Range", "bytes=$have-")
             val code = c.responseCode
-            if (code !in 200..299) { c.disconnect(); throw java.io.IOException(tr("Pobieranie: HTTP $code", "Download: HTTP $code")) }
-            if (code == 200 && have > 0) { log(tr("Serwer nie wznawia - pobieram od poczatku", "Server can't resume - downloading from start")); have = 0 }
-            else if (have > 0) log(tr("Wznawiam od ${have / (1 shl 20)} MB", "Resuming at ${have / (1 shl 20)} MB"))
+            if (code !in 200..299) { c.disconnect(); throw java.io.IOException(tr("Pobieranie: HTTP $code", "Download: HTTP $code", "Скачивание: HTTP $code")) }
+            if (code == 200 && have > 0) { log(tr("Serwer nie wznawia - pobieram od poczatku", "Server can't resume - downloading from start", "Сервер не поддерживает докачку - скачиваю с начала")); have = 0 }
+            else if (have > 0) log(tr("Wznawiam od ${have / (1 shl 20)} MB", "Resuming at ${have / (1 shl 20)} MB", "Продолжение с ${have / (1 shl 20)} МБ"))
             val total = if (pkg.size > 0) pkg.size else have + c.contentLengthLong.coerceAtLeast(0)
             try {
                 RandomAccessFile(part, "rw").use { raf ->
@@ -201,7 +201,8 @@ class OplusOta(private val log: (String) -> Unit) {
                         var last = 0L
                         while (true) {
                             if (cancel()) throw InterruptedException(tr("Pobieranie przerwane - Pobierz wznowi je od ${have / (1 shl 20)} MB",
-                                "Download stopped - Download resumes at ${have / (1 shl 20)} MB"))
+                                "Download stopped - Download resumes at ${have / (1 shl 20)} MB",
+                                "Загрузка остановлена - «Скачать» продолжит с ${have / (1 shl 20)} МБ"))
                             val n = ins.read(buf); if (n < 0) break
                             raf.write(buf, 0, n); have += n
                             if (have - last >= (8 shl 20)) { progress(have, total); last = have }
@@ -211,25 +212,26 @@ class OplusOta(private val log: (String) -> Unit) {
             } finally { c.disconnect() }
             }
             if (pkg.size > 0 && part.length() != pkg.size) throw java.io.IOException(tr("Niepelny plik: ${part.length() / (1 shl 20)} z ${pkg.size / (1 shl 20)} MB - nacisnij Pobierz, aby wznowic",
-                "Incomplete: ${part.length() / (1 shl 20)} of ${pkg.size / (1 shl 20)} MB - tap Download to resume"))
+                "Incomplete: ${part.length() / (1 shl 20)} of ${pkg.size / (1 shl 20)} MB - tap Download to resume",
+                "Не полностью: ${part.length() / (1 shl 20)} из ${pkg.size / (1 shl 20)} МБ - нажмите «Скачать», чтобы докачать"))
         }
         pkg.md5?.let { m ->
-            log(tr("Sprawdzanie MD5...", "Verifying MD5..."))
+            log(tr("Sprawdzanie MD5...", "Verifying MD5...", "Проверка MD5..."))
             val md = MessageDigest.getInstance("MD5")
             val buf = ByteArray(4 shl 20); var done = 0L; var last = 0L
             part.inputStream().use { i ->
                 while (true) {
-                    if (cancel()) throw InterruptedException(tr("Przerwano sprawdzanie MD5", "MD5 check stopped"))
+                    if (cancel()) throw InterruptedException(tr("Przerwano sprawdzanie MD5", "MD5 check stopped", "Проверка MD5 остановлена"))
                     val n = i.read(buf); if (n < 0) break; md.update(buf, 0, n); done += n
                     if (done - last >= (64 shl 20)) { progress(done, part.length()); last = done }
                 }
             }
             val got = md.digest().joinToString("") { "%02x".format(it) }
-            if (!got.equals(m, true)) { part.delete(); throw java.io.IOException(tr("Zla suma MD5 - plik usuniety, pobierz ponownie", "Bad MD5 - file deleted, download again")) }
-            log(tr("MD5 zgodne", "MD5 OK"))
+            if (!got.equals(m, true)) { part.delete(); throw java.io.IOException(tr("Zla suma MD5 - plik usuniety, pobierz ponownie", "Bad MD5 - file deleted, download again", "Неверный MD5 - файл удалён, скачайте заново")) }
+            log(tr("MD5 zgodne", "MD5 OK", "MD5 в порядке"))
         }
         if (out.exists()) out.delete()
-        if (!part.renameTo(out)) throw java.io.IOException(tr("Nie mozna zmienic nazwy ${part.name}", "Cannot rename ${part.name}"))
+        if (!part.renameTo(out)) throw java.io.IOException(tr("Nie mozna zmienic nazwy ${part.name}", "Cannot rename ${part.name}", "Не удаётся переименовать ${part.name}"))
         return out
     }
 }

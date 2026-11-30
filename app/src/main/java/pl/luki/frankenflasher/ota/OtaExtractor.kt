@@ -45,10 +45,10 @@ class OtaExtractor(
     class Result(val tree: Uri, val folderDocId: String)
 
     private fun openPayload(input: Uri, inputName: String): Pair<android.os.ParcelFileDescriptor, PayloadInfo> {
-        val pfd = ctx.contentResolver.openFileDescriptor(input, "r") ?: throw java.io.IOException(tr("Nie mozna otworzyc $inputName", "Cannot open $inputName"))
+        val pfd = ctx.contentResolver.openFileDescriptor(input, "r") ?: throw java.io.IOException(tr("Nie mozna otworzyc $inputName", "Cannot open $inputName", "Не удаётся открыть $inputName"))
         val ch = FileInputStream(pfd.fileDescriptor).channel
         val base = if (inputName.endsWith(".zip", true)) {
-            ZipLocator.findStored(ch, "payload.bin") ?: throw IllegalArgumentException(tr("W ZIP nie ma payload.bin", "No payload.bin in the ZIP"))
+            ZipLocator.findStored(ch, "payload.bin") ?: throw IllegalArgumentException(tr("W ZIP nie ma payload.bin", "No payload.bin in the ZIP", "В ZIP нет payload.bin"))
         } else 0L
         return pfd to PayloadParser.parse(ch, base)
     }
@@ -72,11 +72,11 @@ class OtaExtractor(
         for (p in info.parts) {
             val u = images[p.name]
             when {
-                u == null -> bad += tr("${p.name}: brak pliku", "${p.name}: file missing")
-                p.hash == null -> log(tr("  ${p.name}: brak sumy w OTA - pominieto", "  ${p.name}: no checksum in OTA - skipped"))
+                u == null -> bad += tr("${p.name}: brak pliku", "${p.name}: file missing", "${p.name}: файл отсутствует")
+                p.hash == null -> log(tr("  ${p.name}: brak sumy w OTA - pominieto", "  ${p.name}: no checksum in OTA - skipped", "  ${p.name}: нет контрольной суммы в OTA - пропущено"))
                 else -> {
                     val h = sha256(u) { n -> done += n; progress(done, total) }
-                    if (h.contentEquals(p.hash)) log("  OK ${p.name}") else bad += tr("${p.name}: ZLA SUMA", "${p.name}: BAD CHECKSUM")
+                    if (h.contentEquals(p.hash)) log("  OK ${p.name}") else bad += tr("${p.name}: ZLA SUMA", "${p.name}: BAD CHECKSUM", "${p.name}: НЕВЕРНАЯ КОНТРОЛЬНАЯ СУММА")
                 }
             }
         }
@@ -95,11 +95,11 @@ class OtaExtractor(
         private val files = java.util.concurrent.ConcurrentHashMap<String, Uri>()
         private val cr get() = ctx.contentResolver
         override fun sub(name: String) = SafOut(DocumentsContract.createDocument(cr, uri, DocumentsContract.Document.MIME_TYPE_DIR, name)
-            ?: throw java.io.IOException(tr("Nie mozna utworzyc $name", "Cannot create $name")))
+            ?: throw java.io.IOException(tr("Nie mozna utworzyc $name", "Cannot create $name", "Не удаётся создать $name")))
         override fun create(name: String): android.os.ParcelFileDescriptor {
-            val d = DocumentsContract.createDocument(cr, uri, "application/octet-stream", name) ?: throw java.io.IOException(tr("Nie mozna utworzyc $name", "Cannot create $name"))
+            val d = DocumentsContract.createDocument(cr, uri, "application/octet-stream", name) ?: throw java.io.IOException(tr("Nie mozna utworzyc $name", "Cannot create $name", "Не удаётся создать $name"))
             files[name] = d
-            return cr.openFileDescriptor(d, "rw") ?: throw java.io.IOException(tr("Zapis $name niemozliwy", "Cannot write $name"))
+            return cr.openFileDescriptor(d, "rw") ?: throw java.io.IOException(tr("Zapis $name niemozliwy", "Cannot write $name", "Не удаётся записать $name"))
         }
         override fun input(name: String) = cr.openInputStream(files.getValue(name)) ?: throw java.io.IOException("odczyt $name")
         override fun write(name: String, b: ByteArray) { create(name).use { FileOutputStream(it.fileDescriptor).write(b) } }
@@ -128,14 +128,14 @@ class OtaExtractor(
     }
 
     private fun extractTo(input: Uri, inputName: String, outDir: Out, outName: String, threads: Int) {
-        val pfd = ctx.contentResolver.openFileDescriptor(input, "r") ?: throw java.io.IOException(tr("Nie mozna otworzyc $inputName", "Cannot open $inputName"))
+        val pfd = ctx.contentResolver.openFileDescriptor(input, "r") ?: throw java.io.IOException(tr("Nie mozna otworzyc $inputName", "Cannot open $inputName", "Не удаётся открыть $inputName"))
         pfd.use { extractChannel(FileInputStream(pfd.fileDescriptor).channel, inputName, outDir, outName, threads, null) }
     }
 
     /** Lista partycji OTA bez pobierania calosci (HTTP Range). */
     fun remoteInfo(url: String): Pair<HttpChannel, PayloadInfo> {
         val ch = HttpChannel(url)
-        val base = ZipLocator.findStored(ch, "payload.bin") ?: throw IllegalArgumentException(tr("W ZIP nie ma payload.bin", "No payload.bin in the ZIP"))
+        val base = ZipLocator.findStored(ch, "payload.bin") ?: throw IllegalArgumentException(tr("W ZIP nie ma payload.bin", "No payload.bin in the ZIP", "В ZIP нет payload.bin"))
         return ch to PayloadParser.parse(ch, base)
     }
 
@@ -147,18 +147,18 @@ class OtaExtractor(
     private fun extractChannel(ch: FileChannel, inputName: String, outDir: Out, outName: String, threads: Int, only: Set<String>?) {
         run {
             val base = if (inputName.endsWith(".zip", true)) {
-                ZipLocator.findStored(ch, "payload.bin") ?: throw IllegalArgumentException(tr("W ZIP nie ma payload.bin", "No payload.bin in the ZIP"))
+                ZipLocator.findStored(ch, "payload.bin") ?: throw IllegalArgumentException(tr("W ZIP nie ma payload.bin", "No payload.bin in the ZIP", "В ZIP нет payload.bin"))
             } else 0L
             val info = PayloadParser.parse(ch, base)
             val superDef = if (inputName.endsWith(".zip", true)) try {
                 ZipLocator.readEntry(ch) { n -> n.replace('\\', '/').contains("META/") && n.substringAfterLast('/').startsWith("super_def") && n.endsWith(".json") }
             } catch (_: Exception) { null } else null
-            if (superDef != null) log(tr("OTA: znaleziono ${superDef.first} (uklad partycji super)", "OTA: found ${superDef.first} (super partition layout)"))
-            log(tr("payload: ${info.parts.size} partycji, blok ${info.blockSize}, logicznych: ${info.dynamic.size}", "payload: ${info.parts.size} partitions, block ${info.blockSize}, logical: ${info.dynamic.size}"))
+            if (superDef != null) log(tr("OTA: znaleziono ${superDef.first} (uklad partycji super)", "OTA: found ${superDef.first} (super partition layout)", "OTA: найден ${superDef.first} (разметка раздела super)"))
+            log(tr("payload: ${info.parts.size} partycji, blok ${info.blockSize}, logicznych: ${info.dynamic.size}", "payload: ${info.parts.size} partitions, block ${info.blockSize}, logical: ${info.dynamic.size}", "payload: разделов ${info.parts.size}, блок ${info.blockSize}, логических: ${info.dynamic.size}"))
             val parts = if (only == null) info.parts else info.parts.filter { it.name in only }
             for (p in parts) for (o in p.ops) {
                 if (o.type !in setOf(OpType.REPLACE, OpType.REPLACE_BZ, OpType.REPLACE_XZ, OpType.ZSTD, OpType.ZERO, OpType.DISCARD))
-                    throw IllegalArgumentException(tr("${p.name}: operacja typu ${o.type} - to OTA przyrostowe, potrzebne pelne OTA", "${p.name}: operation type ${o.type} - incremental OTA, a full OTA is required"))
+                    throw IllegalArgumentException(tr("${p.name}: operacja typu ${o.type} - to OTA przyrostowe, potrzebne pelne OTA", "${p.name}: operation type ${o.type} - incremental OTA, a full OTA is required", "${p.name}: тип операции ${o.type} - инкрементальная OTA, нужна полная OTA"))
             }
             val groupDirs = HashMap<String, Out>()
             for (g in parts.map { Classifier.folder(it.name, info.dynamic) }.distinct()) groupDirs[g] = outDir.sub(g)
@@ -182,22 +182,23 @@ class OtaExtractor(
                         // Suma zwykle policzona w locie; z pliku tylko gdy sie nie dalo.
                         val ok = p.hash?.let { h -> inline ?: sha256(gd.input("${p.name}.img")).contentEquals(h).also { reread.incrementAndGet() } }
                         when (ok) {
-                            true -> log(tr("  $g/${p.name}.img (${p.size / (1 shl 20)} MB) - suma OK", "  $g/${p.name}.img (${p.size / (1 shl 20)} MB) - checksum OK"))
-                            false -> { synchronized(bad) { bad += p.name }; log(tr("  $g/${p.name}.img - ZLA SUMA SHA-256!", "  $g/${p.name}.img - BAD SHA-256 CHECKSUM!")) }
-                            null -> log(tr("  $g/${p.name}.img (${p.size / (1 shl 20)} MB) - brak sumy w OTA", "  $g/${p.name}.img (${p.size / (1 shl 20)} MB) - no checksum in OTA"))
+                            true -> log(tr("  $g/${p.name}.img (${p.size / (1 shl 20)} MB) - suma OK", "  $g/${p.name}.img (${p.size / (1 shl 20)} MB) - checksum OK", "  $g/${p.name}.img (${p.size / (1 shl 20)} МБ) - контрольная сумма в порядке"))
+                            false -> { synchronized(bad) { bad += p.name }; log(tr("  $g/${p.name}.img - ZLA SUMA SHA-256!", "  $g/${p.name}.img - BAD SHA-256 CHECKSUM!", "  $g/${p.name}.img - НЕВЕРНАЯ КОНТРОЛЬНАЯ СУММА SHA-256!")) }
+                            null -> log(tr("  $g/${p.name}.img (${p.size / (1 shl 20)} MB) - brak sumy w OTA", "  $g/${p.name}.img (${p.size / (1 shl 20)} MB) - no checksum in OTA", "  $g/${p.name}.img (${p.size / (1 shl 20)} МБ) - нет контрольной суммы в OTA"))
                         }
                     }
                 }
-                log(tr("Rozpakowywanie: $threads watkow", "Extracting: $threads threads"))
+                log(tr("Rozpakowywanie: $threads watkow", "Extracting: $threads threads", "Распаковка: потоков $threads"))
                 val stats = PayloadWriter.run(ch, info, targets, threads) { n -> progress(done.addAndGet(n), total) }
                 val secs = ((System.currentTimeMillis() - t0) / 1000.0).coerceAtLeast(0.001)
                 log(tr("Zapis %.1f MB/s, sumy SHA-256 w locie".format(total / secs / (1 shl 20)) + (if (reread.get() > 0) " (z pliku: ${reread.get()})" else ""),
-                    "Write %.1f MB/s, SHA-256 on the fly".format(total / secs / (1 shl 20)) + (if (reread.get() > 0) " (from file: ${reread.get()})" else "")))
-                log(tr("Pomiar: ", "Profile: ") + stats.summary())
+                    "Write %.1f MB/s, SHA-256 on the fly".format(total / secs / (1 shl 20)) + (if (reread.get() > 0) " (from file: ${reread.get()})" else ""),
+                    "Запись %.1f МБ/с, SHA-256 на лету".format(total / secs / (1 shl 20)) + (if (reread.get() > 0) " (из файла: ${reread.get()})" else "")))
+                log(tr("Pomiar: ", "Profile: ", "Профиль: ") + stats.summary())
             } finally {
                 synchronized(opened) { for (f in opened) try { f.close() } catch (_: Exception) {} }
             }
-            if (bad.isNotEmpty()) throw IllegalStateException(tr("Bledne sumy: ${bad.joinToString()} - NIE flashuj, rozpakuj ponownie", "Bad checksums: ${bad.joinToString()} - DO NOT flash, extract again"))
+            if (bad.isNotEmpty()) throw IllegalStateException(tr("Bledne sumy: ${bad.joinToString()} - NIE flashuj, rozpakuj ponownie", "Bad checksums: ${bad.joinToString()} - DO NOT flash, extract again", "Неверные контрольные суммы: ${bad.joinToString()} - НЕ прошивайте, распакуйте заново"))
             if (only == null && superDef != null) try { outDir.write("super_def.json", superDef.second) } catch (_: Exception) {}
             // uklad super z OTA (grupy i rozmiary) - dla budowania super flashera (tylko pelne rozpakowanie)
             if (only == null && info.groups.isNotEmpty()) try {
@@ -205,7 +206,7 @@ class OtaExtractor(
                 outDir.write("super_groups.txt", txt.toByteArray())
             } catch (_: Exception) {}
             if (only == null) try { outDir.write("extract_ok.txt", "$inputName\n".toByteArray()) } catch (_: Exception) {}
-            log(tr("Rozpakowano do: $outName - wszystkie sumy SHA-256 zgodne", "Extracted to: $outName - all SHA-256 checksums match"))
+            log(tr("Rozpakowano do: $outName - wszystkie sumy SHA-256 zgodne", "Extracted to: $outName - all SHA-256 checksums match", "Распаковано в: $outName - все контрольные суммы SHA-256 совпадают"))
         }
     }
 

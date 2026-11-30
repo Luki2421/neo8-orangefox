@@ -54,8 +54,8 @@ class Franken(
     fun build(opt: Options = Options()): Result {
         val baseSys = File(baseDir, "SYSTEM")
         val donorSys = File(donorDir, "SYSTEM")
-        if (!baseSys.isDirectory) throw IOException(tr("Brak folderu SYSTEM w bazie: $baseSys", "No SYSTEM folder in base: $baseSys"))
-        if (!donorSys.isDirectory) throw IOException(tr("Brak folderu SYSTEM w dawcy: $donorSys", "No SYSTEM folder in donor: $donorSys"))
+        if (!baseSys.isDirectory) throw IOException(tr("Brak folderu SYSTEM w bazie: $baseSys", "No SYSTEM folder in base: $baseSys", "Нет папки SYSTEM в базе: $baseSys"))
+        if (!donorSys.isDirectory) throw IOException(tr("Brak folderu SYSTEM w dawcy: $donorSys", "No SYSTEM folder in donor: $donorSys", "Нет папки SYSTEM в доноре: $donorSys"))
         outDir.mkdirs(); work.deleteRecursively(); work.mkdirs()
         featuresReady.clear()
         fstabTypes = emptyMap()
@@ -76,13 +76,13 @@ class Franken(
             val b = baseImgs[n]
             if (b != null) chosen[n] = b else if (donorImgs.containsKey(n)) missing += n
         }
-        log(tr("Franken: z BAZY: ", "Franken: from BASE: ") + hw.sorted().filter { baseImgs.containsKey(it) }.joinToString() + tr(", z DAWCY: ", ", from DONOR: ") + donorImgs.keys.count { it !in hw })
-        if (missing.isNotEmpty()) log(tr("Franken: UWAGA - brak w bazie: ${missing.joinToString()} (nie beda wgrane)", "Franken: WARNING - missing in base: ${missing.joinToString()} (will not be flashed)"))
+        log(tr("Franken: z BAZY: ", "Franken: from BASE: ", "Franken: из БАЗЫ: ") + hw.sorted().filter { baseImgs.containsKey(it) }.joinToString() + tr(", z DAWCY: ", ", from DONOR: ", ", от ДОНОРА: ") + donorImgs.keys.count { it !in hw })
+        if (missing.isNotEmpty()) log(tr("Franken: UWAGA - brak w bazie: ${missing.joinToString()} (nie beda wgrane)", "Franken: WARNING - missing in base: ${missing.joinToString()} (will not be flashed)", "Franken: ВНИМАНИЕ - нет в базе: ${missing.joinToString()} (не будут прошиты)"))
         baseImgs["my_manifest"]?.let { chosen["my_manifest"] = it }
         // Jak "Flash base firmware first" w FFF: partycje, ktorych dawca nie ma, zostaja z bazy
         val baseOnly = baseImgs.keys.filter { it !in chosen && !(opt.skipMyPreload && it == "my_preload") }.sorted()
         for (n in baseOnly) chosen[n] = baseImgs.getValue(n)
-        if (baseOnly.isNotEmpty()) log(tr("Franken: tylko w bazie (zostaja z bazy): ${baseOnly.joinToString()}", "Franken: base only (kept from base): ${baseOnly.joinToString()}"))
+        if (baseOnly.isNotEmpty()) log(tr("Franken: tylko w bazie (zostaja z bazy): ${baseOnly.joinToString()}", "Franken: base only (kept from base): ${baseOnly.joinToString()}", "Franken: только в базе (остаются из базы): ${baseOnly.joinToString()}"))
 
         checkAndroidVersions(chosen["system"], baseImgs["system"], chosen["vendor"])
 
@@ -92,14 +92,17 @@ class Franken(
             log(tr("Franken: dawca AOSP (brak my_*) - system/system_ext/product z dawcy, vendor/odm/boot/firmware z bazy; " +
                 "my_* zostaja z bazy (vendor ColorOS je montuje, system AOSP ich nie czyta); poprawki ColorOS pominiete",
                 "Franken: AOSP donor (no my_*) - system/system_ext/product from donor, vendor/odm/boot/firmware from base; " +
-                "my_* kept from base (ColorOS vendor mounts them, AOSP system ignores them); ColorOS fixes skipped"))
+                "my_* kept from base (ColorOS vendor mounts them, AOSP system ignores them); ColorOS fixes skipped",
+                "Franken: донор AOSP (нет my_*) - system/system_ext/product от донора, vendor/odm/boot/прошивка из базы; " +
+                "my_* остаются из базы (vendor ColorOS их монтирует, система AOSP их не читает); исправления ColorOS пропущены"))
             checkFstab(chosen)
             // "Dotknij dwukrotnie, by wybudzic": przelacznik AOSP nie dociera do panelu Oplusa - gest wlacza wbudowana aplikacja
             val features = HashSet<String>()
             if (hasOplusTouch(chosen)) {
                 if (opt.appApk?.isFile == true) features += FEATURE_DT2W
                 else log(tr("dotknij dwukrotnie: panel dotyku Oplusa (IOplusTouch) - gest wlacza wbudowany Franken Flasher, a ta opcja jest wylaczona - pomijam (dwukrotne stukniecie nie obudzi ekranu)",
-                    "double tap to wake: Oplus touch panel (IOplusTouch) - the gesture is enabled by the embedded Franken Flasher, which is off - skipped (double tap will not wake the screen)"))
+                    "double tap to wake: Oplus touch panel (IOplusTouch) - the gesture is enabled by the embedded Franken Flasher, which is off - skipped (double tap will not wake the screen)",
+                    "двойное касание для пробуждения: сенсорная панель Oplus (IOplusTouch) - жест включает встроенный Franken Flasher, а эта опция выключена - пропускаю (двойное касание не будет будить экран)"))
             }
             checkSepolicy(chosen, outSys, donorImgs, features)
             checkContexts(chosen, outSys)
@@ -115,21 +118,21 @@ class Franken(
         if (opt.patchMyProduct) {
             val d = donorImgs["my_product"]; val b = baseImgs["my_product"]
             if (d != null && b != null) chosen["my_product"] = patchMyProduct(d, b, File(outSys, "my_product.img"), opt)
-            else log(tr("my_product: brak obrazu w bazie lub dawcy - pomijam poprawki", "my_product: image missing in base or donor - skipping fixes"))
+            else log(tr("my_product: brak obrazu w bazie lub dawcy - pomijam poprawki", "my_product: image missing in base or donor - skipping fixes", "my_product: нет образа в базе или доноре - пропускаю исправления"))
         }
         // --- dzwonki ---
         if (opt.ringtones) {
             val prod = chosen["product"]
             val src = File(work, "donor_my_product")
             if (prod != null && src.isDirectory) addRingtones(prod, src, File(outSys, "product.img"))?.let { chosen["product"] = it }
-            else log(tr("dzwonki: brak product.img albo wypakowanego my_product - pomijam", "ringtones: no product.img or extracted my_product - skipping"))
+            else log(tr("dzwonki: brak product.img albo wypakowanego my_product - pomijam", "ringtones: no product.img or extracted my_product - skipping", "рингтоны: нет product.img или распакованного my_product - пропускаю"))
         }
         // --- biblioteki my_product -> product/lib64 ---
         if (opt.productLibs) {
             val prod = chosen["product"]
             val src = File(work, "donor_my_product")
             if (prod != null && src.isDirectory) addProductLibs(prod, src, File(outSys, "product.img"))?.let { chosen["product"] = it }
-            else log(tr("biblioteki: brak product.img albo wypakowanego my_product - pomijam", "libraries: no product.img or extracted my_product - skipping"))
+            else log(tr("biblioteki: brak product.img albo wypakowanego my_product - pomijam", "libraries: no product.img or extracted my_product - skipping", "библиотеки: нет product.img или распакованного my_product - пропускаю"))
         }
         // --- Franken Flasher jako aplikacja systemowa ---
         opt.appApk?.takeIf { it.isFile }?.let { apk ->
@@ -139,12 +142,15 @@ class Franken(
             if (prod != null && fsType(prod) != "erofs") log(tr("Franken Flasher nie zostanie wbudowany: product dawcy to ${fsType(prod) ?: "nieznany system plikow"}, nie EROFS" +
                     (if (FEATURE_DT2W in featuresReady) " - bez niego nie bedzie tez \"dotknij dwukrotnie, by wybudzic\"" else ""),
                 "Franken Flasher not embedded: donor product is ${fsType(prod) ?: "an unknown filesystem"}, not EROFS" +
-                    (if (FEATURE_DT2W in featuresReady) " - so no \"double tap to wake\" either" else "")))
+                    (if (FEATURE_DT2W in featuresReady) " - so no \"double tap to wake\" either" else ""),
+                "Franken Flasher не будет встроен: product донора - ${fsType(prod) ?: "неизвестная файловая система"}, не EROFS" +
+                    (if (FEATURE_DT2W in featuresReady) " - значит, не будет и «двойного касания для пробуждения»" else "")))
             else if (prod != null) embedApp(prod, apk, File(outSys, "product.img"), dt2w = FEATURE_DT2W in featuresReady)?.let { chosen["product"] = it }
         }
         if (aosp && hasOplusTouch(chosen) && opt.appApk?.isFile == true && FEATURE_DT2W !in featuresReady)
             log(tr("dotknij dwukrotnie: reguly SELinux dla aplikacji nie weszly do polityki (patrz SELinux wyzej) - pomijam",
-                "double tap to wake: SELinux rules for the app did not make it into the policy (see SELinux above) - skipped"))
+                "double tap to wake: SELinux rules for the app did not make it into the policy (see SELinux above) - skipped",
+                "двойное касание для пробуждения: правила SELinux для приложения не попали в политику (см. SELinux выше) - пропускаю"))
         // --- my_manifest (baza + wersja dawcy) ---
         if (opt.patchMyManifest && !aosp) {
             val b = baseImgs["my_manifest"]; val d = donorImgs["my_manifest"]
@@ -182,7 +188,7 @@ class Franken(
                 else -> ""
             }
         })
-        log(tr("  * = poprawiony, (B) = z bazy, reszta z dawcy", "  * = patched, (B) = from base, rest from donor"))
+        log(tr("  * = poprawiony, (B) = z bazy, reszta z dawcy", "  * = patched, (B) = from base, rest from donor", "  * = исправлен, (B) = из базы, остальное от донора"))
         work.deleteRecursively()
         return Result(groups)
     }
@@ -225,7 +231,7 @@ class Franken(
         val vendor = chosen["vendor"] ?: return
         val names = try { ErofsPatcher(vendor, readOnly = true).use { p -> p.list("etc")?.map { it.name }.orEmpty() } } catch (_: Exception) { emptyList() }
         val fstabs = names.filter { it.startsWith("fstab.") }
-        if (fstabs.isEmpty()) { log(tr("fstab: brak vendor/etc/fstab.* w bazie - nie sprawdzam", "fstab: no vendor/etc/fstab.* in base - not checked")); return }
+        if (fstabs.isEmpty()) { log(tr("fstab: brak vendor/etc/fstab.* w bazie - nie sprawdzam", "fstab: no vendor/etc/fstab.* in base - not checked", "fstab: нет vendor/etc/fstab.* в базе - не проверено")); return }
         val types = HashMap<String, MutableSet<String>>()
         for (f in fstabs) {
             val txt = imgCat(vendor, "etc/$f")?.let { String(it) } ?: continue
@@ -240,11 +246,12 @@ class Franken(
         for ((part, mnt) in listOf("system" to "/system", "system_ext" to "/system_ext", "product" to "/product")) {
             val t = fsType(chosen[part]) ?: continue
             val ok = types[mnt]
-            log(tr("fstab: $part ($t) -> $mnt: ${ok?.joinToString() ?: "brak wpisu"}", "fstab: $part ($t) -> $mnt: ${ok?.joinToString() ?: "no entry"}"))
+            log(tr("fstab: $part ($t) -> $mnt: ${ok?.joinToString() ?: "brak wpisu"}", "fstab: $part ($t) -> $mnt: ${ok?.joinToString() ?: "no entry"}", "fstab: $part ($t) -> $mnt: ${ok?.joinToString() ?: "нет записи"}"))
             if (ok != null && t !in ok) bad += "$part ($t, fstab: ${ok.joinToString()})"
         }
         if (bad.isNotEmpty()) throw IOException(tr("fstab bazy nie zamontuje: ${bad.joinToString()} - system by sie nie uruchomil. Przerywam.",
-            "base fstab will not mount: ${bad.joinToString()} - the system would not boot. Stopping."))
+            "base fstab will not mount: ${bad.joinToString()} - the system would not boot. Stopping.",
+            "fstab базы не смонтирует: ${bad.joinToString()} - система не загрузится. Останавливаюсь."))
     }
 
     /**
@@ -262,15 +269,18 @@ class Franken(
         val vp = readProps(vendor, listOf("build.prop", "etc/build.prop"))
         val vRel = vp["ro.vendor.build.version.release"]
         val vSdk = vp["ro.vendor.build.version.sdk"]?.toIntOrNull()
-        if (dSdk == null || (bSdk == null && vSdk == null)) { log(tr("Franken: nie udalo sie odczytac wersji Androida (system/vendor) - sprawdz recznie", "Franken: could not read Android versions (system/vendor) - check manually")); return }
+        if (dSdk == null || (bSdk == null && vSdk == null)) { log(tr("Franken: nie udalo sie odczytac wersji Androida (system/vendor) - sprawdz recznie", "Franken: could not read Android versions (system/vendor) - check manually", "Franken: не удалось прочитать версии Android (system/vendor) - проверьте вручную")); return }
         log(tr("Franken: system dawcy Android $dRel (SDK $dSdk), system bazy Android ${bRel ?: "?"} (SDK ${bSdk ?: "?"}), vendor bazy Android ${vRel ?: "?"} (SDK ${vSdk ?: "?"})",
-            "Franken: donor system Android $dRel (SDK $dSdk), base system Android ${bRel ?: "?"} (SDK ${bSdk ?: "?"}), base vendor Android ${vRel ?: "?"} (SDK ${vSdk ?: "?"})"))
+            "Franken: donor system Android $dRel (SDK $dSdk), base system Android ${bRel ?: "?"} (SDK ${bSdk ?: "?"}), base vendor Android ${vRel ?: "?"} (SDK ${vSdk ?: "?"})",
+            "Franken: система донора Android $dRel (SDK $dSdk), система базы Android ${bRel ?: "?"} (SDK ${bSdk ?: "?"}), vendor базы Android ${vRel ?: "?"} (SDK ${vSdk ?: "?"})"))
         val ref = bSdk ?: vSdk!!
         val refRel = if (bSdk != null) bRel else vRel
         if (dSdk != ref) log(tr("Franken: UWAGA - rozne wersje Androida dawcy ($dRel) i bazy ($refRel). Duze ryzyko bootloopa - uzyj bazy i dawcy z tym samym Androidem.",
-            "Franken: WARNING - donor ($dRel) and base ($refRel) Android versions differ. High bootloop risk - use base and donor with the same Android."))
+            "Franken: WARNING - donor ($dRel) and base ($refRel) Android versions differ. High bootloop risk - use base and donor with the same Android.",
+            "Franken: ВНИМАНИЕ - версии Android донора ($dRel) и базы ($refRel) различаются. Высокий риск бутлупа - используйте базу и донора с одинаковым Android."))
         else if (vSdk != null && vSdk < dSdk) log(tr("Franken: vendor bazy starszy od systemu (zamrozony vendor/GRF) - tak samo jak w samej bazie, to normalne",
-            "Franken: base vendor older than system (frozen vendor/GRF) - same as in the base itself, this is normal"))
+            "Franken: base vendor older than system (frozen vendor/GRF) - same as in the base itself, this is normal",
+            "Franken: vendor базы старше системы (замороженный vendor/GRF) - так же, как в самой базе, это нормально"))
     }
 
     // =====================================================================================
@@ -278,19 +288,19 @@ class Franken(
     // =====================================================================================
 
     private fun copyImage(src: File, dst: File) {
-        step(tr("Kopiowanie ${src.name}", "Copying ${src.name}"))
+        step(tr("Kopiowanie ${src.name}", "Copying ${src.name}", "Копирование ${src.name}"))
         dst.parentFile?.mkdirs()
         src.inputStream().use { i -> dst.outputStream().use { o -> i.copyTo(o, 4 shl 20) } }
     }
 
     private fun patchMyProduct(donorImg: File, baseImg: File, out: File, opt: Options): File {
-        step(tr("my_product: wypakowanie", "my_product: extracting"))
+        step(tr("my_product: wypakowanie", "my_product: extracting", "my_product: распаковка"))
         val baseRoot = File(work, "base_my_product")
         val donorRoot = File(work, "donor_my_product")
         tools.extractOrThrow(baseImg, baseRoot)
         tools.extractOrThrow(donorImg, donorRoot)
         copyImage(donorImg, out)
-        step(tr("my_product: poprawki", "my_product: patching"))
+        step(tr("my_product: poprawki", "my_product: patching", "my_product: исправление"))
         ErofsPatcher(baseImg, readOnly = true).use { baseP ->
             ErofsPatcher(out).use { p ->
                 val t = Tree(p, donorRoot, baseP, baseRoot, "my_product")
@@ -314,23 +324,23 @@ class Franken(
                     if (bf.isFile) {
                         val bl = bf.readLines()
                         val n = PropPatches.patchDisplayProps(lines, bl)
-                        if (n > 0) { changed = true; log(tr("my_product: $rel - wlasciwosci wyswietlacza/BT/audio z bazy: $n", "my_product: $rel - display/BT/audio props from base: $n")) }
+                        if (n > 0) { changed = true; log(tr("my_product: $rel - wlasciwosci wyswietlacza/BT/audio z bazy: $n", "my_product: $rel - display/BT/audio props from base: $n", "my_product: $rel - свойства дисплея/BT/аудио из базы: $n")) }
                         if (PropPatches.syncActionButton(lines, bl, log)) changed = true
                     }
                     if (PropPatches.forceProductBuildProps(lines) {}) { changed = true; forced++ }
                     val dups = PropPatches.dedupKeys(lines)
-                    if (dups > 0) { changed = true; log(tr("my_product: $rel - usunieto duplikaty: $dups", "my_product: $rel - duplicates removed: $dups")) }
+                    if (dups > 0) { changed = true; log(tr("my_product: $rel - usunieto duplikaty: $dups", "my_product: $rel - duplicates removed: $dups", "my_product: $rel - удалено дубликатов: $dups")) }
                     if (changed) t.writeText(rel, lines.joinToString("\n") + "\n")
                 }
-                if (forced > 0) log(tr("my_product: speaker_geq=false / fusionlight=true w $forced plikach build.prop", "my_product: speaker_geq=false / fusionlight=true in $forced build.prop files"))
+                if (forced > 0) log(tr("my_product: speaker_geq=false / fusionlight=true w $forced plikach build.prop", "my_product: speaker_geq=false / fusionlight=true in $forced build.prop files", "my_product: speaker_geq=false / fusionlight=true в файлах build.prop: $forced"))
                 Features.transferDeviceFeatures(t, opt.fixVibration, log)
                 Features.removeBlacklisted(t)
                 val added = Features.ensureAppFeatures(t)
-                if (added > 0) log(tr("my_product: app-features - dodano $added", "my_product: app-features - added $added"))
+                if (added > 0) log(tr("my_product: app-features - dodano $added", "my_product: app-features - added $added", "my_product: app-features - добавлено $added"))
                 Features.removeAppFeaturesMissingInBase(t, log)
                 if (opt.displayOverlayFromBase) displayOverlay(t)
                 val n = p.commit()
-                log(tr("my_product: zapisano zmiany (+${n / 1024} KB)", "my_product: changes written (+${n / 1024} KB)"))
+                log(tr("my_product: zapisano zmiany (+${n / 1024} KB)", "my_product: changes written (+${n / 1024} KB)", "my_product: изменения записаны (+${n / 1024} КБ)"))
             }
         }
         checkImage(out)
@@ -342,14 +352,14 @@ class Franken(
         val rx = Regex("""android_framework_res_overlay\.display\.product\..*\.apk""")
         val donor = t.donorRoot.walkTopDown().filter { it.isFile && rx.matches(it.name) }.toList()
         val base = t.baseRoot.walkTopDown().filter { it.isFile && rx.matches(it.name) }.toList()
-        if (donor.isEmpty()) { log(tr("nakladka wyswietlacza: brak u dawcy - pomijam", "display overlay: none in donor - skipping")); return }
-        if (base.isEmpty()) { log(tr("nakladka wyswietlacza: brak w bazie - pomijam", "display overlay: none in base - skipping")); return }
+        if (donor.isEmpty()) { log(tr("nakladka wyswietlacza: brak u dawcy - pomijam", "display overlay: none in donor - skipping", "оверлей дисплея: нет у донора - пропускаю")); return }
+        if (base.isEmpty()) { log(tr("nakladka wyswietlacza: brak w bazie - pomijam", "display overlay: none in base - skipping", "оверлей дисплея: нет в базе - пропускаю")); return }
         for (d in donor) {
             val b = base.firstOrNull { it.name == d.name } ?: base.singleOrNull()
-            if (b == null) { log(tr("nakladka wyswietlacza: brak pary dla ${d.name}", "display overlay: no match for ${d.name}")); continue }
+            if (b == null) { log(tr("nakladka wyswietlacza: brak pary dla ${d.name}", "display overlay: no match for ${d.name}", "оверлей дисплея: нет соответствия для ${d.name}")); continue }
             val rel = d.relativeTo(t.donorRoot).invariantSeparatorsPath
             t.writeBytes(rel, b.readBytes())
-            log(tr("nakladka wyswietlacza: $rel <- baza ${b.name}", "display overlay: $rel <- base ${b.name}"))
+            log(tr("nakladka wyswietlacza: $rel <- baza ${b.name}", "display overlay: $rel <- base ${b.name}", "оверлей дисплея: $rel <- база ${b.name}"))
         }
     }
 
@@ -394,7 +404,7 @@ class Franken(
      * Gdy secilc nie da sie uruchomic - sprawdzenie przyblizone (tylko wersjonowane nazwy).
      */
     private fun checkSepolicy(chosen: MutableMap<String, File>, outSys: File, donorImgs: Map<String, File> = emptyMap(), features: Set<String> = emptySet()) {
-        step(tr("SELinux: kompilacja polityki (dawca + vendor bazy)", "SELinux: compiling policy (donor + base vendor)"))
+        step(tr("SELinux: kompilacja polityki (dawca + vendor bazy)", "SELinux: compiling policy (donor + base vendor)", "SELinux: компиляция политики (донор + vendor базы)"))
         fun cat(n: String, vararg paths: String): ByteArray? {
             val img = chosen[n] ?: return null
             for (p in paths) try { imgCat(img, p)?.let { return it } } catch (_: Exception) {}
@@ -403,19 +413,21 @@ class Franken(
         fun sys(p: String) = cat("system", "system/$p", p)
         fun part(n: String, p: String) = cat(n, p) ?: sys("$n/$p")
         val ver = cat("vendor", "etc/selinux/plat_sepolicy_vers.txt")?.let { String(it).trim() }
-        if (ver.isNullOrEmpty()) { log(tr("SELinux: brak vendor/etc/selinux/plat_sepolicy_vers.txt - pomijam sprawdzenie", "SELinux: no plat_sepolicy_vers.txt - check skipped")); return }
+        if (ver.isNullOrEmpty()) { log(tr("SELinux: brak vendor/etc/selinux/plat_sepolicy_vers.txt - pomijam sprawdzenie", "SELinux: no plat_sepolicy_vers.txt - check skipped", "SELinux: нет plat_sepolicy_vers.txt - проверка пропущена")); return }
         val plat = sys("etc/selinux/plat_sepolicy.cil")
         val pub = cat("vendor", "etc/selinux/plat_pub_versioned.cil")
         val vend = cat("vendor", "etc/selinux/vendor_sepolicy.cil")
         if (plat == null || pub == null || vend == null) {
             log(tr("SELinux: nie odczytano plikow polityki (plat_sepolicy: ${plat != null}, plat_pub_versioned: ${pub != null}, vendor_sepolicy: ${vend != null}) - pomijam sprawdzenie",
-                "SELinux: policy files not read (plat_sepolicy: ${plat != null}, plat_pub_versioned: ${pub != null}, vendor_sepolicy: ${vend != null}) - check skipped"))
+                "SELinux: policy files not read (plat_sepolicy: ${plat != null}, plat_pub_versioned: ${pub != null}, vendor_sepolicy: ${vend != null}) - check skipped",
+                "SELinux: файлы политики не прочитаны (plat_sepolicy: ${plat != null}, plat_pub_versioned: ${pub != null}, vendor_sepolicy: ${vend != null}) - проверка пропущена"))
             return
         }
         val map = sys("etc/selinux/mapping/$ver.cil") ?: run {
             val have = chosen["system"]?.let { imgList(it, "system/etc/selinux/mapping") }?.filter { !it.contains("compat") }?.map { it.removeSuffix(".cil") }?.sorted()
             throw IOException(tr("SELinux: system dawcy nie ma mapping/$ver.cil - nie obsluguje vendora $ver bazy (ma: ${have?.joinToString() ?: "?"}). Init nie zaladuje polityki - bootloop. Przerywam.",
-                "SELinux: donor system has no mapping/$ver.cil - it does not support base vendor $ver (has: ${have?.joinToString() ?: "?"}). Init cannot load the policy - bootloop. Stopping."))
+                "SELinux: donor system has no mapping/$ver.cil - it does not support base vendor $ver (has: ${have?.joinToString() ?: "?"}). Init cannot load the policy - bootloop. Stopping.",
+                "SELinux: в системе донора нет mapping/$ver.cil - она не поддерживает vendor базы $ver (есть: ${have?.joinToString() ?: "?"}). Init не загрузит политику - бутлуп. Останавливаюсь."))
         }
         val gv = cat("vendor", "etc/selinux/genfs_labels_version.txt")?.let { String(it).trim() }
         // kolejnosc i zestaw jak w init (selinux.cpp, OpenSplitPolicy)
@@ -466,7 +478,7 @@ class Franken(
                 listOfNotNull(cat("vendor", "etc/selinux/vendor_seapp_contexts"), cat("odm", "etc/selinux/odm_seapp_contexts")).joinToString("\n") { String(it) },
                 donorCil, dcat("vendor", "etc/selinux/plat_sepolicy_vers.txt")?.trim(), dc, bc)
         } catch (e: Exception) {
-            log(tr("SELinux: aplikacje dawcy - nie odczytano regul (${e.message}) - pomijam", "SELinux: donor apps - rules not read (${e.message}) - skipped")); null
+            log(tr("SELinux: aplikacje dawcy - nie odczytano regul (${e.message}) - pomijam", "SELinux: donor apps - rules not read (${e.message}) - skipped", "SELinux: приложения донора - правила не прочитаны (${e.message}) - пропущено")); null
         }
         val appRules = app?.rules.orEmpty().toMutableList()
         // HAL-e vendora/odm bazy pod systemem AOSP (BASE_HAL_RULES) - tylko gdy domena i wszystkie typy istnieja
@@ -487,7 +499,8 @@ class Franken(
         val halDoms = halSets.map { it.domain }
         if (halSets.any { s -> s.rules.any { PRIV_APP in it } })
             log(tr("SELinux: domeny aplikacji uprzywilejowanych dawcy (seapp_contexts): ${privApps.joinToString()} - reguly dla wbudowanego Franken Flashera dla kazdej",
-                "SELinux: donor privileged app domains (seapp_contexts): ${privApps.joinToString()} - rules for the embedded Franken Flasher for each"))
+                "SELinux: donor privileged app domains (seapp_contexts): ${privApps.joinToString()} - rules for the embedded Franken Flasher for each",
+                "SELinux: домены привилегированных приложений донора (seapp_contexts): ${privApps.joinToString()} - правила для встроенного Franken Flasher для каждого"))
         val vendBase = String(vend).trimEnd() + "\n"
         val vendLines = vendBase.count { it == '\n' }
         fun vendWithApp(): ByteArray = if (appRules.isEmpty() && halRules.isEmpty()) vend else (vendBase +
@@ -549,18 +562,21 @@ class Franken(
             }
             true
         } catch (e: Exception) {
-            log(tr("SELinux: secilc niedostepny (${e.message}) - sprawdzenie przyblizone", "SELinux: secilc unavailable (${e.message}) - approximate check"))
+            log(tr("SELinux: secilc niedostepny (${e.message}) - sprawdzenie przyblizone", "SELinux: secilc unavailable (${e.message}) - approximate check", "SELinux: secilc недоступен (${e.message}) - приблизительная проверка"))
             false
         } finally { dir.deleteRecursively() }
 
         if (dup.isNotEmpty()) log(tr("SELinux: te same typy w dawcy i vendorze (${dup.size}): ${short(dup.sorted())} - dozwolone (init kompiluje z -m)",
-            "SELinux: same types in donor and vendor (${dup.size}): ${short(dup.sorted())} - allowed (init compiles with -m)"))
+            "SELinux: same types in donor and vendor (${dup.size}): ${short(dup.sorted())} - allowed (init compiles with -m)",
+            "SELinux: одинаковые типы у донора и в vendor (${dup.size}): ${short(dup.sorted())} - допустимо (init компилирует с -m)"))
         verdict?.let { v ->
             val fatal = v.contains("Failed to resolve") || v.contains("Re-declaration")
             if (fatal) throw IOException(tr("SELinux: polityka sie nie skompiluje przy starcie: $v - system by nie wstal. Przerywam.",
-                "SELinux: the policy will not compile at boot: $v - the system would not boot. Stopping."))
+                "SELinux: the policy will not compile at boot: $v - the system would not boot. Stopping.",
+                "SELinux: политика не скомпилируется при загрузке: $v - система не загрузится. Останавливаюсь."))
             log(tr("SELinux: UWAGA - secilc ($secilcUsed) zglosil blad (moze inna wersja libsepol niz w dawcy): $v - ryzyko bootloopa",
-                "SELinux: WARNING - secilc ($secilcUsed) reported an error (maybe a different libsepol than the donor): $v - bootloop risk"))
+                "SELinux: WARNING - secilc ($secilcUsed) reported an error (maybe a different libsepol than the donor): $v - bootloop risk",
+                "SELinux: ВНИМАНИЕ - secilc ($secilcUsed) сообщил об ошибке (возможно, другая libsepol, чем у донора): $v - риск бутлупа"))
         }
         // reguly aplikacji tylko gdy cala polityka z nimi sie skompilowala
         val appOk = compiled && verdict == null && appRules.isNotEmpty()
@@ -573,9 +589,14 @@ class Franken(
                 "SELinux: donor apps without base vendor rules: $doms - added ${appRules.size} rules to vendor_sepolicy.cil " +
                     "(app_domain basics: ${app.essential.count { it in appRules }}, from donor vendor: ${app.fromDonor}, from base vendor: ${app.fromBase.entries.filter { it.value > 0 }.joinToString { "${it.key} ${it.value}" }.ifEmpty { "0" }}; " +
                     "rejected before compiling: ${app.rejected}, by secilc: $appDropped${appFallback?.let { " ($it)" } ?: ""})" +
-                    (if (app.translated.isEmpty()) "" else "; donor -> base types (same paths/services): " + app.translated.entries.joinToString { "${it.key}->${it.value}" })))
+                    (if (app.translated.isEmpty()) "" else "; donor -> base types (same paths/services): " + app.translated.entries.joinToString { "${it.key}->${it.value}" }),
+                "SELinux: приложения донора без правил в vendor базы: $doms - добавлено ${appRules.size} правил в vendor_sepolicy.cil " +
+                    "(основа app_domain: ${app.essential.count { it in appRules }}, из vendor донора: ${app.fromDonor}, из vendor базы: ${app.fromBase.entries.filter { it.value > 0 }.joinToString { "${it.key} ${it.value}" }.ifEmpty { "0" }}; " +
+                    "отклонено до компиляции: ${app.rejected}, secilc: $appDropped${appFallback?.let { " ($it)" } ?: ""})" +
+                    (if (app.translated.isEmpty()) "" else "; типы донора -> базы (те же пути/службы): " + app.translated.entries.joinToString { "${it.key}->${it.value}" })))
             else log(tr("SELinux: aplikacje dawcy bez regul w vendorze bazy: $doms - reguly NIE dopisane (${if (!compiled) "brak secilc - nie da sie sprawdzic" else "nie kompiluja sie${appFallback?.let { ": $it" } ?: ""}"}) - te aplikacje moga sie wylaczac",
-                "SELinux: donor apps without base vendor rules: $doms - rules NOT added (${if (!compiled) "no secilc - cannot verify" else "they do not compile${appFallback?.let { ": $it" } ?: ""}"}) - these apps may crash"))
+                "SELinux: donor apps without base vendor rules: $doms - rules NOT added (${if (!compiled) "no secilc - cannot verify" else "they do not compile${appFallback?.let { ": $it" } ?: ""}"}) - these apps may crash",
+                "SELinux: приложения донора без правил в vendor базы: $doms - правила НЕ добавлены (${if (!compiled) "нет secilc - проверить нельзя" else "не компилируются${appFallback?.let { ": $it" } ?: ""}"}) - эти приложения могут падать"))
         }
         // reguly HAL-i bazy - tak samo: tylko gdy cala polityka z nimi sie skompilowala
         val halOk = compiled && verdict == null && halRules.isNotEmpty()
@@ -586,18 +607,24 @@ class Franken(
                     (if (halDropped > 0) "; odrzucone przez secilc: $halDropped${halFallback?.let { " ($it)" } ?: ""}" else ""),
                 "SELinux: base HALs under the AOSP system: ${halDoms.joinToString()} - added ${halRules.size} rules to vendor_sepolicy.cil (" +
                     kept.joinToString("; ") { "${it.nameEn}: ${it.whyEn}" } + ")" +
-                    (if (halDropped > 0) "; rejected by secilc: $halDropped${halFallback?.let { " ($it)" } ?: ""}" else "")))
+                    (if (halDropped > 0) "; rejected by secilc: $halDropped${halFallback?.let { " ($it)" } ?: ""}" else ""),
+                "SELinux: HAL базы под системой AOSP: ${halDoms.joinToString()} - добавлено ${halRules.size} правил в vendor_sepolicy.cil (" +
+                    kept.joinToString("; ") { "${it.nameEn}: ${it.whyEn}" } + ")" +
+                    (if (halDropped > 0) "; отклонено secilc: $halDropped${halFallback?.let { " ($it)" } ?: ""}" else "")))
             else log(tr("SELinux: HAL-e bazy pod systemem AOSP: ${halDoms.joinToString()} - reguly NIE dopisane (${if (!compiled) "brak secilc - nie da sie sprawdzic" else "nie kompiluja sie${halFallback?.let { ": $it" } ?: ""}"}) - " +
                     halSets.joinToString { it.namePl } + " bez trybu permissive nie zadziala",
                 "SELinux: base HALs under the AOSP system: ${halDoms.joinToString()} - rules NOT added (${if (!compiled) "no secilc - cannot verify" else "they do not compile${halFallback?.let { ": $it" } ?: ""}"}) - " +
-                    halSets.joinToString { it.nameEn } + " will not work without permissive mode"))
+                    halSets.joinToString { it.nameEn } + " will not work without permissive mode",
+                "SELinux: HAL базы под системой AOSP: ${halDoms.joinToString()} - правила НЕ добавлены (${if (!compiled) "нет secilc - проверить нельзя" else "не компилируются${halFallback?.let { ": $it" } ?: ""}"}) - " +
+                    halSets.joinToString { it.nameEn } + " не будут работать без режима permissive"))
         }
         if (extra.isNotEmpty() || appOk || halOk) {
             val v = chosen.getValue("vendor")
             if (fsType(v) != "erofs") {
                 if (extra.isNotEmpty()) throw IOException(tr("SELinux: vendor bazy wymaga ${extra.size} atrybutow (${short(extra)}), ale nie jest EROFS - nie moge go poprawic. Przerywam.",
-                    "SELinux: base vendor needs ${extra.size} attributes (${short(extra)}) but is not EROFS - cannot patch it. Stopping."))
-                log(tr("SELinux: vendor bazy nie jest EROFS - reguly aplikacji dawcy i HAL-i bazy pominiete", "SELinux: base vendor is not EROFS - donor app and base HAL rules skipped"))
+                    "SELinux: base vendor needs ${extra.size} attributes (${short(extra)}) but is not EROFS - cannot patch it. Stopping.",
+                    "SELinux: vendor базы нужны атрибуты (${extra.size}: ${short(extra)}), но он не EROFS - исправить нельзя. Останавливаюсь."))
+                log(tr("SELinux: vendor bazy nie jest EROFS - reguly aplikacji dawcy i HAL-i bazy pominiete", "SELinux: base vendor is not EROFS - donor app and base HAL rules skipped", "SELinux: vendor базы не EROFS - правила для приложений донора и HAL базы пропущены"))
             } else {
                 val out = File(outSys, "vendor.img")
                 if (v.canonicalPath != out.canonicalPath) copyImage(v, out)
@@ -611,12 +638,14 @@ class Franken(
                 // funkcje, ktore potrzebuja swoich regul w calosci (np. dotknij dwukrotnie -> wbudowana aplikacja)
                 if (halOk) halSets.filter { s -> s.feature != null && halAll.getValue(s).all { it in halRules } }.forEach { featuresReady += it.feature!! }
                 if (extra.isNotEmpty()) log(tr("SELinux: vendor - dopisano ${extra.size} pustych atrybutow do etc/selinux/$PUB_CIL: ${short(extra)} (nazwy z systemu ColorOS, ktorych nie ma dawca - reguly vendora dla nich nic nie robia)",
-                    "SELinux: vendor - added ${extra.size} empty attributes to etc/selinux/$PUB_CIL: ${short(extra)} (ColorOS system names the donor lacks - vendor rules for them do nothing)"))
+                    "SELinux: vendor - added ${extra.size} empty attributes to etc/selinux/$PUB_CIL: ${short(extra)} (ColorOS system names the donor lacks - vendor rules for them do nothing)",
+                    "SELinux: vendor - добавлено ${extra.size} пустых атрибутов в etc/selinux/$PUB_CIL: ${short(extra)} (имена из системы ColorOS, которых нет у донора - правила vendor для них ничего не делают)"))
             }
         }
         if (compiled && verdict == null) log(tr("SELinux: OK - polityka kompiluje sie jak przy starcie ($secilcUsed, ${inputs.size} plikow${if (extra.isEmpty() && !appOk && !halOk) "" else ", z poprawka vendora"})",
-            "SELinux: OK - the policy compiles as at boot ($secilcUsed, ${inputs.size} files${if (extra.isEmpty() && !appOk && !halOk) "" else ", with the vendor fix"})"))
-        if (!compiled) log(tr("SELinux: przyblizone - bez kompilacji nie da sie wykluczyc bootloopa", "SELinux: approximate - without compiling a bootloop cannot be ruled out"))
+            "SELinux: OK - the policy compiles as at boot ($secilcUsed, ${inputs.size} files${if (extra.isEmpty() && !appOk && !halOk) "" else ", with the vendor fix"})",
+            "SELinux: OK - политика компилируется как при загрузке ($secilcUsed, ${inputs.size} файлов${if (extra.isEmpty() && !appOk && !halOk) "" else ", с исправлением vendor"})"))
+        if (!compiled) log(tr("SELinux: przyblizone - bez kompilacji nie da sie wykluczyc bootloopa", "SELinux: approximate - without compiling a bootloop cannot be ruled out", "SELinux: приблизительно - без компиляции бутлуп нельзя исключить"))
     }
 
     /**
@@ -657,7 +686,7 @@ class Franken(
      * laczone przez secilc -m, wiec przy tym samym kontekscie nic sie nie zmienia).
      */
     private fun checkContexts(chosen: MutableMap<String, File>, outSys: File) {
-        step(tr("SELinux: *_contexts dawcy i vendora bazy", "SELinux: donor and base vendor *_contexts"))
+        step(tr("SELinux: *_contexts dawcy i vendora bazy", "SELinux: donor and base vendor *_contexts", "SELinux: *_contexts донора и vendor базы"))
         val parts = listOf("system" to "plat", "system_ext" to "system_ext", "product" to "product", "vendor" to "vendor", "odm" to "odm")
         val base = setOf("vendor", "odm")
         val edits = LinkedHashMap<Pair<String, String>, MutableList<String>>()   // (partycja, sciezka) -> linie
@@ -694,23 +723,26 @@ class Franken(
             }
             fun short(l: List<String>) = l.take(8).joinToString("; ") + if (l.size > 8) " ... (+${l.size - 8})" else ""
             if (found.isNotEmpty()) log(tr("SELinux: ${kind}_contexts - ${found.size} duplikatow dawcy i bazy (init/servicemanager by padl): ${short(found)} - usuwam z bazy",
-                "SELinux: ${kind}_contexts - ${found.size} donor/base duplicates (init/servicemanager would fail): ${short(found)} - removing from base"))
+                "SELinux: ${kind}_contexts - ${found.size} donor/base duplicates (init/servicemanager would fail): ${short(found)} - removing from base",
+                "SELinux: ${kind}_contexts - ${found.size} дубликатов донор/база (init/servicemanager выдали бы ошибку): ${short(found)} - удаляю из базы"))
             if (donorDup.isNotEmpty()) log(tr("SELinux: UWAGA - ${kind}_contexts - duplikaty w samym dawcy: ${short(donorDup)}",
-                "SELinux: WARNING - ${kind}_contexts - duplicates within the donor: ${short(donorDup)}"))
-            if (found.isEmpty() && donorDup.isEmpty()) log(tr("SELinux: ${kind}_contexts - bez duplikatow", "SELinux: ${kind}_contexts - no duplicates"))
+                "SELinux: WARNING - ${kind}_contexts - duplicates within the donor: ${short(donorDup)}",
+                "SELinux: ВНИМАНИЕ - ${kind}_contexts - дубликаты внутри донора: ${short(donorDup)}"))
+            if (found.isEmpty() && donorDup.isEmpty()) log(tr("SELinux: ${kind}_contexts - bez duplikatow", "SELinux: ${kind}_contexts - no duplicates", "SELinux: ${kind}_contexts - дубликатов нет"))
         }
         for (part in base) {
             val files = edits.filterKeys { it.first == part }
             if (files.isEmpty()) continue
             val src = chosen.getValue(part)
             if (fsType(src) != "erofs") throw IOException(tr("SELinux: $part bazy wymaga poprawki *_contexts, ale nie jest EROFS. Przerywam.",
-                "SELinux: base $part needs a *_contexts fix but is not EROFS. Stopping."))
+                "SELinux: base $part needs a *_contexts fix but is not EROFS. Stopping.",
+                "SELinux: $part базы требует исправления *_contexts, но это не EROFS. Останавливаюсь."))
             val out = File(outSys, "$part.img")
             if (src.canonicalPath != out.canonicalPath) copyImage(src, out)
             ErofsPatcher(out).use { p -> files.forEach { (k, lines) -> p.putFile(k.second, lines.joinToString("\n").toByteArray()) }; p.commit() }
             checkImage(out)
             chosen[part] = out
-            log(tr("SELinux: $part - poprawiono ${files.keys.joinToString { it.second.substringAfterLast('/') }}", "SELinux: $part - fixed ${files.keys.joinToString { it.second.substringAfterLast('/') }}"))
+            log(tr("SELinux: $part - poprawiono ${files.keys.joinToString { it.second.substringAfterLast('/') }}", "SELinux: $part - fixed ${files.keys.joinToString { it.second.substringAfterLast('/') }}", "SELinux: $part - исправлены ${files.keys.joinToString { it.second.substringAfterLast('/') }}"))
         }
     }
 
@@ -724,19 +756,20 @@ class Franken(
      * A2DP/USB i tak dostaja krzywa HEADSET).
      */
     private fun fixAudioVolumes(chosen: MutableMap<String, File>, outSys: File) {
-        step(tr("audio: konfiguracja glosnosci ColorOS dla AOSP", "audio: ColorOS volume config for AOSP"))
+        step(tr("audio: konfiguracja glosnosci ColorOS dla AOSP", "audio: ColorOS volume config for AOSP", "аудио: конфигурация громкости ColorOS для AOSP"))
         for (part in listOf("vendor", "odm")) {
             val img = chosen[part] ?: continue
             if (fsType(img) != "erofs") continue
             val files = try { listOf("audio_policy_volumes.xml", "audio_policy_engine_stream_volumes.xml").flatMap { catAll(img, it).entries } }
-                catch (e: Exception) { log(tr("audio: $part - nie odczytano (${e.message})", "audio: $part - read failed (${e.message})")); continue }
+                catch (e: Exception) { log(tr("audio: $part - nie odczytano (${e.message})", "audio: $part - read failed (${e.message})", "аудио: $part - ошибка чтения (${e.message})")); continue }
             val edits = LinkedHashMap<String, ByteArray>()
             for ((path, bytes) in files) {
                 val (fixed, removed) = stripUnknownVolumeCategories(String(bytes))
                 if (removed.isEmpty()) continue
                 edits[path] = fixed.toByteArray()
                 log(tr("audio: $part $path - usunieto ${removed.values.sum()} krzywych z kategoriami ColorOS (${removed.keys.joinToString { it.removePrefix("DEVICE_CATEGORY_") }}), ktorych AOSP nie zna - bez tego glosnosc rozmowy = NaN (cisza w sluchawce)",
-                    "audio: $part $path - removed ${removed.values.sum()} curves with ColorOS categories (${removed.keys.joinToString { it.removePrefix("DEVICE_CATEGORY_") }}) unknown to AOSP - otherwise call volume = NaN (silent earpiece)"))
+                    "audio: $part $path - removed ${removed.values.sum()} curves with ColorOS categories (${removed.keys.joinToString { it.removePrefix("DEVICE_CATEGORY_") }}) unknown to AOSP - otherwise call volume = NaN (silent earpiece)",
+                    "аудио: $part $path - удалено ${removed.values.sum()} кривых с категориями ColorOS (${removed.keys.joinToString { it.removePrefix("DEVICE_CATEGORY_") }}), неизвестными AOSP - иначе громкость разговора = NaN (разговорный динамик молчит)"))
             }
             if (edits.isEmpty()) continue
             val out = File(outSys, "$part.img")
@@ -760,9 +793,10 @@ class Franken(
         val add = DONOR_VENDOR_PROPS.filter { it !in base && !donor[it].isNullOrBlank() }.associateWith { donor.getValue(it) }
         val missing = DONOR_VENDOR_PROPS.filter { it !in base && donor[it].isNullOrBlank() }
         if (missing.isNotEmpty()) log(tr("wlasciwosci: brak ${missing.joinToString()} w vendorze bazy i dawcy - Android uzyje domyslnych (siec: tylko 3G/2G - zmien tryb sieci w Ustawieniach)",
-            "props: ${missing.joinToString()} missing in base and donor vendor - Android defaults apply (network: 3G/2G only - change network type in Settings)"))
+            "props: ${missing.joinToString()} missing in base and donor vendor - Android defaults apply (network: 3G/2G only - change network type in Settings)",
+            "props: ${missing.joinToString()} нет в vendor базы и донора - действуют значения Android по умолчанию (сеть: только 3G/2G - смените тип сети в Настройках)"))
         if (add.isEmpty()) return
-        if (fsType(vendor) != "erofs") { log(tr("wlasciwosci: vendor bazy nie jest EROFS - nie dopisuje ${add.keys.joinToString()}", "props: base vendor is not EROFS - not adding ${add.keys.joinToString()}")); return }
+        if (fsType(vendor) != "erofs") { log(tr("wlasciwosci: vendor bazy nie jest EROFS - nie dopisuje ${add.keys.joinToString()}", "props: base vendor is not EROFS - not adding ${add.keys.joinToString()}", "props: vendor базы не EROFS - не добавляю ${add.keys.joinToString()}")); return }
         val path = listOf("build.prop", "etc/build.prop").first { p -> try { imgCat(vendor, p) != null } catch (_: Exception) { false } }
         val old = String(imgCat(vendor, path)!!)
         val text = old.trimEnd('\n') + "\n\n# Franken: z vendora dawcy AOSP (vendor ColorOS ich nie ma)\n" + add.entries.joinToString("") { (k, v) -> "$k=$v\n" }
@@ -772,7 +806,8 @@ class Franken(
         checkImage(out)
         chosen["vendor"] = out
         log(tr("wlasciwosci: vendor/$path + ${add.entries.joinToString { "${it.key}=${it.value}" }} (bez tego karta SIM tylko na 3G/2G)",
-            "props: vendor/$path + ${add.entries.joinToString { "${it.key}=${it.value}" }} (otherwise the SIM stays on 3G/2G)"))
+            "props: vendor/$path + ${add.entries.joinToString { "${it.key}=${it.value}" }} (otherwise the SIM stays on 3G/2G)",
+            "props: vendor/$path + ${add.entries.joinToString { "${it.key}=${it.value}" }} (иначе SIM остаётся на 3G/2G)"))
     }
 
     /**
@@ -792,9 +827,9 @@ class Franken(
         val odm = chosen["odm"] ?: return
         fun has(img: File, p: String) = try { imgCat(img, p) != null } catch (_: Exception) { false }
         if (!has(vendor, "bin/hw/vendor.qti.hardware.lights.service") || !has(odm, "etc/misc/oplusLights.xml")) return
-        step(tr("diody: tylne diody Oplusa", "LEDs: Oplus rear LEDs"))
+        step(tr("diody: tylne diody Oplusa", "LEDs: Oplus rear LEDs", "светодиоды: задние светодиоды Oplus"))
         if (fsType(odm) != "erofs") {
-            log(tr("diody: odm bazy nie jest EROFS - nie wylaczam tylnych diod", "LEDs: base odm is not EROFS - rear LEDs left as is"))
+            log(tr("diody: odm bazy nie jest EROFS - nie wylaczam tylnych diod", "LEDs: base odm is not EROFS - rear LEDs left as is", "светодиоды: odm базы не EROFS - задние светодиоды без изменений"))
             return
         }
         val path = "etc/ueventd.rc"
@@ -822,7 +857,8 @@ class Franken(
         checkImage(out)
         chosen["odm"] = out
         log(tr("diody: odm/$path ${if (old != null) "+ wpisy" else "(nowy)"} - tylne diody wylaczone (brightness/trigger/effectdata/l_type tylko do odczytu). Bez tego Lights HAL Oplusa zapala je przy kazdym dotyku i juz nie gasi",
-            "LEDs: odm/$path ${if (old != null) "+ entries" else "(new)"} - rear LEDs off (brightness/trigger/effectdata/l_type read-only). Otherwise the Oplus Lights HAL turns them on at every touch and never off"))
+            "LEDs: odm/$path ${if (old != null) "+ entries" else "(new)"} - rear LEDs off (brightness/trigger/effectdata/l_type read-only). Otherwise the Oplus Lights HAL turns them on at every touch and never off",
+            "светодиоды: odm/$path ${if (old != null) "+ записи" else "(новый)"} - задние светодиоды выключены (brightness/trigger/effectdata/l_type только для чтения). Иначе HAL Oplus Lights включает их при каждом касании и никогда не выключает"))
     }
 
     /**
@@ -842,10 +878,10 @@ class Franken(
         val names = imgList(vendor, "etc/displayconfig") ?: return
         val ids = names.mapNotNull { n -> Regex("""display_id_(\d+)\.xml""").matchEntire(n)?.groupValues?.get(1)?.toLongOrNull()?.let { n to it } }
         if (ids.isEmpty()) return
-        step(tr("automatyczna jasnosc: czujnik swiatla Oplusa", "auto brightness: Oplus light sensor"))
+        step(tr("automatyczna jasnosc: czujnik swiatla Oplusa", "auto brightness: Oplus light sensor", "автояркость: датчик освещённости Oplus"))
         val port = ids.groupingBy { (it.second and 0xFF).toInt() }.eachCount().maxByOrNull { it.value }!!.key
         val name = "display_port_$port.xml"
-        if (name in names) { log(tr("automatyczna jasnosc: vendor ma juz etc/displayconfig/$name - bez zmian", "auto brightness: vendor already has etc/displayconfig/$name - unchanged")); return }
+        if (name in names) { log(tr("automatyczna jasnosc: vendor ma juz etc/displayconfig/$name - bez zmian", "auto brightness: vendor already has etc/displayconfig/$name - unchanged", "автояркость: в vendor уже есть etc/displayconfig/$name - без изменений")); return }
         var src: String? = null
         var map: String? = null
         for ((n, _) in ids) {
@@ -854,7 +890,7 @@ class Franken(
             src = n
             break
         }
-        if (map == null || src == null) { log(tr("automatyczna jasnosc: brak mapy jasnosci w plikach displayconfig ColorOS - pomijam", "auto brightness: no brightness map in ColorOS displayconfig files - skipped")); return }
+        if (map == null || src == null) { log(tr("automatyczna jasnosc: brak mapy jasnosci w plikach displayconfig ColorOS - pomijam", "auto brightness: no brightness map in ColorOS displayconfig files - skipped", "автояркость: в файлах displayconfig ColorOS нет карты яркости - пропущено")); return }
         val prop = listOf("vendor", "odm", "my_product").firstOrNull { readProps(chosen[it], listOf("build.prop", "etc/build.prop"))["ro.vendor.oplus.sensor.high_pwm_rgb"] == "true" }
         val xml = """<?xml version="1.0" encoding="utf-8"?>
 <!-- Franken: automatyczna jasnosc pod systemem AOSP - czujnik swiatla Oplusa (tcs3720 High_pwm Light) i mapa jasnosci
@@ -879,7 +915,10 @@ class Franken(
                 (if (prop != null) "; ro.vendor.oplus.sensor.high_pwm_rgb=true w $prop" else ""),
             "auto brightness: vendor/etc/displayconfig/$name (display port $port) - sensor $LIGHT_SENSOR_TYPE and brightness map from $src " +
                 "(${Regex("<point>").findAll(map).count()} points); without it the AOSP system has no light sensor" +
-                (if (prop != null) "; ro.vendor.oplus.sensor.high_pwm_rgb=true in $prop" else "")))
+                (if (prop != null) "; ro.vendor.oplus.sensor.high_pwm_rgb=true in $prop" else ""),
+            "автояркость: vendor/etc/displayconfig/$name (порт дисплея $port) - датчик $LIGHT_SENSOR_TYPE и карта яркости из $src " +
+                "(${Regex("<point>").findAll(map).count()} точек); без этого у системы AOSP нет датчика освещённости" +
+                (if (prop != null) "; ro.vendor.oplus.sensor.high_pwm_rgb=true в $prop" else "")))
     }
 
     /**
@@ -1020,26 +1059,31 @@ class Franken(
         val fpLoc = model?.let { FpHal.LOCATIONS[it] }
         if (fpLoc == null && chosen["odm"]?.let { img -> try { imgCat(img, FpHal.PATH) != null } catch (_: Exception) { false } } == true)
             log(tr("odcisk palca: model bazy ${model ?: "?"} - nie znam polozenia czytnika, bez ikony na ekranie (Android widzi czytnik boczny)",
-                "fingerprint: base model ${model ?: "?"} - sensor location unknown, no on-screen icon (Android sees a side sensor)"))
+                "fingerprint: base model ${model ?: "?"} - sensor location unknown, no on-screen icon (Android sees a side sensor)",
+                "отпечаток: модель базы ${model ?: "?"} - расположение сенсора неизвестно, значка на экране нет (Android видит боковой сенсор)"))
 
         data class Fix(val part: String, val path: String, val what: String, val make: (ByteArray) -> List<Pair<Int, ByteArray>>?)
         val fixes = listOf(
             Fix("system_ext", "lib64/libcsextimpl.so",
                 tr("aparat OnePlus: transakcja preOpenCamera (10014) wylaczona - zamiennik w cameraserver DerpFesta powodowal SIGBUS przy kolejnym uruchomieniu aparatu",
-                    "OnePlus camera: preOpenCamera transaction (10014) disabled - the DerpFest cameraserver shim caused SIGBUS on the next camera launch"),
+                    "OnePlus camera: preOpenCamera transaction (10014) disabled - the DerpFest cameraserver shim caused SIGBUS on the next camera launch",
+                    "камера OnePlus: транзакция preOpenCamera (10014) отключена - шим cameraserver DerpFest вызывал SIGBUS при следующем запуске камеры"),
                 ::csextPreOpen),
             Fix("vendor", "lib64/libqcrilNr.so",
                 tr("SMS przychodzace: qcril bez \"power-on optimization\" (poweron_opt) - z nia SMS-y czekaly w buforze na \"UI ready\", ktore wysyla tylko ColorOS",
-                    "incoming SMS: qcril without \"power-on optimization\" (poweron_opt) - with it SMS waited in a buffer for \"UI ready\", which only ColorOS sends"),
+                    "incoming SMS: qcril without \"power-on optimization\" (poweron_opt) - with it SMS waited in a buffer for \"UI ready\", which only ColorOS sends",
+                    "входящие SMS: qcril без «оптимизации включения» (poweron_opt) - с ней SMS ждали в буфере сигнала «UI готов», который отправляет только ColorOS"),
                 ::qcrilPowerOpt),
             Fix("odm", FpHal.PATH,
                 tr("odcisk palca: dodawanie odcisku - HAL Oplusa odrzucal kazdy dotyk przy rejestracji (\"Mocno nacisnij czytnik\" = TOO_FAST, w kolejce czekalo juz \"palec podniesiony\" z panelu); teraz jak przy odblokowaniu, bez tego sprawdzenia",
-                    "fingerprint: enrolment - the Oplus HAL rejected every touch while enrolling (\"Press firmly on the sensor\" = TOO_FAST, a \"finger up\" from the touch panel was already queued); now like unlocking, without that check"),
+                    "fingerprint: enrolment - the Oplus HAL rejected every touch while enrolling (\"Press firmly on the sensor\" = TOO_FAST, a \"finger up\" from the touch panel was already queued); now like unlocking, without that check",
+                    "отпечаток: регистрация - HAL Oplus отклонял каждое касание при регистрации («Плотнее прижмите палец к сканеру» = TOO_FAST, «палец поднят» от сенсорной панели уже стоял в очереди); теперь как при разблокировке, без этой проверки"),
                 FpHal::enrollTooFast),
         ) + listOfNotNull(fpLoc?.let { l ->
             Fix("odm", FpHal.PATH,
                 tr("odcisk palca: ikona czytnika na ekranie - HAL podawal Androidowi czytnik boczny (POWER_BUTTON) bez polozenia; teraz pod ekranem (ultradzwiekowy), x=${l[0]} y=${l[1]} promien ${l[2]} ($model)",
-                    "fingerprint: on-screen sensor icon - the HAL reported a side sensor (POWER_BUTTON) without a location; now under-display (ultrasonic), x=${l[0]} y=${l[1]} radius ${l[2]} ($model)"),
+                    "fingerprint: on-screen sensor icon - the HAL reported a side sensor (POWER_BUTTON) without a location; now under-display (ultrasonic), x=${l[0]} y=${l[1]} radius ${l[2]} ($model)",
+                    "отпечаток: значок сенсора на экране - HAL сообщал о боковом сенсоре (POWER_BUTTON) без расположения; теперь подэкранный (ультразвуковой), x=${l[0]} y=${l[1]} радиус ${l[2]} ($model)"),
                 { d -> FpHal.udfpsProps(d, l) })
         })
 
@@ -1053,14 +1097,14 @@ class Franken(
             val img = chosen.getValue(n)
             val data = imgCat(img, path) ?: continue
             val patches = f.make(data)
-            if (patches == null) { log(tr("biblioteki: $path - kod nie pasuje do wzorca (inna wersja), pomijam: ${f.what}", "libraries: $path - code does not match (other version), skipped: ${f.what}")); continue }
+            if (patches == null) { log(tr("biblioteki: $path - kod nie pasuje do wzorca (inna wersja), pomijam: ${f.what}", "libraries: $path - code does not match (other version), skipped: ${f.what}", "библиотеки: $path - код не совпадает (другая версия), пропущено: ${f.what}")); continue }
             if (patches.isEmpty()) continue
             val out = File(outSys, "$n.img")
             when (fsType(img)) {
                 "ext4" -> {
                     if (img.canonicalPath != out.canonicalPath) copyImage(img, out)
                     val offs = Ext4Reader(out).use { r -> patches.map { (o, b) -> r.physicalOffset(path, o.toLong()) to b } }
-                    if (offs.any { it.first == null }) { log(tr("biblioteki: $path - nie znaleziono danych w obrazie, pomijam", "libraries: $path - data not found in image, skipped")); continue }
+                    if (offs.any { it.first == null }) { log(tr("biblioteki: $path - nie znaleziono danych w obrazie, pomijam", "libraries: $path - data not found in image, skipped", "библиотеки: $path - данные не найдены в образе, пропущено")); continue }
                     java.io.RandomAccessFile(out, "rw").use { raf -> for ((o, b) in offs) { raf.seek(o!!); raf.write(b) } }
                 }
                 "erofs" -> {
@@ -1073,9 +1117,9 @@ class Franken(
             }
             val check = imgCat(out, path)
             if (check == null || patches.any { (o, b) -> !check.copyOfRange(o, o + b.size).contentEquals(b) } || check.size != data.size)
-                throw IOException(tr("biblioteki: $path - poprawka sie nie zapisala", "libraries: $path - patch was not written"))
+                throw IOException(tr("biblioteki: $path - poprawka sie nie zapisala", "libraries: $path - patch was not written", "библиотеки: $path - патч не записан"))
             chosen[n] = out
-            log(tr("biblioteki: $n/${f.path} - ${f.what}", "libraries: $n/${f.path} - ${f.what}"))
+            log(tr("biblioteki: $n/${f.path} - ${f.what}", "libraries: $n/${f.path} - ${f.what}", "библиотеки: $n/${f.path} - ${f.what}"))
         }
     }
 
@@ -1101,9 +1145,9 @@ class Franken(
             val img = chosen[part] ?: continue
             val donor = imgList(dimg, "overlay")?.filter { it.endsWith(".apk") }.orEmpty()
             if (donor.isEmpty()) continue
-            if (fsType(img) != "erofs") { log(tr("nakladki: $part bazy nie jest EROFS - pomijam", "overlays: base $part is not EROFS - skipping")); continue }
+            if (fsType(img) != "erofs") { log(tr("nakladki: $part bazy nie jest EROFS - pomijam", "overlays: base $part is not EROFS - skipping", "оверлеи: $part базы не EROFS - пропускаю")); continue }
             val base = imgList(img, "overlay")?.toSet()
-            if (base == null && (tpl.first == null || tpl.second == null)) { log(tr("nakladki: brak $part/overlay w bazie i wzoru z vendora - pomijam", "overlays: no $part/overlay in base and no vendor template - skipping")); continue }
+            if (base == null && (tpl.first == null || tpl.second == null)) { log(tr("nakladki: brak $part/overlay w bazie i wzoru z vendora - pomijam", "overlays: no $part/overlay in base and no vendor template - skipping", "оверлеи: нет $part/overlay в базе и нет шаблона vendor - пропускаю")); continue }
             val add = LinkedHashMap<String, ByteArray>()
             for (n in donor.sorted()) {
                 if (base != null && n in base) continue
@@ -1111,7 +1155,7 @@ class Franken(
                 if (data.size < 4 || data[0] != 'P'.code.toByte() || data[1] != 'K'.code.toByte()) continue
                 add[n] = data
             }
-            if (add.isEmpty()) { log(tr("nakladki: $part bazy ma juz wszystkie nakladki dawcy (${donor.size})", "overlays: base $part already has all donor overlays (${donor.size})")); continue }
+            if (add.isEmpty()) { log(tr("nakladki: $part bazy ma juz wszystkie nakladki dawcy (${donor.size})", "overlays: base $part already has all donor overlays (${donor.size})", "оверлеи: в $part базы уже есть все оверлеи донора (${donor.size})")); continue }
             val out = File(outSys, "$part.img")
             if (img.canonicalPath != out.canonicalPath) copyImage(img, out)
             ErofsPatcher(out).use { p ->
@@ -1122,7 +1166,8 @@ class Franken(
             checkImage(out)
             chosen[part] = out
             log(tr("nakladki: $part/overlay + ${add.size} z dawcy (${add.keys.joinToString { it.removeSuffix(".apk") }})",
-                "overlays: $part/overlay + ${add.size} from donor (${add.keys.joinToString { it.removeSuffix(".apk") }})"))
+                "overlays: $part/overlay + ${add.size} from donor (${add.keys.joinToString { it.removeSuffix(".apk") }})",
+                "оверлеи: $part/overlay + ${add.size} от донора (${add.keys.joinToString { it.removeSuffix(".apk") }})"))
         }
     }
 
@@ -1142,8 +1187,8 @@ class Franken(
     private fun secilc(files: List<File>, dir: File): String? {
         // wlasny (jniLibs, wykonywalny dla aplikacji), potem systemowy (zwykle zablokowany: error=13)
         val bin = tools.secilc?.takeIf { it.canExecute() } ?: File(SECILC).takeIf { it.isFile }
-            ?: throw IOException(tr("brak secilc (libsecilc.so i $SECILC)", "no secilc (libsecilc.so and $SECILC)"))
-        secilcUsed = if (bin == tools.secilc) tr("secilc aplikacji", "app secilc") else bin.path
+            ?: throw IOException(tr("brak secilc (libsecilc.so i $SECILC)", "no secilc (libsecilc.so and $SECILC)", "нет secilc (libsecilc.so и $SECILC)"))
+        secilcUsed = if (bin == tools.secilc) tr("secilc aplikacji", "app secilc", "secilc приложения") else bin.path
         val out = File(dir, "policy.out")
         val cmd = listOf(bin.path, files[0].absolutePath, "-m", "-M", "true", "-G", "-N", "-c", "30", files[1].absolutePath, "-o", out.absolutePath, "-f", "/dev/null") +
             files.drop(2).map { it.absolutePath }
@@ -1174,20 +1219,20 @@ class Franken(
     // =====================================================================================
 
     private fun addRingtones(productImg: File, myProductRoot: File, out: File): File? {
-        step(tr("dzwonki", "ringtones"))
+        step(tr("dzwonki", "ringtones", "рингтоны"))
         // zrodla po kolei: my_product dawcy, potem my_product bazy (np. OPPO nie ma haptic_ringtone)
         val roots = listOf(myProductRoot, File(work, "base_my_product")).filter { it.isDirectory }
         val plan = LinkedHashMap<String, File>()
         var srcName = ""
         for (root in roots) {
-            ringtonePlan(root).takeIf { it.isNotEmpty() }?.let { plan.putAll(it); srcName = if (root == myProductRoot) tr("dawcy", "donor") else tr("bazy", "base"); }
+            ringtonePlan(root).takeIf { it.isNotEmpty() }?.let { plan.putAll(it); srcName = if (root == myProductRoot) tr("dawcy", "donor", "донора") else tr("bazy", "base", "базы"); }
             if (plan.isNotEmpty()) break
         }
-        if (plan.isEmpty()) { log(tr("dzwonki: brak plikow dzwonkow w my_product dawcy i bazy - pomijam", "ringtones: no ringtone files in donor or base my_product - skipping")); return null }
+        if (plan.isEmpty()) { log(tr("dzwonki: brak plikow dzwonkow w my_product dawcy i bazy - pomijam", "ringtones: no ringtone files in donor or base my_product - skipping", "рингтоны: нет файлов рингтонов в my_product донора и базы - пропускаю")); return null }
         val nRing = plan.keys.count { it.startsWith("media/audio/ringtones/") }
         val nNotif = plan.keys.count { it.startsWith("media/audio/notifications/") }
         val todo = ErofsPatcher(productImg, readOnly = true).use { p -> plan.filterKeys { !p.exists(it) } }
-        if (todo.isEmpty()) { log(tr("dzwonki: product ma juz wszystkie pliki - bez zmian", "ringtones: product already has all files - unchanged")); return null }
+        if (todo.isEmpty()) { log(tr("dzwonki: product ma juz wszystkie pliki - bez zmian", "ringtones: product already has all files - unchanged", "рингтоны: в product уже есть все файлы - без изменений")); return null }
         copyImage(productImg, out)
         ErofsPatcher(out).use { p ->
             fun ensureDir(path: String) {
@@ -1205,7 +1250,7 @@ class Franken(
             }
             p.commit()
         }
-        log(tr("dzwonki: dodano ${todo.size} plikow z my_product $srcName (dzwonki: $nRing, powiadomienia: $nNotif)", "ringtones: added ${todo.size} files from $srcName my_product (ringtones: $nRing, notifications: $nNotif)"))
+        log(tr("dzwonki: dodano ${todo.size} plikow z my_product $srcName (dzwonki: $nRing, powiadomienia: $nNotif)", "ringtones: added ${todo.size} files from $srcName my_product (ringtones: $nRing, notifications: $nNotif)", "рингтоны: добавлено ${todo.size} файлов из my_product $srcName (рингтоны: $nRing, уведомления: $nNotif)"))
         checkImage(out)
         return out
     }
@@ -1238,13 +1283,13 @@ class Franken(
 
     /** my_product/lib64 i lib dawcy -> product/lib64 i lib (jak nakladka lowerdir=/my_product/lib64:/product/lib64). */
     private fun addProductLibs(productImg: File, myProductRoot: File, out: File): File? {
-        step(tr("biblioteki my_product", "my_product libraries"))
+        step(tr("biblioteki my_product", "my_product libraries", "библиотеки my_product"))
         val plan = LinkedHashMap<String, File>()
         for (d in listOf("lib64", "lib")) {
             File(myProductRoot, d).listFiles { f -> f.name.endsWith(".so") && !java.nio.file.Files.isSymbolicLink(f.toPath()) && f.isFile }.orEmpty()
                 .sortedBy { it.name }.forEach { plan["$d/${it.name}"] = it }
         }
-        if (plan.isEmpty()) { log(tr("biblioteki: my_product nie ma lib64 - pomijam", "libraries: my_product has no lib64 - skipping")); return null }
+        if (plan.isEmpty()) { log(tr("biblioteki: my_product nie ma lib64 - pomijam", "libraries: my_product has no lib64 - skipping", "библиотеки: в my_product нет lib64 - пропускаю")); return null }
         if (productImg.canonicalPath != out.canonicalPath) copyImage(productImg, out)
         var added = 0; var replaced = 0; var bytes = 0L
         ErofsPatcher(out).use { p ->
@@ -1260,7 +1305,8 @@ class Franken(
             p.commit()
         }
         log(tr("biblioteki: my_product/lib64 -> product/lib64: dodano $added, podmieniono $replaced (${bytes / (1 shl 20)} MB) - Aparat i efekty dawcy",
-            "libraries: my_product/lib64 -> product/lib64: added $added, replaced $replaced (${bytes / (1 shl 20)} MB) - donor Camera and effects"))
+            "libraries: my_product/lib64 -> product/lib64: added $added, replaced $replaced (${bytes / (1 shl 20)} MB) - donor Camera and effects",
+            "библиотеки: my_product/lib64 -> product/lib64: добавлено $added, заменено $replaced (${bytes / (1 shl 20)} МБ) - Камера и эффекты донора"))
         checkImage(out)
         return out
     }
@@ -1274,10 +1320,11 @@ class Franken(
         val types = fstabTypes["/product"]
         if (types == null || "erofs" !in types) {
             log(tr("product: ext4 - fstab bazy montuje /product jako ${types?.joinToString() ?: "(brak wpisu)"}, nie erofs - zostaje ext4",
-                "product: ext4 - the base fstab mounts /product as ${types?.joinToString() ?: "(no entry)"}, not erofs - kept as ext4"))
+                "product: ext4 - the base fstab mounts /product as ${types?.joinToString() ?: "(no entry)"}, not erofs - kept as ext4",
+                "product: ext4 - fstab базы монтирует /product как ${types?.joinToString() ?: "(нет записи)"}, не erofs - остаётся ext4"))
             return null
         }
-        step(tr("product: ext4 -> EROFS", "product: ext4 -> EROFS"))
+        step(tr("product: ext4 -> EROFS", "product: ext4 -> EROFS", "product: ext4 -> EROFS"))
         val out = File(outSys, "product.img")
         val t0 = System.currentTimeMillis()
         return try {
@@ -1286,11 +1333,13 @@ class Franken(
             log(tr("product: ext4 -> EROFS (${s.entries} wpisow, ${s.bytes / (1 shl 20)} MB danych; obraz ${src.length() / (1 shl 20)} -> ${out.length() / (1 shl 20)} MB; " +
                     "${(System.currentTimeMillis() - t0) / 1000} s) - kazdy wpis zgodny ze zrodlem (tryb, wlasciciel, etykieta SELinux, dane CRC32); fstab bazy montuje /product jako ${types.joinToString()}",
                 "product: ext4 -> EROFS (${s.entries} entries, ${s.bytes / (1 shl 20)} MB of data; image ${src.length() / (1 shl 20)} -> ${out.length() / (1 shl 20)} MB; " +
-                    "${(System.currentTimeMillis() - t0) / 1000} s) - every entry matches the source (mode, owner, SELinux label, data CRC32); the base fstab mounts /product as ${types.joinToString()}"))
+                    "${(System.currentTimeMillis() - t0) / 1000} s) - every entry matches the source (mode, owner, SELinux label, data CRC32); the base fstab mounts /product as ${types.joinToString()}",
+                "product: ext4 -> EROFS (${s.entries} записей, ${s.bytes / (1 shl 20)} МБ данных; образ ${src.length() / (1 shl 20)} -> ${out.length() / (1 shl 20)} МБ; " +
+                    "${(System.currentTimeMillis() - t0) / 1000} с) - каждая запись совпадает с исходной (режим, владелец, метка SELinux, CRC32 данных); fstab базы монтирует /product как ${types.joinToString()}"))
             out
         } catch (e: Exception) {
             out.delete()
-            log(tr("product: ext4 -> EROFS nie wyszlo (${e.message}) - zostaje ext4 dawcy", "product: ext4 -> EROFS failed (${e.message}) - donor ext4 kept"))
+            log(tr("product: ext4 -> EROFS nie wyszlo (${e.message}) - zostaje ext4 dawcy", "product: ext4 -> EROFS failed (${e.message}) - donor ext4 kept", "product: ошибка ext4 -> EROFS (${e.message}) - оставлен ext4 донора"))
             null
         }
     }
@@ -1303,7 +1352,7 @@ class Franken(
      * baterii (zadanie po zmianie przelacznika nie czeka) i niezatrzymana od pierwszego startu (zdarzenia startu systemu).
      */
     private fun embedApp(productImg: File, apk: File, out: File, dt2w: Boolean = false): File? {
-        step(tr("Franken Flasher -> aplikacja systemowa", "Franken Flasher -> system app"))
+        step(tr("Franken Flasher -> aplikacja systemowa", "Franken Flasher -> system app", "Franken Flasher -> системное приложение"))
         val pkg = "pl.luki.frankenflasher"
         val libs = LinkedHashMap<String, ByteArray>()
         java.util.zip.ZipFile(apk).use { z ->
@@ -1366,11 +1415,14 @@ class Franken(
             p.commit()
         }
         log(tr("Franken Flasher wbudowany w product/priv-app (${apk.length() / 1024} KB, bibliotek: ${libs.size}) - restart do recovery/bootloader/fastbootd bez roota",
-            "Franken Flasher embedded in product/priv-app (${apk.length() / 1024} KB, libraries: ${libs.size}) - reboot to recovery/bootloader/fastbootd without root"))
+            "Franken Flasher embedded in product/priv-app (${apk.length() / 1024} KB, libraries: ${libs.size}) - reboot to recovery/bootloader/fastbootd without root",
+            "Franken Flasher встроен в product/priv-app (${apk.length() / 1024} КБ, библиотек: ${libs.size}) - перезагрузка в recovery/bootloader/fastbootd без root"))
         if (dt2w) log(tr("dotknij dwukrotnie: product/usr/keylayout/touchpanel.kl (KEY_F4 -> WAKEUP), etc/franken.prop (dt2w=1), etc/sysconfig/franken-flasher.xml - " +
                 "wbudowany Franken Flasher wlacza gest w panelu przy starcie i po kazdej zmianie przelacznika w Ustawieniach",
             "double tap to wake: product/usr/keylayout/touchpanel.kl (KEY_F4 -> WAKEUP), etc/franken.prop (dt2w=1), etc/sysconfig/franken-flasher.xml - " +
-                "the embedded Franken Flasher enables the panel gesture at boot and on every change of the switch in Settings"))
+                "the embedded Franken Flasher enables the panel gesture at boot and on every change of the switch in Settings",
+            "двойное касание для пробуждения: product/usr/keylayout/touchpanel.kl (KEY_F4 -> WAKEUP), etc/franken.prop (dt2w=1), etc/sysconfig/franken-flasher.xml - " +
+                "встроенный Franken Flasher включает жест панели при загрузке и при каждом изменении переключателя в Настройках"))
         checkImage(out)
         return out
     }
@@ -1391,7 +1443,7 @@ class Franken(
                 }
             }
         }
-        log(tr("my_manifest: klucze wersji z dawcy: ", "my_manifest: version keys from donor: ") + (donorProps.keys.sorted().joinToString().ifEmpty { tr("(brak)", "(none)") }))
+        log(tr("my_manifest: klucze wersji z dawcy: ", "my_manifest: version keys from donor: ", "my_manifest: ключи версии от донора: ") + (donorProps.keys.sorted().joinToString().ifEmpty { tr("(brak)", "(none)", "(нет)") }))
         if (donorProps.isEmpty()) return null
         val edits = LinkedHashMap<String, String>()
         catAll(baseImg, "build.prop").forEach { (rel, b) ->
@@ -1409,13 +1461,13 @@ class Franken(
             }
             if (changed) edits[rel] = lines.joinToString("\n") + "\n"
         }
-        if (edits.isEmpty()) { log(tr("my_manifest: bez zmian", "my_manifest: unchanged")); return null }
+        if (edits.isEmpty()) { log(tr("my_manifest: bez zmian", "my_manifest: unchanged", "my_manifest: без изменений")); return null }
         copyImage(baseImg, out)
         ErofsPatcher(out).use { p ->
             edits.forEach { (rel, txt) -> p.putFile(rel, txt.toByteArray()) }
             p.commit()
         }
-        log(tr("my_manifest: wersja z dawcy w ${edits.keys.joinToString()}", "my_manifest: donor version in ${edits.keys.joinToString()}"))
+        log(tr("my_manifest: wersja z dawcy w ${edits.keys.joinToString()}", "my_manifest: donor version in ${edits.keys.joinToString()}", "my_manifest: версия донора в ${edits.keys.joinToString()}"))
         checkImage(out)
         return out
     }
@@ -1445,15 +1497,15 @@ class Franken(
     }
 
     private fun patchOdmIdentity(baseImg: File, donorImg: File, out: File): File? {
-        step(tr("odm: tozsamosc", "odm: identity"))
+        step(tr("odm: tozsamosc", "odm: identity", "odm: идентификация устройства"))
         val baseFiles = catAll(baseImg, "build.prop")
         val bp = props(baseFiles); val dp = props(catAll(donorImg, "build.prop"))
         fun pick(m: Map<String, String>, what: String) =
             m["ro.product.odm.$what"] ?: m["ro.product.vendor.$what"] ?: m["ro.product.$what"]
         val dMan = pick(dp, "manufacturer"); val dBrand = pick(dp, "brand")
         val bMan = pick(bp, "manufacturer"); val bBrand = pick(bp, "brand")
-        if (dMan == null || dBrand == null) { log(tr("odm: brak manufacturer/brand u dawcy - pomijam", "odm: no manufacturer/brand in donor - skipping")); return null }
-        if (dMan == bMan && dBrand == bBrand) { log(tr("odm: producent/marka zgodne ($bMan/$bBrand) - bez zmian", "odm: manufacturer/brand match ($bMan/$bBrand) - unchanged")); return null }
+        if (dMan == null || dBrand == null) { log(tr("odm: brak manufacturer/brand u dawcy - pomijam", "odm: no manufacturer/brand in donor - skipping", "odm: у донора нет производителя/бренда - пропускаю")); return null }
+        if (dMan == bMan && dBrand == bBrand) { log(tr("odm: producent/marka zgodne ($bMan/$bBrand) - bez zmian", "odm: manufacturer/brand match ($bMan/$bBrand) - unchanged", "odm: производитель/бренд совпадают ($bMan/$bBrand) - без изменений")); return null }
         log("odm: manufacturer '$bMan'->'$dMan', brand '$bBrand'->'$dBrand'")
         val edits = LinkedHashMap<String, String>()
         baseFiles.forEach { (rel, b) ->
@@ -1510,10 +1562,10 @@ class Franken(
             for (pkg in APP_V2_ENABLE) nt = Regex("""<disable(\s+pkg="${Regex.escape(pkg)}"[^>]*?)/>""").replace(nt, "<enable$1/>")
             if (nt != txt) edits[rel] = nt
         }
-        if (edits.isEmpty()) { log(tr("app_v2: ${src.name} - nic do odblokowania", "app_v2: ${src.name} - nothing to unlock")); return null }
+        if (edits.isEmpty()) { log(tr("app_v2: ${src.name} - nic do odblokowania", "app_v2: ${src.name} - nothing to unlock", "app_v2: ${src.name} - нечего разблокировать")); return null }
         copyImage(src, out)
         ErofsPatcher(out).use { p -> edits.forEach { (rel, txt) -> p.putFile(rel, txt.toByteArray()) }; p.commit() }
-        log(tr("app_v2: ${src.name} - odblokowano pakiety w ${edits.keys.joinToString()}", "app_v2: ${src.name} - packages unlocked in ${edits.keys.joinToString()}"))
+        log(tr("app_v2: ${src.name} - odblokowano pakiety w ${edits.keys.joinToString()}", "app_v2: ${src.name} - packages unlocked in ${edits.keys.joinToString()}", "app_v2: ${src.name} - пакеты разблокированы в ${edits.keys.joinToString()}"))
         checkImage(out)
         return out
     }
@@ -1526,7 +1578,7 @@ class Franken(
      *  - my_stock etc/extension/com.oplus.app-features.xml: - bloki hide_call_record_mcc i support_call_record_prompt_mcc
      */
     private fun enableCallRecording(name: String, src: File, out: File): File? {
-        step(tr("nagrywanie rozmow: $name", "call recording: $name"))
+        step(tr("nagrywanie rozmow: $name", "call recording: $name", "запись звонков: $name"))
         val target = when (name) {
             "my_product" -> "appfeature.country.dynamic_features.xml"
             else -> "com.oplus.app-features.xml"
@@ -1538,17 +1590,17 @@ class Franken(
             val nt = callRecordingEdit(name, txt)
             if (nt != txt) edits[rel] = nt
         }
-        if (edits.isEmpty()) { log(tr("nagrywanie rozmow: $name - bez zmian (brak blokad)", "call recording: $name - unchanged (no blocks)")); return null }
+        if (edits.isEmpty()) { log(tr("nagrywanie rozmow: $name - bez zmian (brak blokad)", "call recording: $name - unchanged (no blocks)", "запись звонков: $name - без изменений (нет блокировок)")); return null }
         if (src.canonicalPath != out.canonicalPath) copyImage(src, out)
         ErofsPatcher(out).use { p -> edits.forEach { (rel, txt) -> p.putFile(rel, txt.toByteArray()) }; p.commit() }
-        log(tr("nagrywanie rozmow: $name - ${edits.keys.joinToString()}", "call recording: $name - ${edits.keys.joinToString()}"))
+        log(tr("nagrywanie rozmow: $name - ${edits.keys.joinToString()}", "call recording: $name - ${edits.keys.joinToString()}", "запись звонков: $name - ${edits.keys.joinToString()}"))
         checkImage(out)
         return out
     }
 
     private fun checkImage(img: File) {
         val rc = tools.check(img)
-        if (rc != 0) throw IOException(tr("fsck.erofs ${img.name}: kod $rc - obraz niepoprawny, przerwano", "fsck.erofs ${img.name}: code $rc - invalid image, aborted"))
+        if (rc != 0) throw IOException(tr("fsck.erofs ${img.name}: kod $rc - obraz niepoprawny, przerwano", "fsck.erofs ${img.name}: code $rc - invalid image, aborted", "fsck.erofs ${img.name}: код $rc - образ некорректен, прервано"))
         log("fsck ${img.name}: OK")
     }
 
@@ -1583,7 +1635,7 @@ class Franken(
             for (part in parts) {
                 cur = if (cur.isEmpty()) part else "$cur/$part"
                 if (!p.exists(cur)) {
-                    val t = baseP.templateOf(cur) ?: throw IOException(tr("$label: brak katalogu $cur w bazie i dawcy", "$label: directory $cur missing in base and donor"))
+                    val t = baseP.templateOf(cur) ?: throw IOException(tr("$label: brak katalogu $cur w bazie i dawcy", "$label: directory $cur missing in base and donor", "$label: каталог $cur отсутствует в базе и доноре"))
                     p.mkdir(cur, t)
                 }
             }

@@ -40,7 +40,7 @@ class Debloat(private val log: (String) -> Unit, private val check: ((File) -> I
                         }
                     }
                 }
-            } catch (e: Exception) { log(tr("debloat: pomijam $img (${e.message})", "debloat: skipping $img (${e.message})")) }
+            } catch (e: Exception) { log(tr("debloat: pomijam $img (${e.message})", "debloat: skipping $img (${e.message})", "debloat: пропускаю $img (${e.message})")) }
         }
         if (pkgOf != null) {
             val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
@@ -50,7 +50,8 @@ class Debloat(private val log: (String) -> Unit, private val check: ((File) -> I
                 }.forEach { it.get() }
             } finally { pool.shutdownNow() }
             log(tr("debloat: nazwy pakietow odczytane dla ${out.count { it.pkg != null }} z ${out.size} aplikacji",
-                "debloat: package names read for ${out.count { it.pkg != null }} of ${out.size} apps"))
+                "debloat: package names read for ${out.count { it.pkg != null }} of ${out.size} apps",
+                "debloat: имена пакетов прочитаны для ${out.count { it.pkg != null }} из ${out.size} приложений"))
         }
         return out.sortedBy { it.name.lowercase() }
     }
@@ -79,22 +80,22 @@ class Debloat(private val log: (String) -> Unit, private val check: ((File) -> I
             if (paths.isEmpty()) continue
             val present = ErofsPatcher(f, readOnly = true).use { p -> paths.filter { p.exists(it) } }
             if (present.isEmpty()) continue
-            step(tr("debloat: $img", "debloat: $img"))
+            step(tr("debloat: $img", "debloat: $img", "debloat: $img"))
             val out = File(workDir, "$img.img")
             if (out.canonicalPath != f.canonicalPath) {
-                if (workDir.usableSpace < f.length() + (64L shl 20)) throw IOException(tr("debloat: za malo miejsca na kopie $img", "debloat: not enough space to copy $img"))
+                if (workDir.usableSpace < f.length() + (64L shl 20)) throw IOException(tr("debloat: za malo miejsca na kopie $img", "debloat: not enough space to copy $img", "debloat: недостаточно места для копирования $img"))
                 f.inputStream().use { i -> out.outputStream().use { o -> i.copyTo(o, 4 shl 20) } }
             }
             ErofsPatcher(out).use { p ->
                 for (path in present) p.delete(path)
                 p.commit()
             }
-            check?.let { c -> val rc = c(out); if (rc != 0) throw IOException(tr("fsck.erofs $img po debloat: kod $rc", "fsck.erofs $img after debloat: code $rc")) }
-            log(tr("debloat: $img - usunieto ${present.size}: ", "debloat: $img - removed ${present.size}: ") + present.joinToString { it.substringAfterLast('/') })
+            check?.let { c -> val rc = c(out); if (rc != 0) throw IOException(tr("fsck.erofs $img po debloat: kod $rc", "fsck.erofs $img after debloat: code $rc", "fsck.erofs $img после debloat: код $rc")) }
+            log(tr("debloat: $img - usunieto ${present.size}: ", "debloat: $img - removed ${present.size}: ", "debloat: $img - удалено ${present.size}: ") + present.joinToString { it.substringAfterLast('/') })
             total += present.size
             res[img] = out
         }
-        if (total > 0) log(tr("debloat: razem usunieto $total aplikacji", "debloat: removed $total apps in total"))
+        if (total > 0) log(tr("debloat: razem usunieto $total aplikacji", "debloat: removed $total apps in total", "debloat: всего удалено приложений: $total"))
         return res
     }
 }

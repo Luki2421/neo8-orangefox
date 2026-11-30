@@ -60,7 +60,8 @@ class SuperBuilder(private val log: (String) -> Unit, private val progress: (Lon
         }
         if (pos > superSize) throw IOException(tr(
             "Partycje (${pos / (1 shl 20)} MB) nie mieszcza sie w super (${superSize / (1 shl 20)} MB)",
-            "Partitions (${pos / (1 shl 20)} MB) do not fit in super (${superSize / (1 shl 20)} MB)"))
+            "Partitions (${pos / (1 shl 20)} MB) do not fit in super (${superSize / (1 shl 20)} MB)",
+            "Разделы (${pos / (1 shl 20)} МБ) не помещаются в super (${superSize / (1 shl 20)} МБ)"))
         return Layout(first / SECTOR, starts)
     }
 
@@ -133,7 +134,8 @@ class SuperBuilder(private val log: (String) -> Unit, private val progress: (Lon
         val used = parts.sumOf { it.size }
         if (used > groupMax) throw IOException(tr(
             "Obrazy (${used / (1 shl 20)} MB) przekraczaja grupe $ga (${groupMax / (1 shl 20)} MB)",
-            "Images (${used / (1 shl 20)} MB) exceed group $ga (${groupMax / (1 shl 20)} MB)"))
+            "Images (${used / (1 shl 20)} MB) exceed group $ga (${groupMax / (1 shl 20)} MB)",
+            "Образы (${used / (1 shl 20)} МБ) превышают группу $ga (${groupMax / (1 shl 20)} МБ)"))
         val lay = layout(parts, superSize)
         val meta = metadata(parts, groups, superSize, lay)
         val geo = geometry()
@@ -149,7 +151,8 @@ class SuperBuilder(private val log: (String) -> Unit, private val progress: (Lon
         }
         val offsets = lay.starts.entries.associate { (p, sec) -> p.name.removeSuffix("_a") to sec * SECTOR }
         log(tr("super: ${names.size} partycji, ${used / (1 shl 20)} MB, super ${superSize / (1 shl 20)} MB, grupa $groupName ${groupMax / (1 shl 20)} MB",
-            "super: ${names.size} partitions, ${used / (1 shl 20)} MB, super ${superSize / (1 shl 20)} MB, group $groupName ${groupMax / (1 shl 20)} MB"))
+            "super: ${names.size} partitions, ${used / (1 shl 20)} MB, super ${superSize / (1 shl 20)} MB, group $groupName ${groupMax / (1 shl 20)} MB",
+            "super: разделов: ${names.size}, ${used / (1 shl 20)} МБ, super ${superSize / (1 shl 20)} МБ, группа $groupName ${groupMax / (1 shl 20)} МБ"))
         return Plan(head, offsets, lay.starts, used)
     }
 
