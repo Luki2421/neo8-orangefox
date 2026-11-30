@@ -77,6 +77,9 @@ jobs:
           cp "$GITHUB_WORKSPACE/manifest/neo8_kernel.xml" .repo/local_manifests/
           repo sync -c -j8 --no-tags --no-clone-bundle --optimized-fetch --force-sync --fail-fast
           du -sh "$HOME/src"; df -h /
+          echo "projects: $(wc -l < .repo/project.list)"
+          test -x "kernel/platform/kernel-$KERNEL_VERSION/tools/bazel" \
+            || { echo "::error::Kleaf (tools/bazel) not synced"; exit 1; }
 
       - name: Apply realme Neo8 (u9 / 25602) device tree
         run: |

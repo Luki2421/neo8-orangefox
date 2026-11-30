@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- LineageOS lineage-24.0 kernel platform for realme Neo8 (RMX8899, u9) -->
 <manifest>
+  <!-- Kleaf, ACK android16-6.12, toolchains: what roomservice adds for
+       lineage.dependencies {"type": "kernel", "version": "6.12"} -->
+  <include name="snippets/kernel-6.12.xml" />
+
   <remote name="lineage-gh" fetch="https://github.com/LineageOS" />
 
   <project path="kernel/platform/kernel-6.12/vendor/oneplus/sm8850"
