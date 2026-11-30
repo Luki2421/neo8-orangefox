@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- LineageOS lineage-24.0 kernel platform for realme Neo8 (RMX8899, u9) -->
+<manifest>
+  <remote name="lineage-gh" fetch="https://github.com/LineageOS" />
+
+  <project path="kernel/platform/kernel-6.12/vendor/oneplus/sm8850"
+           name="android_kernel_oneplus_sm8850"
+           remote="lineage-gh" revision="lineage-24.0"
+           groups="kernel-platform-612" clone-depth="1" />
+  <project path="kernel/platform/kernel-6.12/vendor/oneplus/sm8850-modules"
+           name="android_kernel_oneplus_sm8850-modules"
+           remote="lineage-gh" revision="lineage-24.0"
+           groups="kernel-platform-612" clone-depth="1" />
+  <project path="kernel/platform/kernel-6.12/vendor/oneplus/sm8850-devicetrees"
+           name="android_kernel_oneplus_sm8850-devicetrees"
+           remote="lineage-gh" revision="lineage-24.0"
+           groups="kernel-platform-612" clone-depth="1" />
+</manifest>
