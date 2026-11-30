@@ -1,5 +1,5 @@
 diff --git a/partitionmanager.cpp b/partitionmanager.cpp
-index bcf57975..efd02a51 100755
+index bcf57975..f38afe90 100755
 --- a/partitionmanager.cpp
 +++ b/partitionmanager.cpp
 @@ -52,6 +52,7 @@
@@ -10,7 +10,7 @@ index bcf57975..efd02a51 100755
  #include <linux/fs.h>
  #include <sys/mount.h>
  #include <sys/poll.h>
-@@ -269,6 +270,65 @@ bool StopDynamicService(const std::string& name) {
+@@ -269,6 +270,88 @@ bool StopDynamicService(const std::string& name) {
  	return false;
  }
  
@@ -43,6 +43,16 @@ index bcf57975..efd02a51 100755
 +	return android::base::Trim(name);
 +}
 +
++// Scheduler state from /proc/<pid>/stat ("D" = blocked inside the kernel).
++std::string Neo8ProcessState(pid_t pid) {
++	std::string stat;
++	android::base::ReadFileToString("/proc/" + std::to_string(pid) + "/stat", &stat);
++	const size_t name_end = stat.rfind(')');
++	if (name_end == std::string::npos || name_end + 2 >= stat.size())
++		return "?";
++	return stat.substr(name_end + 2, 1);
++}
++
 +bool Neo8StopLeftoverFlashUsers(const std::set<dev_t>& devices) {
 +	if (devices.empty() || Neo8LeftoverFlashUsers(devices).empty())
 +		return true;
@@ -51,6 +61,10 @@ index bcf57975..efd02a51 100755
 +	const auto wifi = android::base::GetProperty("init.svc.wpa_supplicant", "");
 +	if ((wifi == "running" || wifi == "restarting") && !StopDynamicService("wpa_supplicant"))
 +		return false;
++	// A killed process ends only when it returns from the kernel. Right after
++	// decryption the Wi-Fi HAL sits up to ~20 s in the driver start (the WLAN
++	// driver waits twice for a MAC address from the offline modem), so SIGKILL
++	// gets up to 45 s instead of failing the install after 3 s.
 +	std::vector<pid_t> pids;
 +	for (const int sig : {SIGTERM, SIGKILL}) {
 +		pids = Neo8LeftoverFlashUsers(devices);
@@ -59,9 +73,18 @@ index bcf57975..efd02a51 100755
 +				Neo8ProcessName(pid).c_str(), pid);
 +			kill(pid, sig);
 +		}
-+		for (int attempt = 0; attempt < 30 && !pids.empty(); ++attempt) {
++		const int attempts = sig == SIGKILL ? 450 : 30;
++		for (int attempt = 0; attempt < attempts && !pids.empty(); ++attempt) {
 +			usleep(100000);
 +			pids = Neo8LeftoverFlashUsers(devices);
++			if (sig == SIGKILL && !pids.empty() && attempt % 10 == 9) {
++				const std::string name = Neo8ProcessName(pids.front());
++				if (attempt == 29)
++					LOGINFO("%s (pid %d) is still in the kernel (state %s); waiting up to 45 s for it to end\n",
++						name.c_str(), pids.front(), Neo8ProcessState(pids.front()).c_str());
++				DataManager::SetValue("tw_size_progress", "Waiting for " + name +
++					" to leave a driver call (" + std::to_string((attempt + 1) / 10) + " s)");
++			}
 +		}
 +		if (pids.empty())
 +			return true;
@@ -76,7 +99,7 @@ index bcf57975..efd02a51 100755
  bool QuiesceDynamicPartitionUsers(bool stop_bootstrap = false,
          const std::set<dev_t>& physical_devices = {},
          std::vector<aera::FlashMount>* physical_mounts = nullptr) {
-@@ -346,6 +406,7 @@ bool QuiesceDynamicPartitionUsers(bool stop_bootstrap = false,
+@@ -346,12 +429,24 @@ bool QuiesceDynamicPartitionUsers(bool stop_bootstrap = false,
  			continue;
  		if (!StopDynamicService(service.name)) return false;
  	}
@@ -84,3 +107,23 @@ index bcf57975..efd02a51 100755
  
  	for (const auto& mount : mounts) {
  		LOGINFO("Unmounting image-flash dependency: %s\n", mount.c_str());
+-		if (umount2(mount.c_str(), 0) != 0 && errno != EINVAL && errno != ENOENT) {
+-			LOGERR("Unable to unmount %s: %s\n", mount.c_str(), strerror(errno));
+-			DataManager::SetValue("tw_size_progress", "Unable to unmount " + mount + ": " + strerror(errno));
++		int error = umount2(mount.c_str(), 0) == 0 ? 0 : errno;
++		// A killed helper that is still leaving the kernel no longer shows its
++		// mappings in /proc but keeps its files open, so the mount stays busy
++		// for a few seconds. Retry (ending any new users) before giving up.
++		for (int attempt = 0; error == EBUSY && attempt < 120; ++attempt) {
++			if (attempt == 0)
++				LOGINFO("%s is busy; waiting up to 30 s for exiting users\n", mount.c_str());
++			usleep(250000);
++			if (!Neo8StopLeftoverFlashUsers(backing_devices)) return false;
++			error = umount2(mount.c_str(), 0) == 0 ? 0 : errno;
++		}
++		if (error != 0 && error != EINVAL && error != ENOENT) {
++			LOGERR("Unable to unmount %s: %s\n", mount.c_str(), strerror(error));
++			DataManager::SetValue("tw_size_progress", "Unable to unmount " + mount + ": " + strerror(error));
+ 			return false;
+ 		}
+ 		if (physical_mounts) for (auto& saved : *physical_mounts)
