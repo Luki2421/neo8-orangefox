@@ -36,9 +36,28 @@ internal object CilApps {
 
     private val GENFS = Regex("""\(genfscon\s+([^\s()]+)\s+"?([^\s()"]+)"?\s+(?:[^\s()]+\s+)?\(\s*[^\s()]+\s+[^\s()]+\s+([^\s()]+)""")
     private val RE_META = "()[]{}*+?|^$"
+    private val RE_OPT_GROUP = Regex("""\([^()]*\)\?""")
+    private val RE_GROUP = Regex("""\(([^()|]*)(\|[^()]*)?\)""")
+    private val RE_ESC = Regex("""\\(.)""")
+    private val WS = Regex("""\s+""")
+
+    private fun genfs(t: String): List<Triple<String, String, String>> {
+        val out = ArrayList<Triple<String, String, String>>()
+        GENFS.eachMatch(t) { m -> out += Triple(m.group(1), m.group(2), m.group(3)) }
+        return out
+    }
+
+    /** Doslowny poczatek wzorca file_contexts ("" gdy nie da sie go pewnie wyznaczyc, np. alternatywa |). */
+    private fun stem(r: String): String {
+        if ('|' in r) return ""
+        val i = r.indexOfFirst { it in "()[]{}*+?|^$\\." }
+        if (i < 0) return r
+        // znak przed ? * { jest opcjonalny - nie nalezy do pewnego poczatku
+        return if (r[i] in "?*{") r.substring(0, maxOf(0, i - 1)) else r.substring(0, i)
+    }
 
     private fun ctxLines(t: String) = t.lineSequence().map { it.substringBefore('#').trim() }.filter { it.isNotEmpty() }
-        .map { it.split(Regex("""\s+""")) }
+        .map { it.split(WS) }
     private fun ctxType(c: String?) = c?.split(':')?.getOrNull(2)
 
     /**
@@ -48,10 +67,12 @@ internal object CilApps {
      *  service/hwservice_contexts (ta sama nazwa). Np. proc_ufs_file (/proc/devinfo/ufs) -> typ ColorOS.
      */
     private class Translator(donorCil: String, val donor: Ctx, baseTexts: Collection<String>, val base: Ctx, val types: Set<String>) {
-        private val dGenfs = GENFS.findAll(donorCil).map { Triple(it.groupValues[1], it.groupValues[2], it.groupValues[3]) }.toList()
-        private val bGenfs by lazy { baseTexts.flatMap { t -> GENFS.findAll(t).map { Triple(it.groupValues[1], it.groupValues[2], it.groupValues[3]) } } }
+        private val dGenfs = genfs(donorCil)
+        private val bGenfs by lazy { baseTexts.flatMap { genfs(it) } }
         private val bFile by lazy { ctxLines(base.file).mapNotNull { l -> if (l.size < 2) null else Pair(l[0], ctxType(l.last())) }.toList() }
         private val bFileRe by lazy { bFile.map { (r, _) -> try { Regex(r) } catch (_: Exception) { null } } }
+        /** Doslowny poczatek wzorca: sciezka, ktora do niego pasuje, musi sie nim zaczynac (szybki odsiew przed Regex). */
+        private val bFileStem by lazy { bFile.map { (r, _) -> stem(r) } }
         private val bProp by lazy { ctxLines(base.property).mapNotNull { l -> if (l.size < 2) null else Triple(l[0], ctxType(l[1]), l.getOrNull(2) == "exact") }.toList() }
         private val bSvc by lazy { ctxLines(base.service).mapNotNull { l -> if (l.size < 2) null else l[0] to ctxType(l[1]) }.toMap() }
         private val bHw by lazy { ctxLines(base.hwservice).mapNotNull { l -> if (l.size < 2) null else l[0] to ctxType(l[1]) }.toMap() }
@@ -65,9 +86,9 @@ internal object CilApps {
 
         private fun literal(re: String): String? {
             var r = re.removeSuffix("(/.*)?").removeSuffix("(/.*)")
-            r = r.replace(Regex("""\([^()]*\)\?"""), "")
-            r = r.replace(Regex("""\(([^()|]*)(\|[^()]*)?\)"""), "$1")
-            r = r.replace(Regex("""\\(.)"""), "$1")
+            r = r.replace(RE_OPT_GROUP, "")
+            r = r.replace(RE_GROUP, "$1")
+            r = r.replace(RE_ESC, "$1")
             return r.takeIf { x -> x.startsWith("/") && x.none { it in RE_META } }
         }
 
@@ -83,7 +104,7 @@ internal object CilApps {
                 val p = literal(re) ?: continue
                 var best: String? = null; var score = -1
                 bFile.forEachIndexed { i, (r, ty) ->
-                    if (ty == null || bFileRe[i]?.matches(p) != true) return@forEachIndexed
+                    if (ty == null || !p.startsWith(bFileStem[i]) || bFileRe[i]?.matches(p) != true) return@forEachIndexed
                     val stem = r.indexOfFirst { it in RE_META }.let { if (it < 0) r.length + 1000 else it }
                     if (stem >= score) { score = stem; best = ty }
                 }
@@ -105,6 +126,7 @@ internal object CilApps {
     private val OPS = setOf("and", "or", "not", "xor", "all", "self")
     private val XOPS = setOf("range", "and", "or", "not", "xor", "all")
     private val NUM = Regex("""0x[0-9a-fA-F]+|\d+""")
+    private val CIL_NAME = Regex("""[A-Za-z0-9_.]+""")
     private val TOKEN = Regex("""\(|\)|"[^"]*"|[^\s()"]+""")
     private val TYPE_DECL = Regex("""\((?:type|typealias)\s+([A-Za-z0-9_.]+)\)""")
     private val DECL = Regex("""\((?:type|typeattribute|typealias|role|roleattribute|boolean|tunable)\s+([A-Za-z0-9_.]+)[\s)]""")
@@ -137,7 +159,7 @@ internal object CilApps {
     }
 
     fun parse(s: String): List<Any>? {
-        val tok = TOKEN.findAll(s).map { it.value }.toList()
+        val tok = TOKEN.values(s)
         var i = 0
         fun one(): Any {
             if (i >= tok.size) throw IllegalArgumentException("cil")
@@ -220,7 +242,7 @@ internal object CilApps {
     /** Pola linii seapp_contexts (klucz=wartosc). */
     private fun seapp(text: String): List<Map<String, String>> = text.lineSequence()
         .map { it.substringBefore('#').trim() }.filter { it.isNotEmpty() }
-        .map { l -> l.split(Regex("""\s+""")).mapNotNull { kv -> kv.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap() }
+        .map { l -> l.split(WS).mapNotNull { kv -> kv.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap() }
         .toList()
 
     /**
@@ -236,12 +258,12 @@ internal object CilApps {
         val plat = texts["plat_sepolicy.cil"] ?: return null
         val donorPart = listOfNotNull(texts["system_ext_sepolicy.cil"], texts["product_sepolicy.cil"])
         val vendorSide = listOfNotNull(texts["vendor_sepolicy.cil"], texts["odm_sepolicy.cil"])
-        val donorTypes = donorPart.flatMapTo(HashSet()) { t -> TYPE_DECL.findAll(t).map { it.groupValues[1] } }
-        val platDecl = DECL.findAll(plat).mapTo(HashSet()) { it.groupValues[1] }
-        val vendDecl = vendorSide.flatMapTo(HashSet()) { t -> DECL.findAll(t).map { it.groupValues[1] } }
+        val donorTypes = donorPart.flatMapTo(HashSet()) { t -> TYPE_DECL.groups(t) }
+        val platDecl = DECL.groups(plat).toHashSet()
+        val vendDecl = vendorSide.flatMapTo(HashSet()) { t -> DECL.groups(t) }
 
         val suffix = "_" + ver.replace('.', '_')
-        val vendNames = vendorSide.flatMapTo(HashSet()) { t -> Regex("""[A-Za-z0-9_.]+""").findAll(t).map { it.value } }
+        val vendNames = vendorSide.flatMapTo(HashSet()) { t -> CIL_NAME.values(t) }
         val donorLines = seapp(donorSeapp)
         val domains = LinkedHashMap<String, MutableList<String>>()
         for (l in donorLines) {
@@ -258,7 +280,7 @@ internal object CilApps {
 
         val newTypes = domains.keys.map { it + "_userfaultfd" }.filter { it !in known }.toSet()
         val allKnown = known + newTypes
-        val types = texts.values.flatMapTo(HashSet()) { t -> TYPE_DECL.findAll(t).map { it.groupValues[1] } } + newTypes
+        val types = texts.values.flatMapTo(HashSet()) { t -> TYPE_DECL.groups(t) } + newTypes
         val chk = Checker(allKnown, types, classPerms(plat))
 
         val rules = LinkedHashSet<String>()

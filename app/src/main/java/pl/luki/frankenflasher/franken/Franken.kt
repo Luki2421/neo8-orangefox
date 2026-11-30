@@ -67,7 +67,10 @@ class Franken(
                     if (el >= 3000) stepCb("$name · ${mmss(el)}")
                     if (el >= nextDump) {
                         nextDump += DIAG_EVERY_MS
-                        val st = worker.stackTrace.take(10).joinToString(" <- ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+                        // wierzcholek stosu + najblizsze ramki z kodu aplikacji (tam widac, ktora funkcja Frankena)
+                        val all = worker.stackTrace
+                        val frames = all.take(4) + all.drop(4).filter { it.className.startsWith("pl.luki.") }.take(6)
+                        val st = frames.joinToString(" <- ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
                         log(tr("  [diagnostyka] \"$name\" trwa ${mmss(el)}, watek budowy (${worker.state}): $st",
                             "  [diagnostics] \"$name\" running for ${mmss(el)}, build thread (${worker.state}): $st",
                             "  [диагностика] «$name» идёт ${mmss(el)}, поток сборки (${worker.state}): $st"))
@@ -299,7 +302,7 @@ class Franken(
         for (f in fstabs) {
             val txt = imgCat(vendor, "etc/$f")?.let { String(it) } ?: continue
             for (l in txt.lines()) {
-                val c = l.trim().split(Regex("\\s+"))
+                val c = l.trim().split(WS)
                 if (c.size < 3 || c[0].startsWith("#")) continue
                 types.getOrPut(c[1]) { HashSet() } += c[2]
             }
@@ -439,7 +442,7 @@ class Franken(
         for (l in seapp.lines()) {
             val s = l.substringBefore('#').trim()
             if (s.isEmpty() || s.startsWith("neverallow", true)) continue
-            val kv = s.split(Regex("\\s+")).mapNotNull { t -> t.indexOf('=').takeIf { it > 0 }?.let { t.substring(0, it).lowercase() to t.substring(it + 1) } }.toMap()
+            val kv = s.split(WS).mapNotNull { t -> t.indexOf('=').takeIf { it > 0 }?.let { t.substring(0, it).lowercase() to t.substring(it + 1) } }.toMap()
             if (kv["user"] == "_app" && kv["isprivapp"].equals("true", true) && "name" !in kv && "seinfo" !in kv) kv["domain"]?.let { out += it }
         }
         declared.filter { PRIV_APP_TYPE.matches(it) }.sorted().forEach { out += it }
@@ -449,7 +452,7 @@ class Franken(
     /** Usluga dotyku Oplusa [DT2W_SERVICE] w service_contexts odm/vendor bazy. */
     private fun hasOplusTouch(chosen: Map<String, File>): Boolean =
         listOf("odm" to "etc/selinux/odm_service_contexts", "vendor" to "etc/selinux/vendor_service_contexts").any { (n, p) ->
-            partFile(chosen, n, p)?.let { b -> String(b).lineSequence().any { it.trim().split(Regex("\\s+")).firstOrNull() == DT2W_SERVICE } } == true
+            partFile(chosen, n, p)?.let { b -> String(b).lineSequence().any { it.trim().split(WS).firstOrNull() == DT2W_SERVICE } } == true
         }
 
     /**
@@ -516,15 +519,16 @@ class Franken(
         val suffix = "_" + ver.replace('.', '_')
         // bez komentarzy CIL (';' do konca linii)
         val texts = inputs.associate { (n, d) -> n to String(d).lineSequence().joinToString("\n") { it.substringBefore(';') } }
-        val declared = texts.values.flatMapTo(HashSet()) { t -> CIL_DECL.findAll(t).map { it.groupValues[1] } }
+        val declared = texts.values.flatMapTo(HashSet()) { t -> CIL_DECL.groups(t) }
         val vendorSide = listOfNotNull(texts["vendor_sepolicy.cil"], texts["odm_sepolicy.cil"])
         val dup = run {
-            val donorSide = listOfNotNull(texts["system_ext_sepolicy.cil"], texts["product_sepolicy.cil"]).flatMapTo(HashSet()) { t -> CIL_TYPE.findAll(t).map { it.groupValues[1] } }
-            vendorSide.flatMapTo(HashSet()) { t -> CIL_TYPE.findAll(t).map { it.groupValues[1] } }.intersect(donorSide)
+            val donorSide = listOfNotNull(texts["system_ext_sepolicy.cil"], texts["product_sepolicy.cil"]).flatMapTo(HashSet()) { t -> CIL_TYPE.groups(t) }
+            vendorSide.flatMapTo(HashSet()) { t -> CIL_TYPE.groups(t) }.intersect(donorSide)
         }
         // wersjonowane nazwy uzyte przez vendor/odm, ktorych nikt nie deklaruje (z systemu ColorOS)
         val extra = LinkedHashSet<String>()
-        vendorSide.forEach { t -> Regex("""\b([A-Za-z0-9_]+$suffix)\b""").findAll(t).forEach { m -> if (m.groupValues[1] !in declared) extra += m.groupValues[1] } }
+        val versioned = Regex("""\b([A-Za-z0-9_]+$suffix)\b""")
+        vendorSide.forEach { t -> versioned.groups(t).forEach { name -> if (name !in declared) extra += name } }
         fun short(l: Collection<String>) = l.take(12).joinToString() + if (l.size > 12) " ... (+${l.size - 12})" else ""
         fun pubWithExtra(): ByteArray = if (extra.isEmpty()) pub else (String(pub).trimEnd() + "\n; Franken: atrybuty z systemu ColorOS, ktorych nie ma dawca AOSP (puste)\n" +
             extra.joinToString("") { "(typeattribute $it)\n" }).toByteArray()
@@ -603,7 +607,7 @@ class Franken(
                     val h = halRules.size
                     val halFirst = vendLines + 2
                     val appFirst = vendLines + 2 + (if (h > 0) h + 1 else 0)
-                    val lines = Regex("""vendor_sepolicy\.cil:(\d+)""").findAll(err).map { it.groupValues[1].toInt() }.toList()
+                    val lines = Regex("""vendor_sepolicy\.cil:(\d+)""").groups(err).map { it.toInt() }
                     val badHal = lines.map { it - halFirst }.filter { it in 0 until h }.toSortedSet()
                     val bad = lines.map { it - appFirst }.filter { it in appRules.indices }.toSortedSet()
                     if ((bad.isNotEmpty() || badHal.isNotEmpty()) && appDropped + halDropped < 25 && rounds <= 60) {
@@ -615,7 +619,7 @@ class Franken(
                 val m = Regex("""Failed to resolve \S+ statement at (\S+?):(\d+)""").find(err)
                 val src = m?.groupValues?.get(1)?.let { File(it).let { f -> if (f.isAbsolute) f else File(dir, it) } }?.takeIf { it.isFile }
                 val stmt = src?.useLines { s -> s.drop(m!!.groupValues[2].toInt() - 1).firstOrNull() }?.trim()
-                val cand = stmt?.let { s -> Regex("""[A-Za-z0-9_]+""").findAll(s).map { it.value }.filter { it.endsWith(suffix) }.toSet() + typeTokens(s) }.orEmpty()
+                val cand = stmt?.let { s -> Regex("""[A-Za-z0-9_]+""").values(s).filter { it.endsWith(suffix) }.toSet() + typeTokens(s) }.orEmpty()
                 val missing = cand.filter { it !in declared && it !in extra }.toSet()
                 if ((missing.isEmpty() || rounds > 40) && appRules.isNotEmpty() && rounds <= 62) {
                     // nie wiadomo, ktora regula - najpierw zostaja tylko podstawowe, potem zadne
@@ -731,7 +735,7 @@ class Franken(
      * typeattributeset. Wynik typetransition (musi byc typem) - nie, tego nie da sie zastapic pustym atrybutem.
      */
     private fun typeTokens(stmt: String): Set<String> {
-        val tok = Regex("""\(|\)|[^\s()]+""").findAll(stmt).map { it.value }.toList()
+        val tok = CIL_TOKEN.values(stmt)
         var i = 0
         fun parse(): Any {
             if (i >= tok.size) throw IOException("cil")
@@ -780,7 +784,7 @@ class Franken(
                 for ((i, raw) in lines.withIndex()) {
                     val l = raw.trim()
                     if (l.isEmpty() || l.startsWith("#")) continue
-                    val t = l.split(Regex("\\s+"))
+                    val t = l.split(WS)
                     if (t.size < 2) continue
                     val name = t[0]
                     val key = if (kind != "property") name else when {
@@ -988,14 +992,15 @@ class Franken(
         }
         checkImage(out)
         chosen["vendor"] = out
+        val points = Regex("<point>").countIn(map)
         log(tr("automatyczna jasnosc: vendor/etc/displayconfig/$name (port ekranu $port) - czujnik $LIGHT_SENSOR_TYPE i mapa jasnosci z $src " +
-                "(${Regex("<point>").findAll(map).count()} punktow); bez tego system AOSP nie ma czujnika swiatla" +
+                "($points punktow); bez tego system AOSP nie ma czujnika swiatla" +
                 (if (prop != null) "; ro.vendor.oplus.sensor.high_pwm_rgb=true w $prop" else ""),
             "auto brightness: vendor/etc/displayconfig/$name (display port $port) - sensor $LIGHT_SENSOR_TYPE and brightness map from $src " +
-                "(${Regex("<point>").findAll(map).count()} points); without it the AOSP system has no light sensor" +
+                "($points points); without it the AOSP system has no light sensor" +
                 (if (prop != null) "; ro.vendor.oplus.sensor.high_pwm_rgb=true in $prop" else ""),
             "автояркость: vendor/etc/displayconfig/$name (порт дисплея $port) - датчик $LIGHT_SENSOR_TYPE и карта яркости из $src " +
-                "(${Regex("<point>").findAll(map).count()} точек); без этого у системы AOSP нет датчика освещённости" +
+                "($points точек); без этого у системы AOSP нет датчика освещённости" +
                 (if (prop != null) "; ro.vendor.oplus.sensor.high_pwm_rgb=true в $prop" else "")))
     }
 
@@ -1780,9 +1785,9 @@ class Franken(
             val df = donorFile(rel)
             if (!df.isFile) { replaceFileFromBase(rel); return }
             val rx = Regex("<" + Regex.escape(tag) + """\b[^>]*\bname\s*=\s*"([^"]+)"[^>]*/?>""", RegexOption.IGNORE_CASE)
-            val have = rx.findAll(df.readText()).map { it.groupValues[1] }.toHashSet()
+            val have = rx.groups(df.readText()).toHashSet()
             val add = ArrayList<String>()
-            for (m in rx.findAll(bf.readText())) if (have.add(m.groupValues[1])) add += m.value.trim()
+            rx.eachMatch(bf.readText()) { m -> if (have.add(m.group(1))) add += m.group().trim() }
             if (add.isEmpty()) return
             val lines = df.readLines().toMutableList()
             var idx = lines.indexOfLast { it.trimStart().startsWith("</") }
@@ -1888,14 +1893,16 @@ class Franken(
                 val cat = m.groupValues[1]
                 if (cat in AOSP_VOLUME_CATEGORIES) m.value else { removed[cat] = (removed[cat] ?: 0) + 1; "" }
             }
-            for (c in XML_COMMENT.findAll(xml)) {
-                out.append(plain(xml.substring(pos, c.range.first))).append(c.value)
-                pos = c.range.last + 1
+            XML_COMMENT.eachMatch(xml) { c ->
+                out.append(plain(xml.substring(pos, c.start()))).append(c.group())
+                pos = c.end()
             }
             out.append(plain(xml.substring(pos)))
             return out.toString() to removed
         }
         val CIL_OPS = setOf("and", "or", "not", "xor", "all", "self")
+        val CIL_TOKEN = Regex("""\(|\)|[^\s()]+""")
+        val WS = Regex("""\s+""")
 
         val HW_FROM_BASE = listOf("odm", "odm_dlkm", "vendor", "vendor_dlkm", "system_dlkm")
 
