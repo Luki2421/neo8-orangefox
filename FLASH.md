@@ -10,7 +10,7 @@
   `fastboot --disable-verity --disable-verification flash vbmeta vbmeta.img`
   (jeśli masz `vbmeta_system` / `vbmeta_vendor`, to samo dla nich).
   Bez tego vendor_dlkm/system_dlkm nie przejdą dm-verity i telefon się nie uruchomi.
-- **Kopia zapasowa** obecnych obrazów (to te same pliki, które wrzuciłeś do release `base`):
+- **Kopia zapasowa** obecnych obrazów (to te same pliki, które wrzuciłeś do release `neo8-kernel-base`):
   `boot`, `vendor_boot`, `dtbo`, `vendor_dlkm`, `system_dlkm`.
 
 ## Kolejność

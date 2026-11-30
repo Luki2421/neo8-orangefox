@@ -2,7 +2,7 @@ name: Neo8 LineageOS kernel
 
 on:
   push:
-    branches: [main]
+    branches: [main, lineage-kernel]
     paths:
       - ".github/workflows/kernel.yml"
       - "manifest/**"
@@ -29,6 +29,7 @@ env:
   KERNEL_VERSION: "6.12"
   PLATFORM_TARGET: canoe_perf
   DTBO_CONFIG: //vendor/oneplus/sm8850-devicetrees:u9_dtbo_config
+  BASE_TAG: neo8-kernel-base
 
 jobs:
   build:
@@ -136,13 +137,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Base images (release "base")
+      - name: Base images (release ${{ env.BASE_TAG }})
         id: base
         run: |
           mkdir -p base
-          if ! gh release download base --repo "$GITHUB_REPOSITORY" -D base; then
+          if ! gh release download "$BASE_TAG" --repo "$GITHUB_REPOSITORY" -D base; then
             echo "ok=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Brak release 'base' z Twoimi obrazami (boot, vendor_boot, vendor_dlkm, system_dlkm, opcjonalnie dtbo). Wgraj je i uruchom workflow z 'skip_build'."
+            echo "::warning::Brak release '$BASE_TAG' z Twoimi obrazami (boot, vendor_boot, vendor_dlkm, system_dlkm, opcjonalnie dtbo). Wgraj je i uruchom workflow z 'skip_build'."
             exit 0
           fi
           cd base

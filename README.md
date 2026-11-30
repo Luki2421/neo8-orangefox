@@ -19,12 +19,12 @@ GitHub Actions i przepakowywany do obrazów pod **DerpFest v17 (build 15R/Ace 6T
    `bazel run //vendor/oneplus/sm8850:canoe_perf_dist` z `dtbo_config` = u9.
    Wynik: artefakt `kernel-dist` (Image, DTB, `dtbo.img` z jednym wpisem u9, moduły).
 2. **repack**: [`scripts/repack.py`](scripts/repack.py) bierze **Twoje obecne** obrazy z release
-   `base` i podmienia w nich tylko kernel, DTB i moduły. Nagłówki, cmdline, bootconfig, fragmenty
+   `neo8-kernel-base` i podmienia w nich tylko kernel, DTB i moduły. Nagłówki, cmdline, bootconfig, fragmenty
    ramdysku, właściwości AVB i etykiety SELinux zostają. Każda lokalizacja modułów zachowuje swój
    zestaw nazw i `modules.load*`, a `modules.dep` jest generowany na nowo w formacie stocku.
    Wynik: release `neo8-kernel-N` z obrazami do flashowania i `report.md`.
 
-## Obrazy bazowe (release `base`)
+## Obrazy bazowe (release `neo8-kernel-base`)
 
 Zrzut z telefonu (root, Termux):
 
@@ -34,7 +34,7 @@ for p in boot vendor_boot dtbo; do dd if=/dev/block/by-name/$p$S of=$D/$p.img bs
 for p in vendor_dlkm system_dlkm; do dd if=/dev/block/mapper/$p$S of=$D/$p.img bs=4M; done'
 ```
 
-Utwórz release z tagiem **`base`** i dołącz `boot.img`, `vendor_boot.img`, `vendor_dlkm.img`,
+Utwórz release z tagiem **`neo8-kernel-base`** i dołącz `boot.img`, `vendor_boot.img`, `vendor_dlkm.img`,
 `system_dlkm.img` (opcjonalnie `dtbo.img`), mogą być spakowane w `.zip`. Potem uruchom workflow
 **Neo8 LineageOS kernel** z zaznaczonym `skip_build`, żeby tylko przepakować, bez ponownego builda.
 
