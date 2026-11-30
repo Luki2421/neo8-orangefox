@@ -1,7 +1,9 @@
 package pl.luki.frankenflasher.franken
 
+import pl.luki.frankenflasher.tr
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Natywne erofs-utils (budowane w CI ze zrodel) - na telefonie jako lib*.so w nativeLibraryDir. */
 class ErofsTools(
@@ -37,10 +39,26 @@ class ErofsTools(
     fun cat(img: File, path: String): ByteArray {
         val p = ProcessBuilder(dump.path, "--cat", "--path=/" + path.trimStart('/'), img.path)
             .redirectError(File("/dev/null")).start()
-        val out = p.inputStream.readBytes()
-        val rc = p.waitFor()
-        if (rc != 0) throw IOException("dump.erofs --cat $path: kod $rc")
-        return out
+        // straznik: zawieszony dump.erofs nie moze zatrzymac budowy na zawsze
+        val timedOut = AtomicBoolean(false)
+        val guard = Thread {
+            try { Thread.sleep(CAT_TIMEOUT_MS); timedOut.set(true); p.destroyForcibly() } catch (_: InterruptedException) {}
+        }.apply { isDaemon = true; start() }
+        try {
+            val out = p.inputStream.readBytes()
+            val rc = p.waitFor()
+            if (timedOut.get()) {
+                val sec = CAT_TIMEOUT_MS / 1000
+                log(tr("dump.erofs --cat $path (${img.name}): brak odpowiedzi po $sec s - przerwany", "dump.erofs --cat $path (${img.name}): no response after $sec s - killed", "dump.erofs --cat $path (${img.name}): нет ответа за $sec с - прерван"))
+                throw IOException("dump.erofs --cat $path: timeout")
+            }
+            if (rc != 0) throw IOException("dump.erofs --cat $path: kod $rc")
+            return out
+        } finally { guard.interrupt() }
+    }
+
+    companion object {
+        const val CAT_TIMEOUT_MS = 180_000L
     }
 
     /** Nazwa pakietu APK z obrazu: strumien dump.erofs --cat czytany tylko do AndroidManifest.xml. */

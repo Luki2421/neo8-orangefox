@@ -21,8 +21,71 @@ class Franken(
     private val work: File,
     private val tools: ErofsTools,
     private val log: (String) -> Unit,
-    private val step: (String) -> Unit = {},
+    private val stepCb: (String) -> Unit = {},
 ) {
+    // ---- krok budowy: licznik czasu na pasku stanu, czas dlugich krokow w logu, diagnostyka zawieszenia ----
+    @Volatile private var stepName: String? = null
+    @Volatile private var stepT0 = 0L
+
+    @Volatile private var stepQuiet = false
+
+    private fun step(s: String) {
+        endStep()
+        stepT0 = System.currentTimeMillis(); stepQuiet = false; stepName = s
+        stepCb(s)
+    }
+
+    /** Etap wewnatrz kroku (np. runda secilc): wlasny licznik na pasku stanu, czas loguje sam wywolujacy. */
+    private fun phase(s: String) {
+        stepT0 = System.currentTimeMillis(); stepQuiet = true; stepName = s
+        stepCb(s)
+    }
+
+    private fun endStep() {
+        val n = stepName ?: return
+        stepName = null
+        if (stepQuiet) return
+        val el = System.currentTimeMillis() - stepT0
+        if (el >= 15_000) log(tr("  (krok \"$n\": ${mmss(el)})", "  (step \"$n\": ${mmss(el)})", "  (шаг «$n»: ${mmss(el)})"))
+    }
+
+    private fun mmss(ms: Long) = "%d:%02d".format(ms / 60_000, ms / 1000 % 60)
+
+    /** Co sekunde czas biezacego kroku na pasku stanu; gdy krok trwa dlugo - co 2 min, w ktorym miejscu kodu stoi watek budowy. */
+    private inner class Ticker(private val worker: Thread) : Thread("franken-ticker") {
+        init { isDaemon = true }
+        override fun run() {
+            var seenT0 = 0L
+            var nextDump = 0L
+            try {
+                while (true) {
+                    sleep(1000)
+                    val name = stepName ?: continue
+                    val t0 = stepT0
+                    if (t0 != seenT0) { seenT0 = t0; nextDump = DIAG_FIRST_MS }
+                    val el = System.currentTimeMillis() - t0
+                    if (el >= 3000) stepCb("$name · ${mmss(el)}")
+                    if (el >= nextDump) {
+                        nextDump += DIAG_EVERY_MS
+                        val st = worker.stackTrace.take(10).joinToString(" <- ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+                        log(tr("  [diagnostyka] \"$name\" trwa ${mmss(el)}, watek budowy (${worker.state}): $st",
+                            "  [diagnostics] \"$name\" running for ${mmss(el)}, build thread (${worker.state}): $st",
+                            "  [диагностика] «$name» идёт ${mmss(el)}, поток сборки (${worker.state}): $st"))
+                    }
+                }
+            } catch (_: InterruptedException) {}
+        }
+    }
+
+    fun build(opt: Options = Options()): Result {
+        val ticker = Ticker(Thread.currentThread()).apply { start() }
+        try { return buildSteps(opt) } finally {
+            ticker.interrupt()
+            try { ticker.join(2000) } catch (_: InterruptedException) {}
+            endStep()
+        }
+    }
+
     class Options(
         var patchMyProduct: Boolean = true,
         var patchMyManifest: Boolean = true,
@@ -51,7 +114,7 @@ class Franken(
     /** Wynik: obraz -> plik (SYSTEM z bazy/dawcy/poprawiony), grupy fizyczne z bazy. */
     class Result(val groups: Map<String, List<File>>)
 
-    fun build(opt: Options = Options()): Result {
+    private fun buildSteps(opt: Options): Result {
         val baseSys = File(baseDir, "SYSTEM")
         val donorSys = File(donorDir, "SYSTEM")
         if (!baseSys.isDirectory) throw IOException(tr("Brak folderu SYSTEM w bazie: $baseSys", "No SYSTEM folder in base: $baseSys", "Нет папки SYSTEM в базе: $baseSys"))
@@ -405,6 +468,7 @@ class Franken(
      */
     private fun checkSepolicy(chosen: MutableMap<String, File>, outSys: File, donorImgs: Map<String, File> = emptyMap(), features: Set<String> = emptySet()) {
         step(tr("SELinux: kompilacja polityki (dawca + vendor bazy)", "SELinux: compiling policy (donor + base vendor)", "SELinux: компиляция политики (донор + vendor базы)"))
+        val tSel = System.currentTimeMillis()
         fun cat(n: String, vararg paths: String): ByteArray? {
             val img = chosen[n] ?: return null
             for (p in paths) try { imgCat(img, p)?.let { return it } } catch (_: Exception) {}
@@ -445,6 +509,9 @@ class Franken(
         add(PUB_CIL, pub)
         add("vendor_sepolicy.cil", vend)
         add("odm_sepolicy.cil", cat("odm", "etc/selinux/odm_sepolicy.cil"))
+        val readT = mmss(System.currentTimeMillis() - tSel)
+        val readKb = inputs.sumOf { it.second.size } / 1024
+        log(tr("SELinux: pliki polityki: ${inputs.size} ($readKb KB) - $readT", "SELinux: policy files: ${inputs.size} ($readKb KB) - $readT", "SELinux: файлы политики: ${inputs.size} ($readKb КБ) - $readT"))
 
         val suffix = "_" + ver.replace('.', '_')
         // bez komentarzy CIL (';' do konca linii)
@@ -501,6 +568,10 @@ class Franken(
             log(tr("SELinux: domeny aplikacji uprzywilejowanych dawcy (seapp_contexts): ${privApps.joinToString()} - reguly dla wbudowanego Franken Flashera dla kazdej",
                 "SELinux: donor privileged app domains (seapp_contexts): ${privApps.joinToString()} - rules for the embedded Franken Flasher for each",
                 "SELinux: домены привилегированных приложений донора (seapp_contexts): ${privApps.joinToString()} - правила для встроенного Franken Flasher для каждого"))
+        val prepT = mmss(System.currentTimeMillis() - tSel)
+        log(tr("SELinux: reguly przygotowane (aplikacje dawcy: ${appRules.size}, HAL-e bazy: ${halRules.size}) - $prepT",
+            "SELinux: rules prepared (donor apps: ${appRules.size}, base HALs: ${halRules.size}) - $prepT",
+            "SELinux: правила подготовлены (приложения донора: ${appRules.size}, HAL базы: ${halRules.size}) - $prepT"))
         val vendBase = String(vend).trimEnd() + "\n"
         val vendLines = vendBase.count { it == '\n' }
         fun vendWithApp(): ByteArray = if (appRules.isEmpty() && halRules.isEmpty()) vend else (vendBase +
@@ -517,9 +588,14 @@ class Franken(
         var rounds = 0
         val compiled: Boolean = try {
             while (true) {
+                val n = rounds + 1
+                phase(tr("SELinux: secilc - runda $n", "SELinux: secilc - round $n", "SELinux: secilc - проход $n"))
+                val tR = System.currentTimeMillis()
                 File(dir, PUB_CIL).writeBytes(pubWithExtra())
                 File(dir, "vendor_sepolicy.cil").writeBytes(vendWithApp())
                 val err = secilc(files, dir)
+                val rT = mmss(System.currentTimeMillis() - tR)
+                log(tr("SELinux: secilc runda $n: ${if (err == null) "OK" else "blad"} - $rT", "SELinux: secilc round $n: ${if (err == null) "OK" else "error"} - $rT", "SELinux: secilc проход $n: ${if (err == null) "OK" else "ошибка"} - $rT"))
                 if (err == null) { verdict = null; break }
                 rounds++
                 if (appRules.isNotEmpty() || halRules.isNotEmpty()) {
@@ -562,6 +638,7 @@ class Franken(
             }
             true
         } catch (e: Exception) {
+            if (e is SecilcTimeout || e is InterruptedException) throw e
             log(tr("SELinux: secilc niedostepny (${e.message}) - sprawdzenie przyblizone", "SELinux: secilc unavailable (${e.message}) - approximate check", "SELinux: secilc недоступен (${e.message}) - приблизительная проверка"))
             false
         } finally { dir.deleteRecursively() }
@@ -626,6 +703,7 @@ class Franken(
                     "SELinux: vendor базы нужны атрибуты (${extra.size}: ${short(extra)}), но он не EROFS - исправить нельзя. Останавливаюсь."))
                 log(tr("SELinux: vendor bazy nie jest EROFS - reguly aplikacji dawcy i HAL-i bazy pominiete", "SELinux: base vendor is not EROFS - donor app and base HAL rules skipped", "SELinux: vendor базы не EROFS - правила для приложений донора и HAL базы пропущены"))
             } else {
+                phase(tr("SELinux: zapis vendor.img", "SELinux: writing vendor.img", "SELinux: запись vendor.img"))
                 val out = File(outSys, "vendor.img")
                 if (v.canonicalPath != out.canonicalPath) copyImage(v, out)
                 ErofsPatcher(out).use { p ->
@@ -1183,6 +1261,9 @@ class Franken(
 
     private var secilcUsed = "secilc"
 
+    /** secilc wisi - przerwanie budowy zamiast cichego "sprawdzenia przyblizonego". */
+    private class SecilcTimeout(msg: String) : IOException(msg)
+
     /** Kompilacja jak w init. null = OK, tekst = blad. Wyjatek, gdy secilc nie da sie uruchomic. */
     private fun secilc(files: List<File>, dir: File): String? {
         // wlasny (jniLibs, wykonywalny dla aplikacji), potem systemowy (zwykle zablokowany: error=13)
@@ -1190,12 +1271,19 @@ class Franken(
             ?: throw IOException(tr("brak secilc (libsecilc.so i $SECILC)", "no secilc (libsecilc.so and $SECILC)", "нет secilc (libsecilc.so и $SECILC)"))
         secilcUsed = if (bin == tools.secilc) tr("secilc aplikacji", "app secilc", "secilc приложения") else bin.path
         val out = File(dir, "policy.out")
+        val outLog = File(dir, "secilc.log")
         val cmd = listOf(bin.path, files[0].absolutePath, "-m", "-M", "true", "-G", "-N", "-c", "30", files[1].absolutePath, "-o", out.absolutePath, "-f", "/dev/null") +
             files.drop(2).map { it.absolutePath }
-        val p = ProcessBuilder(cmd).directory(dir).redirectErrorStream(true).start()
-        val text = p.inputStream.bufferedReader().readText()
-        if (!p.waitFor(300, java.util.concurrent.TimeUnit.SECONDS)) { p.destroyForcibly(); throw IOException("secilc: timeout") }
-        out.delete()
+        // wyjscie do pliku: odczyt potoku blokowal przed waitFor, wiec limit czasu nigdy nie dzialal
+        val p = ProcessBuilder(cmd).directory(dir).redirectErrorStream(true).redirectOutput(outLog).start()
+        if (!p.waitFor(SECILC_TIMEOUT_MIN, java.util.concurrent.TimeUnit.MINUTES)) {
+            p.destroyForcibly()
+            throw SecilcTimeout(tr("SELinux: secilc nie skonczyl w $SECILC_TIMEOUT_MIN min - przerywam (wyslij log)",
+                "SELinux: secilc did not finish in $SECILC_TIMEOUT_MIN min - stopping (send the log)",
+                "SELinux: secilc не завершился за $SECILC_TIMEOUT_MIN мин - останавливаюсь (пришлите лог)"))
+        }
+        val text = try { outLog.readText() } catch (_: Exception) { "" }
+        out.delete(); outLog.delete()
         return if (p.exitValue() == 0) null else text.trim().ifEmpty { "secilc: kod ${p.exitValue()}" }
     }
 
@@ -1707,6 +1795,10 @@ class Franken(
     companion object {
         /** secilc telefonu - ten sam program, ktorym init kompiluje polityke przy starcie. */
         const val SECILC = "/system/bin/secilc"
+        const val SECILC_TIMEOUT_MIN = 20L
+        /** Diagnostyka dlugiego kroku: pierwszy zrzut miejsca w kodzie po 2 min, potem co 2 min. */
+        const val DIAG_FIRST_MS = 120_000L
+        const val DIAG_EVERY_MS = 120_000L
         const val PUB_CIL = "plat_pub_versioned.cil"
         /** Deklaracje nazw, ktore moga stac w miejscu typu (i kilka innych, zeby nie dublowac). */
         val CIL_DECL = Regex("""\((?:type|typeattribute|typealias|role|roleattribute|boolean|tunable)\s+([A-Za-z0-9_.]+)[\s)]""")

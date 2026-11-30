@@ -198,9 +198,15 @@ class MainActivity : Activity() {
             textSize = 13f; setTextColor(Ui.TEXT2); setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8))
             background = ui.glass(14f, alphaTop = 20, alphaBottom = 8)
             setOnClickListener {
-                I18n.lang = I18n.next()
-                prefs.edit().putString("lang", I18n.lang).apply()
-                recreate()
+                // zmiana jezyka odtwarza ekran (recreate -> onDestroy -> exec.shutdownNow) i przerwalaby trwajaca operacje
+                if (busy) log(tr("Jezyk zmienisz po zakonczeniu biezacej operacji (zmiana odtwarza ekran i przerwalaby ja)",
+                    "Change the language after the current operation finishes (it rebuilds the screen and would interrupt it)",
+                    "Язык можно сменить после завершения текущей операции (смена перестраивает экран и прервала бы её)"))
+                else {
+                    I18n.lang = I18n.next()
+                    prefs.edit().putString("lang", I18n.lang).apply()
+                    recreate()
+                }
             }
         })
         root.addView(head)
