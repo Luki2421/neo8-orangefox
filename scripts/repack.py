@@ -469,11 +469,16 @@ def crc_check(placed_paths, kernel_syms, stock_pool, stock_used, frozen):
 
 
 def gki_symbol_lists(path):
-    """Union of ACK android/abi_gki_aarch64* symbol lists = what the kernel treats as
-    'unprotected' (usable by unsigned modules)."""
+    """Union of the ACK GKI symbol lists (gki/aarch64/symbols/* in android16-6.12,
+    android/abi_gki_aarch64* before) = what the kernel treats as 'unprotected'
+    (usable by unsigned modules)."""
     out = set()
-    for fn in sorted(os.listdir(path)) if path and os.path.isdir(path) else []:
-        if fn.startswith("abi_gki_aarch64") and not fn.endswith((".stg", ".xml")):
+    files = sorted(os.listdir(path)) if path and os.path.isdir(path) else []
+    if any(f.startswith("abi_gki_aarch64") for f in files):
+        files = [f for f in files if f.startswith("abi_gki_aarch64")]
+    for fn in files:
+        if not fn.endswith((".stg", ".xml", ".md")) and fn != "OWNERS" \
+                and os.path.isfile(os.path.join(path, fn)):
             for l in open(os.path.join(path, fn), errors="replace"):
                 l = l.strip()
                 if l and not l.startswith(("[", "#")):

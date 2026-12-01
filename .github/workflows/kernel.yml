@@ -205,9 +205,14 @@ jobs:
           echo "ACK branch: ${ACK_BRANCH:-?}"
           if [ -n "$ACK_BRANCH" ] && git clone -q --depth 1 --filter=blob:none --no-checkout \
                -b "$ACK_BRANCH" https://android.googlesource.com/kernel/common tools/ack; then
-            git -C tools/ack sparse-checkout set --no-cone '/android/abi_gki_aarch64*' '!/android/*.stg' '!/android/*.xml'
-            git -C tools/ack checkout -q && ls tools/ack/android | head -40
+            git -C tools/ack sparse-checkout set --no-cone '/gki/aarch64/symbols/*' \
+              '/android/abi_gki_aarch64*' '!/android/*.stg' '!/android/*.xml'
+            git -C tools/ack checkout -q || true
           fi
+          for d in tools/ack/gki/aarch64/symbols tools/ack/android; do
+            [ -d "$d" ] && { ln -sfn "$PWD/$d" tools/gki-symbols; break; }
+          done
+          echo "::notice title=GKI symbol lists::branch ${ACK_BRANCH:-?}: $(ls tools/gki-symbols/ 2>/dev/null | wc -l) list files"
 
       - name: Repack
         id: repack
@@ -217,7 +222,7 @@ jobs:
           tar -I zstd -xf dl/kernel-dist.tar.zst -C dist
           EXTRA=""; [ -f extra_vendor_modules.txt ] && EXTRA="--extra-vendor-modules extra_vendor_modules.txt"
           [ -f stock_modules.txt ] && EXTRA="$EXTRA --stock-modules stock_modules.txt"
-          [ -d tools/ack/android ] && EXTRA="$EXTRA --gki-symbol-lists tools/ack/android"
+          [ -d tools/gki-symbols ] && EXTRA="$EXTRA --gki-symbol-lists tools/gki-symbols"
           sudo -E python3 scripts/repack.py --base base --dist dist --out out --work work \
             --mkbootimg-dir tools/mkbootimg --avbtool tools/avb/avbtool.py \
             --avb-keys tools/avb/test/data --extract mount \
