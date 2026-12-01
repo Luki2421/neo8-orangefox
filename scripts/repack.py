@@ -645,6 +645,8 @@ def apply_dt_fixups(args, work):
     def fdtput(path, node, prop, val):
         if prop == "!delete-node":
             sh(["fdtput", "-r", path, node])
+        elif val == "bool":  # empty (boolean) property
+            sh(["fdtput", path, node, prop])
         elif val.startswith("u32:"):
             sh(["fdtput", "-t", "u", path, node, prop] + val[4:].split(","))
         else:
@@ -653,6 +655,9 @@ def apply_dt_fixups(args, work):
     def check(path, node, prop, val):
         if prop == "!delete-node":
             return not fdt_node(path, node)
+        if val == "bool":
+            r = subprocess.run(["fdtget", "-t", "x", path, node, prop], capture_output=True, text=True)
+            return r.returncode == 0 and not r.stdout.strip()
         if val.startswith("u32:"):
             r = subprocess.run(["fdtget", "-t", "u", path, node, prop], capture_output=True, text=True)
             return r.returncode == 0 and r.stdout.split() == val[4:].split(",")

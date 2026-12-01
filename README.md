@@ -55,4 +55,4 @@ powrót: `neo8-stock-kernel-restore.zip`. Fastboot i szczegóły: [FLASH.md](FLA
 - `dt_fixups.txt`: poprawki device tree nakładane na DTB/DTBO z builda (ścieżka węzła w
   scalonym drzewie u9, właściwość, wartość), sprawdzane po scaleniu. Teraz: regulator L5M
   (`cam_vio` wszystkich aparatów) włączony i stockowa tabela GPU (bez binu 1300 MHz z 15R,
-  start 195 MHz), jak w stockowym DT.
+  start 195 MHz) i parametry ładowania z Twojego obecnego DTBO, jak w stockowym DT.

@@ -20,3 +20,15 @@
 /soc/qcom,kgsl-3d0@3d00000/qcom,gpu-pwrlevel-bins/qcom,gpu-pwrlevels-0  !delete-node
 /soc/qcom,kgsl-3d0@3d00000/qcom,gpu-pwrlevel-bins/qcom,gpu-pwrlevels-1  qcom,sku-codes        u32:65780,65781,3,0
 /soc/qcom,kgsl-3d0@3d00000/qcom,gpu-pwrlevel-bins/qcom,gpu-pwrlevels-1  qcom,initial-pwrlevel u32:16
+#
+# Charging: properties of your current (firmware) 25602 DTBO that the ported
+# realme DTS source lacks. The charging driver (oplus_chg_v2) is the stock one
+# since #10, so give it the firmware's values: full-charge time, full re-check
+# temperature (21.0 C) for VOOC/PPS/UFCS, power-off on high temperature, and
+# charge-pump function 319.
+/soc/oplus,comm                                                  oplus,pm_power_off_with_hightemp   bool
+/soc/oplus,comm                                                  oplus_spec,batt_full_time          u32:300
+/soc/oplus,pps_charge                                            oplus,pps_full_recheck_temp        u32:210
+/soc/oplus,ufcs_charge                                           oplus,ufcs_full_recheck_temp       u32:210
+/soc/qcom,qupv3_3_geni_se@19c0000/i2c@1988000/oplus,sc8547d@6A    oplus_spec,vooc_full_recheck_temp  u32:210
+/soc/oplus_chg_core/oplus-cp/oplus,cp_groups                     functions                          u32:1,0,2,3,300,301,302,303,304,305,306,307,308,309,310,311,312,313,314,316,317,318,319
