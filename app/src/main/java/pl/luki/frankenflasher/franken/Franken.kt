@@ -183,8 +183,6 @@ class Franken(
             addLightSensorConfig(chosen, outSys)
         }
 
-        if (opt.bootDebug) addBootDebugProps(chosen, outSys)
-
         // --- my_product (dawca + konfiguracja bazy) ---
         if (opt.patchMyProduct) {
             val d = donorImgs["my_product"]; val b = baseImgs["my_product"]
@@ -222,6 +220,8 @@ class Franken(
             log(tr("dotknij dwukrotnie: reguly SELinux dla aplikacji nie weszly do polityki (patrz SELinux wyzej) - pomijam",
                 "double tap to wake: SELinux rules for the app did not make it into the policy (see SELinux above) - skipped",
                 "двойное касание для пробуждения: правила SELinux для приложения не попали в политику (см. SELinux выше) - пропускаю"))
+        // --- diagnoza startu: po wszystkich zmianach product (tu trafiaja wlasciwosci) ---
+        if (opt.bootDebug) addBootDebugProps(chosen, outSys)
         // --- my_manifest (baza + wersja dawcy) ---
         if (opt.patchMyManifest && !aosp) {
             val b = baseImgs["my_manifest"]; val d = donorImgs["my_manifest"]
@@ -868,6 +868,56 @@ class Franken(
     }
 
     /**
+     * Diagnoza startu ([Options.bootDebug]): adbd od poczatku uruchamiania, bez autoryzacji klucza (po czyszczeniu danych
+     * komputer nie jest autoryzowany), dmesg w logcat, bufory 16 MB - [BOOT_DEBUG_PROPS].
+     * Wlasciwosci ida do product/etc/build.prop: vendor/odm init czyta w kontekscie vendor_init, ktoremu SELinux nie
+     * pozwala ustawic build_prop (ro.adb.secure) ani system_prop (persist.sys.usb.config) - init je odrzucal ("Do not
+     * have permissions to set"), RMX8899 2026-12-01: adb "unauthorized" mimo ro.adb.secure=0 w vendorze. product czyta
+     * init w swoim kontekscie (wolno mu wszystko) i jako ostatni plik - jego wartosci wygrywaja.
+     */
+    private fun addBootDebugProps(chosen: MutableMap<String, File>, outSys: File) {
+        step(tr("debugowanie startu: product/etc/build.prop", "boot debugging: product/etc/build.prop", "отладка загрузки: product/etc/build.prop"))
+        var prod = chosen["product"]
+        // dawca AOSP z product w ext4, bez wbudowanej aplikacji: do ext4 nie da sie dopisac - przepisanie na EROFS
+        if (prod != null && fsType(prod) == "ext4") {
+            val conv = productToErofs(prod, outSys)
+            if (conv != null) { prod = conv; chosen["product"] = conv }
+        }
+        val src = prod
+        if (src == null || fsType(src) != "erofs") {
+            log(tr("debugowanie startu: NIE DODANE - product ${if (src == null) "nie istnieje" else "nie jest EROFS (${fsType(src) ?: "?"})"}; vendor sie nie nadaje (init odrzuca z niego ro.adb.secure)",
+                "boot debugging: NOT ADDED - product ${if (src == null) "is missing" else "is not EROFS (${fsType(src) ?: "?"})"}; vendor is no use (init rejects ro.adb.secure from it)",
+                "отладка загрузки: НЕ ДОБАВЛЕНО - product ${if (src == null) "отсутствует" else "не EROFS (${fsType(src) ?: "?"})"}; vendor не подходит (init отклоняет из него ro.adb.secure)"))
+            return
+        }
+        val path = listOf("etc/build.prop", "build.prop").firstOrNull { p -> try { imgCat(src, p) != null } catch (_: IOException) { false } } ?: "etc/build.prop"
+        val old = try { imgCat(src, path)?.let { String(it) } ?: "" } catch (e: IOException) {
+            log(tr("debugowanie startu: NIE DODANE - nie odczytano product/$path (${e.message})", "boot debugging: NOT ADDED - could not read product/$path (${e.message})", "отладка загрузки: НЕ ДОБАВЛЕНО - не прочитан product/$path (${e.message})"))
+            return
+        }
+        // te same klucze wczesniej w pliku - wylaczone, zeby bylo widac, co nadpisano
+        val replaced = ArrayList<String>()
+        val lines = old.lines().map { l ->
+            val t = l.trim()
+            val k = t.substringBefore('=').trim()
+            if (!t.startsWith("#") && '=' in t && k in BOOT_DEBUG_PROPS) { replaced += t; "# Franken (diagnoza startu): $t" } else l
+        }
+        val text = lines.joinToString("\n").trimEnd('\n') + "\n\n# Franken: diagnoza startu (adb bez autoryzacji) - tylko do testow\n" +
+            BOOT_DEBUG_PROPS.entries.joinToString("") { (k, v) -> "$k=$v\n" }
+        // zapis jak przy innych poprawkach: blad przerywa budowe (product moze byc juz poprawianym obrazem z outSys)
+        val out = File(outSys, "product.img")
+        if (src.canonicalPath != out.canonicalPath) copyImage(src, out)
+        ErofsPatcher(out).use { p -> p.putFile(path, text.toByteArray()); p.commit() }
+        checkImage(out)
+        chosen["product"] = out
+        val list = BOOT_DEBUG_PROPS.entries.joinToString { (k, v) -> "$k=$v" }
+        val was = if (replaced.isEmpty()) "" else tr(" (zastapione: ${replaced.joinToString()})", " (replaced: ${replaced.joinToString()})", " (заменены: ${replaced.joinToString()})")
+        log(tr("debugowanie startu: product/$path + $list$was - adb od poczatku startu bez autoryzacji, dmesg w \"logcat -b kernel\": \"adb logcat\" z komputera, gdy system wisi. TYLKO DO DIAGNOZY - potem zbuduj bez tej opcji",
+            "boot debugging: product/$path + $list$was - adb from the start of boot without authorization, dmesg in \"logcat -b kernel\": \"adb logcat\" from a PC while the system hangs. DIAGNOSIS ONLY - rebuild without this option afterwards",
+            "отладка загрузки: product/$path + $list$was - adb с начала загрузки без авторизации, dmesg в «logcat -b kernel»: «adb logcat» с компьютера, пока система висит. ТОЛЬКО ДЛЯ ДИАГНОСТИКИ - потом пересоберите без этой опции"))
+    }
+
+    /**
      * Wlasciwosci, ktore system AOSP dawcy dostaje od SWOJEGO vendora, a vendor ColorOS ich nie ma (ColorOS ustawia
      * to swoim frameworkiem):
      *  - ro.telephony.default_network - bez niej domyslny tryb sieci to WCDMA_PREF (tylko 3G/2G), karta zostaje
@@ -878,33 +928,6 @@ class Franken(
      *    RMX8899 2026-12-01). Gdy dawca ich nie ma - standardowy zestaw profili telefonu.
      * Dopisywane do vendor/build.prop bazy tylko te, ktorych nie ustawia ani vendor/odm bazy, ani system dawcy.
      */
-    /**
-     * Diagnoza startu ([Options.bootDebug]): adbd od poczatku uruchamiania, bez autoryzacji klucza (po czyszczeniu danych
-     * komputer nie jest autoryzowany), bufory logcat 16 MB, zeby nie zginal poczatek startu. vendor/build.prop czyta sie po
-     * system/system_ext, a init pozwala pozniejszym plikom nadpisac takze ro.* - wiec ro.adb.secure=0 wygrywa z systemem.
-     */
-    private fun addBootDebugProps(chosen: MutableMap<String, File>, outSys: File) {
-        val vendor = chosen["vendor"] ?: return
-        if (fsType(vendor) != "erofs") { log(tr("debugowanie startu: vendor bazy nie jest EROFS - pomijam", "boot debugging: base vendor is not EROFS - skipping", "отладка загрузки: vendor базы не EROFS - пропускаю")); return }
-        val props = linkedMapOf(
-            "ro.adb.secure" to "0",
-            "persist.sys.usb.config" to "adb",
-            "persist.service.adb.enable" to "1",
-            "persist.logd.size" to "16777216",
-        )
-        val path = listOf("build.prop", "etc/build.prop").first { p -> try { imgCat(vendor, p) != null } catch (_: Exception) { false } }
-        val old = String(imgCat(vendor, path)!!)
-        val text = old.trimEnd('\n') + "\n\n# Franken: diagnoza startu (adb bez autoryzacji) - tylko do testow\n" + props.entries.joinToString("") { (k, v) -> "$k=$v\n" }
-        val out = File(outSys, "vendor.img")
-        if (vendor.canonicalPath != out.canonicalPath) copyImage(vendor, out)
-        ErofsPatcher(out).use { p -> p.putFile(path, text.toByteArray()); p.commit() }
-        checkImage(out)
-        chosen["vendor"] = out
-        log(tr("debugowanie startu: vendor/$path + ${props.keys.joinToString()} - adb dziala od poczatku startu i bez autoryzacji: \"adb logcat\" z komputera, gdy system wisi. TYLKO DO DIAGNOZY - potem zbuduj bez tej opcji",
-            "boot debugging: vendor/$path + ${props.keys.joinToString()} - adb runs from the start of boot without authorization: \"adb logcat\" from a PC while the system hangs. DIAGNOSIS ONLY - rebuild without this option afterwards",
-            "отладка загрузки: vendor/$path + ${props.keys.joinToString()} - adb работает с начала загрузки без авторизации: «adb logcat» с компьютера, пока система висит. ТОЛЬКО ДЛЯ ДИАГНОСТИКИ - потом пересоберите без этой опции"))
-    }
-
     private fun addDonorVendorProps(chosen: MutableMap<String, File>, donorImgs: Map<String, File>, outSys: File) {
         val vendor = chosen["vendor"] ?: return
         val base = readProps(vendor, listOf("build.prop", "etc/build.prop")) + readProps(chosen["odm"], listOf("etc/build.prop", "build.prop"))
@@ -1887,6 +1910,22 @@ class Franken(
             "bluetooth.profile.pan.nap.enabled" to "true",
             "bluetooth.profile.pan.panu.enabled" to "true",
             "bluetooth.profile.pbap.server.enabled" to "true",
+        )
+
+        /**
+         * Diagnoza startu ([Options.bootDebug]) - do product/etc/build.prop (kontekst init, plik czytany jako ostatni):
+         * ro.adb.secure=0 bez autoryzacji klucza; ro.debuggable=1, bo adbd czyta ro.adb.secure tylko w systemie
+         * debuggable albo przy stanie weryfikacji "orange"; ro.force.debuggable=1 - init po wczytaniu persist.* z /data
+         * jeszcze raz dopisuje adb do trybu USB (dane bez czyszczenia: zapisany tryb bez adb); ro.logd.kernel - dmesg
+         * (komunikaty init, odmowy SELinux) w "logcat -b kernel"; bufory 16 MB, zeby nie zginal poczatek startu.
+         */
+        val BOOT_DEBUG_PROPS = linkedMapOf(
+            "ro.adb.secure" to "0",
+            "ro.debuggable" to "1",
+            "ro.force.debuggable" to "1",
+            "ro.logd.kernel" to "true",
+            "persist.sys.usb.config" to "adb",
+            "persist.logd.size" to "16777216",
         )
 
         /** Reguly SELinux dla HAL-a bazy ([domain]) pod systemem AOSP; [feature] != null - tylko gdy Franken dodaje te funkcje. */
