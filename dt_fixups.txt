@@ -4,7 +4,10 @@
 #
 # cam_vio of every camera sensor/EEPROM/actuator/OIS (pm8010_m_l5); disabled in
 # LineageOS alor-regulators.dtsi -> "get failed for regulator cam_vio", camera
-# initialization failed. Already fixed in the DT patch for the next full build.
+# initialization failed. Already in the DT patch (0002) for the next full build.
 /soc/rsc@18900000/drv@2/rpmh-regulator-l5m-e0                      status  okay
-# PM8550 flash LED controller: disabled in the stock 25602 DT.
-/soc/arbiter@c400000/spmi@c426000/qcom,pm8550@1/led-controller@ee00  status  disabled
+#
+# NOT the PM8550 flash LED controller (led-controller@ee00): the camera flash
+# nodes need its LED class devices, else "failed to get led_classdev" and the
+# camera does not bind. (Stock dtbo fragment@67 disables the unit-less PWM
+# "led-controller"; fdtoverlay/libfdt wrongly matches that to @ee00.)
