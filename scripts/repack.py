@@ -362,9 +362,45 @@ def _modversions(path):
     return exports, imports, weak
 
 
-def symvers(dist):
-    """vmlinux (+ in-tree) exports from Module.symvers / vmlinux.symvers in dist."""
+def image_exports(dist):
+    """vmlinux exports with their CRCs, read from the Image itself (System.map gives
+    the __ksymtab/__kcrctab tables; arm64 Image file offset 0 is _text)."""
+    img, smap = os.path.join(dist, "Image"), os.path.join(dist, "System.map")
+    if not (os.path.exists(img) and os.path.exists(smap)):
+        return {}
+    want = {"_text"} | {f"__{e}___{t}{g}" for e in ("start", "stop")
+                        for t in ("ksymtab", "kcrctab") for g in ("", "_gpl")}
+    addr = {}
+    for line in open(smap):
+        f = line.split()
+        if len(f) >= 3 and f[2] in want:
+            addr[f[2]] = int(f[0], 16)
+    if len(addr) != len(want):
+        return {}
+    data = open(img, "rb").read()
+    base = addr["_text"]
     res = {}
+    for g in ("", "_gpl"):
+        s0, s1 = addr[f"__start___ksymtab{g}"], addr[f"__stop___ksymtab{g}"]
+        c0, c1 = addr[f"__start___kcrctab{g}"], addr[f"__stop___kcrctab{g}"]
+        n = (s1 - s0) // 12  # struct kernel_symbol {int value, name, namespace offsets}
+        if (c1 - c0) // 4 != n:
+            raise SystemExit(f"Image: __ksymtab{g} has {n} entries, __kcrctab{g} {(c1 - c0) // 4}")
+        for i in range(n):
+            ea = s0 + 12 * i
+            name_off = struct.unpack_from("<i", data, ea - base + 4)[0]
+            na = ea + 4 + name_off - base
+            name = data[na:data.index(b"\0", na)].decode()
+            res[name] = (struct.unpack_from("<I", data, c0 - base + 4 * i)[0], "vmlinux")
+    return res
+
+
+def symvers(dist):
+    """vmlinux exports {sym: (crc, owner)}: from the Image (+System.map) if possible,
+    else from vmlinux.symvers / Module.symvers."""
+    res = image_exports(dist)
+    if res:
+        return res
     for n in ("vmlinux.symvers", "Module.symvers"):
         p = os.path.join(dist, n)
         if os.path.exists(p):
@@ -398,17 +434,21 @@ def crc_check(placed_paths, kernel_syms, stock_pool, stock_used, frozen):
     for n, p in stock_pool.items():
         for s, c in modversions(p)[0].items():
             stock_exp[s].append((c, n))
-    problems, swaps = [], {}
+    problems, swaps, pre, stats = [], {}, [], collections.Counter()
     for s, who in sorted(owners.items()):
         if len(who) > 1 and who & stock_used:
             problems.append(f"{s} is exported twice: {', '.join(sorted(who))}")
     for n, p in sorted(placed_paths.items()):
         _, imports, weak = modversions(p)
+        stock = n in stock_used
         for s, c in imports.items():
             e = exp.get(s)
+            if not stock and e and e[1] == "vmlinux":
+                stats["new-build imports from vmlinux, CRC ok" if e[0] == c else
+                      "new-build imports from vmlinux, CRC differs"] += 1
             if e and e[0] == c:
                 continue
-            if n in stock_used:
+            if stock:
                 fix = [m for cc, m in stock_exp.get(s, []) if cc == c and m not in frozen
                        and (e is None or e[1] != "vmlinux")]
                 if fix:
@@ -418,10 +458,14 @@ def crc_check(placed_paths, kernel_syms, stock_pool, stock_used, frozen):
                 swaps.setdefault(n, f"imports {s} from stock {e[1]}")
                 continue
             if e is None and (s in weak or not kernel_syms):
-                continue  # weak, or maybe a kernel symbol (no vmlinux.symvers)
-            problems.append(f"{n}: {s} {c:#010x} " + (f"!= {e[0]:#010x} ({e[1]})" if e
-                            else "is exported by nothing"))
-    return problems, swaps
+                continue  # weak, or maybe a kernel symbol (no kernel CRCs)
+            msg = f"{n}: {s} {c:#010x} " + (f"!= {e[0]:#010x} ({e[1]})" if e
+                                            else "is exported by nothing")
+            if stock or (e and e[1] in ("vmlinux",) + tuple(stock_used)):
+                problems.append(msg)  # ours, or the check itself is off (new build vs its kernel)
+            else:
+                pre.append(msg)  # new build only: not caused by the stock modules
+    return problems, swaps, pre, stats
 
 
 def sig_report(image, placed_paths, kernel_syms, stock_used):
@@ -785,10 +829,21 @@ def main():
                 note(f"stock module {n}: not in your images")
         note("stock modules from your images: " + (", ".join(sorted(stock_used)) or "none"))
     kernel_syms = symvers(args.dist)
+    ms = os.path.join(args.dist, "Module.symvers")
+    if os.path.lexists(ms):
+        head = open(ms, errors="replace").read(200).splitlines()[:2] if os.path.exists(ms) else []
+        note(f"dist Module.symvers: {'symlink -> ' + os.readlink(ms) if os.path.islink(ms) else 'file'}"
+             f", {os.path.getsize(ms) if os.path.exists(ms) else 'dangling'} bytes, head {head}")
+    note(f"kernel exports with CRC: {len(kernel_syms)}"
+         + (f" (module_layout {kernel_syms['module_layout'][0]:#010x})"
+            if "module_layout" in kernel_syms else ""))
     if stock_used and not kernel_syms:
-        note("CRC check: no vmlinux.symvers/Module.symvers in dist; kernel symbols unchecked")
+        note("CRC check: no kernel export CRCs (Image+System.map or symvers) -> stock modules "
+             "cannot be verified")
+        write_report(args.out)
+        raise SystemExit("no kernel export CRCs for the stock-module check")
 
-    problems, swapped = [], {}
+    problems, swapped, pre, stats = [], {}, [], {}
     mark = len(REPORT)  # notes of a planning pass; only the last pass is kept
     for _attempt in range(10):
         del REPORT[mark:]
@@ -857,8 +912,8 @@ def main():
         placed_all = new_sys | new_ven | (set().union(*ram.values()) if ram else set())
         if not stock_used:
             break
-        problems, swaps = crc_check({n: dist_mods[n] for n in placed_all}, kernel_syms,
-                                    stock_pool, stock_used, ram_loaded)
+        problems, swaps, pre, stats = crc_check({n: dist_mods[n] for n in placed_all},
+                                                kernel_syms, stock_pool, stock_used, ram_loaded)
         swaps = {m: why for m, why in swaps.items() if m not in stock_used}
         if not swaps:
             break
@@ -870,6 +925,11 @@ def main():
         problems.append("stock module swaps did not converge")
     for m, why in sorted(swapped.items()):
         note(f"stock module {m} also taken from your images: {why}")
+    if stock_used:
+        note("CRC check: " + ", ".join(f"{k}: {v}" for k, v in sorted(stats.items())))
+        if pre:
+            note(f"CRC check: {len(pre)} unresolved import(s) inside the new build itself "
+                 "(not caused by stock modules): " + "; ".join(pre[:30]))
     if problems:
         for pr in problems[:60]:
             note("CRC check: " + pr)
@@ -879,8 +939,7 @@ def main():
         raise SystemExit(f"CRC check failed: {len(problems)} problem(s), see report.md")
     if stock_used:
         note(f"CRC check: all imports of the {len(placed_all)} placed modules match "
-             + ("vmlinux.symvers and the placed modules" if kernel_syms else
-                "the placed modules (no vmlinux.symvers: kernel symbols not checked)"))
+             + "the kernel's export CRCs and the placed modules")
         protect, signed, risky, unprot = sig_report(image, {n: dist_mods[n] for n in placed_all},
                                                     kernel_syms, stock_used)
         if unprot is not None:
