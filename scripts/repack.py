@@ -468,15 +468,28 @@ def crc_check(placed_paths, kernel_syms, stock_pool, stock_used, frozen):
     return problems, swaps, pre, stats
 
 
-def sig_report(image, placed_paths, kernel_syms, stock_used):
+def gki_symbol_lists(path):
+    """Union of ACK android/abi_gki_aarch64* symbol lists = what the kernel treats as
+    'unprotected' (usable by unsigned modules)."""
+    out = set()
+    for fn in sorted(os.listdir(path)) if path and os.path.isdir(path) else []:
+        if fn.startswith("abi_gki_aarch64") and not fn.endswith((".stg", ".xml")):
+            for l in open(os.path.join(path, fn), errors="replace"):
+                l = l.strip()
+                if l and not l.startswith(("[", "#")):
+                    out.add(l)
+    return out or None
+
+
+def sig_report(image, placed_paths, kernel_syms, stock_used, replaced=(), lists=None):
     """GKI CONFIG_MODULE_SIG_PROTECT: an unsigned module only gets kernel (and
     signed-module) symbols that are on the GKI 'unprotected' list. Stock modules
     are unsigned, so list what they take that no unsigned new-build module takes
     (that list cannot be read back from the Image)."""
     with open(image, "rb") as f:
         protect = b"Protected symbol: %s" in f.read()
-    unprotected = None  # the GKI symbol list(s), if the dist has them
-    for fn in ("abi_symbollist.raw", "abi_symbollist"):
+    unprotected = lists  # the GKI symbol list(s), if the dist / ACK checkout has them
+    for fn in () if lists else ("abi_symbollist.raw", "abi_symbollist"):
         fp = os.path.join(os.path.dirname(image), fn)
         if os.path.exists(fp):
             unprotected = {l.strip() for l in open(fp)
@@ -491,6 +504,9 @@ def sig_report(image, placed_paths, kernel_syms, stock_used):
     for n, p in placed_paths.items():
         if n not in signed and n not in stock_used:
             used_by_unsigned |= set(modversions(p)[1])
+    for p in replaced:  # new-build versions of the stock-replaced modules (same kernel)
+        if not is_signed(p):
+            used_by_unsigned |= set(modversions(p)[1])
     risky = []
     for n in sorted(stock_used & set(placed_paths)):
         if n in signed:
@@ -502,7 +518,9 @@ def sig_report(image, placed_paths, kernel_syms, stock_used):
                 tag = "" if unprotected is None else \
                     (" [on list]" if s in unprotected else " [NOT on list]")
                 risky.append(f"{n}: {s} ({o}){tag}")
-    return protect, signed, risky, unprotected
+    vm_used = {s for s in used_by_unsigned if exp.get(s) == "vmlinux"}
+    cov = None if unprotected is None else (len(vm_used & unprotected), len(vm_used))
+    return protect, signed, risky, unprotected, cov
 
 
 def norm_mod(name):
@@ -731,6 +749,7 @@ def main():
     ap.add_argument("--extra-vendor-modules", help="file: extra module names for vendor_dlkm")
     ap.add_argument("--mkdtboimg", help="mkdtboimg.py (only if dist has no dtbo.img)")
     ap.add_argument("--stock-modules", help="file: module names taken from your images")
+    ap.add_argument("--gki-symbol-lists", help="dir with ACK android/abi_gki_aarch64* lists")
     ap.add_argument("--work")
     args = ap.parse_args()
     if os.geteuid() != 0:
@@ -819,6 +838,7 @@ def main():
                     f.write(fr["entries"][f"{d}/{n}"]["data"])
                 stock_pool[n] = dst
     stock_used = set()
+    orig_dist = dict(dist_mods)  # new-build versions of modules later replaced by stock
     if args.stock_modules:
         for n in [l.strip() for l in open(args.stock_modules)
                   if l.strip() and not l.startswith("#")]:
@@ -940,17 +960,28 @@ def main():
     if stock_used:
         note(f"CRC check: all imports of the {len(placed_all)} placed modules match "
              + "the kernel's export CRCs and the placed modules")
-        protect, signed, risky, unprot = sig_report(image, {n: dist_mods[n] for n in placed_all},
-                                                    kernel_syms, stock_used)
+        protect, signed, risky, unprot, cov = sig_report(
+            image, {n: dist_mods[n] for n in placed_all}, kernel_syms, stock_used,
+            [orig_dist[n] for n in stock_used if n in orig_dist and orig_dist[n] != dist_mods[n]],
+            gki_symbol_lists(args.gki_symbol_lists))
+        blocked = [r for r in risky if "NOT on list" in r]
         if unprot is not None:
-            note(f"GKI symbol list in dist: {len(unprot)} symbols; stock imports not on it: "
-                 f"{sum('NOT on list' in r for r in risky)}")
+            note(f"GKI symbol lists: {len(unprot)} symbols; kernel symbols used by unsigned "
+                 f"new-build modules found on them: {cov[0]} of {cov[1]}; stock imports not "
+                 f"on them: {len(blocked)}")
+            if cov[0] < cov[1] * 0.995:
+                note("GKI symbol lists do not match this kernel -> not used for the check")
+                blocked = []
         note(f"kernel: CONFIG_MODULE_SIG_PROTECT {'on' if protect else 'off'}; signed modules "
              f"placed: {len(signed)} of {len(placed_all)} (stock: "
              f"{len(signed & stock_used)} of {len(stock_used)})")
         note(f"stock modules: {len(risky)} imported symbol(s) no unsigned new-build module "
              "uses" + (" (must be on the GKI unprotected list): " + ", ".join(
                  sorted(risky, key=lambda r: "NOT on list" not in r)[:80]) if risky else ""))
+        if protect and blocked:
+            write_report(args.out)
+            raise SystemExit(f"{len(blocked)} stock import(s) would be refused by "
+                             "CONFIG_MODULE_SIG_PROTECT (not on the GKI symbol lists)")
     unused = sorted(have - new_sys - new_ven - set().union(*ram.values()) if ram else set())
     note(f"new build: {len(have)} modules; not placed anywhere ({len(unused)}): "
          + (", ".join(unused) if unused else "none"))

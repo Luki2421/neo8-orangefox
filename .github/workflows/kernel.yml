@@ -198,6 +198,16 @@ jobs:
           git clone -q --depth 1 -b lineage-23.0 https://github.com/LineageOS/android_system_tools_mkbootimg tools/mkbootimg
           git clone -q --depth 1 -b lineage-24.0 https://github.com/LineageOS/android_external_avb tools/avb
           git clone -q --depth 1 -b lineage-24.0 https://github.com/LineageOS/android_system_libufdt tools/libufdt
+          # GKI symbol lists of the ACK branch LineageOS builds (unsigned-module symbol access)
+          ACK_BRANCH=$(curl -fsSL "https://raw.githubusercontent.com/LineageOS/android/$LINEAGE_BRANCH/snippets/kernel-$KERNEL_VERSION.xml" \
+            | grep -o 'path="kernel/platform/kernel-[0-9.]*/common"[^>]*revision="[^"]*"' \
+            | sed 's/.*revision="//; s/"$//' || true)
+          echo "ACK branch: ${ACK_BRANCH:-?}"
+          if [ -n "$ACK_BRANCH" ] && git clone -q --depth 1 --filter=blob:none --no-checkout \
+               -b "$ACK_BRANCH" https://android.googlesource.com/kernel/common tools/ack; then
+            git -C tools/ack sparse-checkout set --no-cone '/android/abi_gki_aarch64*' '!/android/*.stg' '!/android/*.xml'
+            git -C tools/ack checkout -q && ls tools/ack/android | head -40
+          fi
 
       - name: Repack
         id: repack
@@ -207,6 +217,7 @@ jobs:
           tar -I zstd -xf dl/kernel-dist.tar.zst -C dist
           EXTRA=""; [ -f extra_vendor_modules.txt ] && EXTRA="--extra-vendor-modules extra_vendor_modules.txt"
           [ -f stock_modules.txt ] && EXTRA="$EXTRA --stock-modules stock_modules.txt"
+          [ -d tools/ack/android ] && EXTRA="$EXTRA --gki-symbol-lists tools/ack/android"
           sudo -E python3 scripts/repack.py --base base --dist dist --out out --work work \
             --mkbootimg-dir tools/mkbootimg --avbtool tools/avb/avbtool.py \
             --avb-keys tools/avb/test/data --extract mount \
