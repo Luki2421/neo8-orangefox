@@ -63,6 +63,11 @@ def note(msg):
     REPORT.append(msg)
 
 
+def write_report(out):
+    with open(os.path.join(out, "report.md"), "w") as r:
+        r.write("# Repack report\n\n" + "\n".join(f"- {m}" for m in REPORT) + "\n")
+
+
 def sh(cmd, sudo=False, **kw):
     cmd = [str(c) for c in cmd]
     if sudo and os.geteuid() != 0:
@@ -275,6 +280,7 @@ def is_signed(path):
 def full_dependencies(dist_mods, work):
     """depmod over every module of the new build -> name -> [deps in load order]."""
     stage = os.path.join(work, "depmod-all")
+    shutil.rmtree(stage, ignore_errors=True)
     mdir = os.path.join(stage, "lib/modules/0.0/m")
     os.makedirs(mdir, exist_ok=True)
     for n, p in dist_mods.items():
@@ -320,6 +326,139 @@ def depmod_lines(groups, work, tag):
             txt = absolutize_dep(txt)
         res[g] = txt
     return res
+
+
+_MV_CACHE = {}
+
+
+def modversions(path):
+    """(exports {sym: crc}, imports {sym: crc}) of a .ko built with CONFIG_MODVERSIONS."""
+    if path in _MV_CACHE:
+        return _MV_CACHE[path]
+    _MV_CACHE[path] = _modversions(path)
+    return _MV_CACHE[path]
+
+
+def _modversions(path):
+    from elftools.elf.elffile import ELFFile
+    exports, imports, weak = {}, {}, set()
+    with open(path, "rb") as f:
+        e = ELFFile(f)
+        st = e.get_section_by_name(".symtab")
+        cache = {}
+        for sym in st.iter_symbols() if st else []:
+            if sym.name.startswith("__crc_") and isinstance(sym["st_shndx"], int):
+                sec = e.get_section(sym["st_shndx"])
+                data = cache.setdefault(sec.name, sec.data())
+                exports[sym.name[6:]] = struct.unpack_from("<I", data, sym["st_value"])[0]
+            elif sym["st_shndx"] == "SHN_UNDEF" and sym["st_info"]["bind"] == "STB_WEAK":
+                weak.add(sym.name)
+        v = e.get_section_by_name("__versions")
+        if v:
+            d = v.data()  # struct modversion_info { unsigned long crc; char name[56]; }
+            for off in range(0, len(d) - 63, 64):
+                crc = struct.unpack_from("<Q", d, off)[0] & 0xFFFFFFFF
+                imports[d[off + 8:off + 64].split(b"\0", 1)[0].decode()] = crc
+    return exports, imports, weak
+
+
+def symvers(dist):
+    """vmlinux (+ in-tree) exports from Module.symvers / vmlinux.symvers in dist."""
+    res = {}
+    for n in ("vmlinux.symvers", "Module.symvers"):
+        p = os.path.join(dist, n)
+        if os.path.exists(p):
+            for line in open(p):
+                f = line.split("\t")
+                if len(f) >= 3:
+                    res.setdefault(f[1], (int(f[0], 16), f[2]))
+    return res
+
+
+def crc_check(placed_paths, kernel_syms, stock_pool, stock_used, frozen):
+    """Check every import of every placed module against its exporter.
+
+    Returns (problems, swaps {module: reason}). A swap takes the stock module
+    instead of the new build's one (or adds it if the new build lacks it):
+      - a stock module needs a symbol that no placed module exports with its
+        CRC, but a stock module does;
+      - a new-build module imports from a module that is now stock and the
+        CRC differs (its stock version is taken too).
+    Modules in `frozen` (first-stage ramdisk) are never swapped."""
+    exp, owners = {}, collections.defaultdict(set)
+    for s, (c, o) in kernel_syms.items():
+        exp[s] = (c, "vmlinux" if o == "vmlinux" else os.path.basename(o) + ".ko")
+        if o == "vmlinux":
+            owners[s].add("vmlinux")
+    for n, p in placed_paths.items():
+        for s, c in modversions(p)[0].items():
+            exp[s] = (c, n)
+            owners[s].add(n)
+    stock_exp = collections.defaultdict(list)
+    for n, p in stock_pool.items():
+        for s, c in modversions(p)[0].items():
+            stock_exp[s].append((c, n))
+    problems, swaps = [], {}
+    for s, who in sorted(owners.items()):
+        if len(who) > 1 and who & stock_used:
+            problems.append(f"{s} is exported twice: {', '.join(sorted(who))}")
+    for n, p in sorted(placed_paths.items()):
+        _, imports, weak = modversions(p)
+        for s, c in imports.items():
+            e = exp.get(s)
+            if e and e[0] == c:
+                continue
+            if n in stock_used:
+                fix = [m for cc, m in stock_exp.get(s, []) if cc == c and m not in frozen
+                       and (e is None or e[1] != "vmlinux")]
+                if fix:
+                    swaps.setdefault(fix[0], f"{n} needs {s} ({c:#010x})")
+                    continue
+            elif e and e[1] in stock_used and n in stock_pool and n not in frozen:
+                swaps.setdefault(n, f"imports {s} from stock {e[1]}")
+                continue
+            if e is None and (s in weak or not kernel_syms):
+                continue  # weak, or maybe a kernel symbol (no vmlinux.symvers)
+            problems.append(f"{n}: {s} {c:#010x} " + (f"!= {e[0]:#010x} ({e[1]})" if e
+                            else "is exported by nothing"))
+    return problems, swaps
+
+
+def sig_report(image, placed_paths, kernel_syms, stock_used):
+    """GKI CONFIG_MODULE_SIG_PROTECT: an unsigned module only gets kernel (and
+    signed-module) symbols that are on the GKI 'unprotected' list. Stock modules
+    are unsigned, so list what they take that no unsigned new-build module takes
+    (that list cannot be read back from the Image)."""
+    with open(image, "rb") as f:
+        protect = b"Protected symbol: %s" in f.read()
+    unprotected = None  # the GKI symbol list(s), if the dist has them
+    for fn in ("abi_symbollist.raw", "abi_symbollist"):
+        fp = os.path.join(os.path.dirname(image), fn)
+        if os.path.exists(fp):
+            unprotected = {l.strip() for l in open(fp)
+                           if l.strip() and not l.lstrip().startswith(("[", "#"))}
+            break
+    signed = {n for n, p in placed_paths.items() if is_signed(p)}
+    exp = {s: "vmlinux" for s, (c, o) in kernel_syms.items() if o == "vmlinux"}
+    for n, p in placed_paths.items():
+        for s in modversions(p)[0]:
+            exp[s] = n
+    used_by_unsigned = set()
+    for n, p in placed_paths.items():
+        if n not in signed and n not in stock_used:
+            used_by_unsigned |= set(modversions(p)[1])
+    risky = []
+    for n in sorted(stock_used & set(placed_paths)):
+        if n in signed:
+            continue
+        for s in sorted(modversions(placed_paths[n])[1]):
+            o = exp.get(s)
+            if o and (o == "vmlinux" or (o in signed and o not in stock_used)) \
+                    and s not in used_by_unsigned and s != "module_layout":
+                tag = "" if unprotected is None else \
+                    (" [on list]" if s in unprotected else " [NOT on list]")
+                risky.append(f"{n}: {s} ({o}){tag}")
+    return protect, signed, risky, unprotected
 
 
 def norm_mod(name):
@@ -547,6 +686,7 @@ def main():
     ap.add_argument("--strip", help="llvm-strip binary (strip unsigned modules)")
     ap.add_argument("--extra-vendor-modules", help="file: extra module names for vendor_dlkm")
     ap.add_argument("--mkdtboimg", help="mkdtboimg.py (only if dist has no dtbo.img)")
+    ap.add_argument("--stock-modules", help="file: module names taken from your images")
     ap.add_argument("--work")
     args = ap.parse_args()
     if os.geteuid() != 0:
@@ -572,6 +712,8 @@ def main():
     if not os.path.exists(image):
         raise SystemExit("dist: no Image")
     log(f"dist: {len(dist_mods)} modules")
+    others = sorted(f for f in os.listdir(args.dist) if not f.endswith(".ko"))
+    note(f"dist: {len(dist_mods)} modules; other files: " + ", ".join(others[:60]))
 
     # ---- old module locations
     log("== reading base images")
@@ -615,68 +757,141 @@ def main():
     # first; vendor_dlkm modules.dep covers vendor_dlkm + system_dlkm only and
     # symbols from already-loaded ramdisk modules resolve at load time.
     log("== planning module sets")
-    deps = full_dependencies(dist_mods, work)
-    have = set(dist_mods)
-
-    def listed(md, names=LIST_FILES[:3]):
-        out = set()
-        for lf in names:
-            for l in md.lists.get(lf, "").splitlines():
-                if l.strip() and not l.startswith("#"):
-                    out.add(os.path.basename(l.strip()))
-        return out
-
-    def close(required, pool, available, where):
-        """add every dependency of `required` that is not available to `pool`."""
-        for m in sorted(required):
-            for d in deps.get(m, []):
-                if d not in pool and d not in available:
-                    pool.add(d)
-                    note(f"{where}: added dependency {d} (needed by {m})")
-
-    ram = {}          # (fragment index, dir) -> set of modules in that dir
-    ram_loaded = set()  # modules really loaded in first stage (normal boot)
+    # old (stock) modules as files: for --stock-modules and for symbols that only
+    # a stock module dropped from the new build exports
+    stock_pool = {}
+    sdir = os.path.join(work, "stock")
+    os.makedirs(sdir, exist_ok=True)
+    for part in ("system_dlkm", "vendor_dlkm"):  # vendor_dlkm copy wins
+        for n in trees[part]["mods"].names:
+            dst = os.path.join(sdir, n)
+            shutil.copy2(os.path.join(trees[part]["mdir"], n), dst)
+            stock_pool[n] = dst
     for fr, d, md in ramdisk_dirs:
-        key = (frags.index(fr), d)
-        ram[key] = set(md.names) & have
-        close(listed(md) & have, ram[key], set(), f"vendor_boot:{d}")
-        boot_list = listed(md, ("modules.load",)) & have
-        loaded = set(boot_list)
-        for m in boot_list:
-            loaded.update(deps.get(m, []))
-        ram_loaded |= loaded & ram[key]
+        for n in md.names:
+            if n not in stock_pool:
+                dst = os.path.join(sdir, n)
+                with open(dst, "wb") as f:
+                    f.write(fr["entries"][f"{d}/{n}"]["data"])
+                stock_pool[n] = dst
+    stock_used = set()
+    if args.stock_modules:
+        for n in [l.strip() for l in open(args.stock_modules)
+                  if l.strip() and not l.startswith("#")]:
+            if n in stock_pool:
+                dist_mods[n] = stock_pool[n]
+                stock_used.add(n)
+            else:
+                note(f"stock module {n}: not in your images")
+        note("stock modules from your images: " + (", ".join(sorted(stock_used)) or "none"))
+    kernel_syms = symvers(args.dist)
+    if stock_used and not kernel_syms:
+        note("CRC check: no vmlinux.symvers/Module.symvers in dist; kernel symbols unchecked")
 
-    old_sys = set(trees["system_dlkm"]["mods"].names)
-    sys_list = os.path.join(args.dist, "system_dlkm.modules.load")
-    dist_sys = set()
-    if os.path.exists(sys_list):
-        dist_sys = {os.path.basename(l.strip()) for l in open(sys_list) if l.strip()}
-    new_sys = (old_sys | dist_sys) & have
-    old_ven = set(trees["vendor_dlkm"]["mods"].names)
-    new_ven = old_ven & have  # stock keeps e.g. zram/zsmalloc in BOTH dlkm partitions
-    ven_listed = listed(trees["vendor_dlkm"]["mods"]) & have
-    append_ven = []  # appended to vendor_dlkm modules.load, in this order
-    if args.extra_vendor_modules:
-        extra = {l.strip() for l in open(args.extra_vendor_modules)
-                 if l.strip() and not l.startswith("#")}
-        note(f"extra vendor modules requested: {sorted(extra)}; "
-             f"missing in build: {sorted(extra - have)}")
-        append_ven += sorted(extra & have)
-    # drivers renamed between the old and the new build (same DT compatible)
-    old_loaded = set(listed(trees["vendor_dlkm"]["mods"])) | set(listed(trees["system_dlkm"]["mods"]))
-    old_alias = [trees[p]["mods"].lists.get("modules.alias", "") for p in ("vendor_dlkm", "system_dlkm")]
-    for _, _, md in ramdisk_dirs:
-        old_loaded |= listed(md)
-        old_alias.append(md.lists.get("modules.alias", ""))
-    placed = new_sys | new_ven | set().union(*ram.values()) if ram else new_sys | new_ven
-    append_ven += sorted(driver_coverage(args, work, old_alias, old_loaded, placed, have)
-                         - set(append_ven))
-    for m in append_ven:
-        if m not in new_sys:
-            new_ven.add(m)
-        ven_listed.add(m)
-    close(ven_listed | listed(trees["system_dlkm"]["mods"]) & have, new_ven,
-          new_sys | ram_loaded, "vendor_dlkm")
+    problems, swapped = [], {}
+    mark = len(REPORT)  # notes of a planning pass; only the last pass is kept
+    for _attempt in range(10):
+        del REPORT[mark:]
+        deps = full_dependencies(dist_mods, work)
+        have = set(dist_mods)
+
+        def listed(md, names=LIST_FILES[:3]):
+            out = set()
+            for lf in names:
+                for l in md.lists.get(lf, "").splitlines():
+                    if l.strip() and not l.startswith("#"):
+                        out.add(os.path.basename(l.strip()))
+            return out
+
+        def close(required, pool, available, where):
+            """add every dependency of `required` that is not available to `pool`."""
+            for m in sorted(required):
+                for d in deps.get(m, []):
+                    if d not in pool and d not in available:
+                        pool.add(d)
+                        note(f"{where}: added dependency {d} (needed by {m})")
+
+        ram = {}          # (fragment index, dir) -> set of modules in that dir
+        ram_loaded = set()  # modules really loaded in first stage (normal boot)
+        for fr, d, md in ramdisk_dirs:
+            key = (frags.index(fr), d)
+            ram[key] = set(md.names) & have
+            close(listed(md) & have, ram[key], set(), f"vendor_boot:{d}")
+            boot_list = listed(md, ("modules.load",)) & have
+            loaded = set(boot_list)
+            for m in boot_list:
+                loaded.update(deps.get(m, []))
+            ram_loaded |= loaded & ram[key]
+
+        old_sys = set(trees["system_dlkm"]["mods"].names)
+        sys_list = os.path.join(args.dist, "system_dlkm.modules.load")
+        dist_sys = set()
+        if os.path.exists(sys_list):
+            dist_sys = {os.path.basename(l.strip()) for l in open(sys_list) if l.strip()}
+        new_sys = (old_sys | dist_sys) & have
+        old_ven = set(trees["vendor_dlkm"]["mods"].names)
+        new_ven = old_ven & have  # stock keeps e.g. zram/zsmalloc in BOTH dlkm partitions
+        ven_listed = listed(trees["vendor_dlkm"]["mods"]) & have
+        append_ven = []  # appended to vendor_dlkm modules.load, in this order
+        if args.extra_vendor_modules:
+            extra = {l.strip() for l in open(args.extra_vendor_modules)
+                     if l.strip() and not l.startswith("#")}
+            note(f"extra vendor modules requested: {sorted(extra)}; "
+                 f"missing in build: {sorted(extra - have)}")
+            append_ven += sorted(extra & have)
+        # drivers renamed between the old and the new build (same DT compatible)
+        old_loaded = set(listed(trees["vendor_dlkm"]["mods"])) | set(listed(trees["system_dlkm"]["mods"]))
+        old_alias = [trees[p]["mods"].lists.get("modules.alias", "") for p in ("vendor_dlkm", "system_dlkm")]
+        for _, _, md in ramdisk_dirs:
+            old_loaded |= listed(md)
+            old_alias.append(md.lists.get("modules.alias", ""))
+        placed = new_sys | new_ven | set().union(*ram.values()) if ram else new_sys | new_ven
+        append_ven += sorted(driver_coverage(args, work, old_alias, old_loaded, placed, have)
+                             - set(append_ven))
+        for m in append_ven:
+            if m not in new_sys:
+                new_ven.add(m)
+            ven_listed.add(m)
+        close(ven_listed | listed(trees["system_dlkm"]["mods"]) & have, new_ven,
+              new_sys | ram_loaded, "vendor_dlkm")
+        placed_all = new_sys | new_ven | (set().union(*ram.values()) if ram else set())
+        if not stock_used:
+            break
+        problems, swaps = crc_check({n: dist_mods[n] for n in placed_all}, kernel_syms,
+                                    stock_pool, stock_used, ram_loaded)
+        swaps = {m: why for m, why in swaps.items() if m not in stock_used}
+        if not swaps:
+            break
+        for m, why in swaps.items():
+            dist_mods[m] = stock_pool[m]
+            stock_used.add(m)
+            swapped[m] = why
+    else:
+        problems.append("stock module swaps did not converge")
+    for m, why in sorted(swapped.items()):
+        note(f"stock module {m} also taken from your images: {why}")
+    if problems:
+        for pr in problems[:60]:
+            note("CRC check: " + pr)
+        if len(problems) > 60:
+            note(f"CRC check: ... {len(problems) - 60} more")
+        write_report(args.out)
+        raise SystemExit(f"CRC check failed: {len(problems)} problem(s), see report.md")
+    if stock_used:
+        note(f"CRC check: all imports of the {len(placed_all)} placed modules match "
+             + ("vmlinux.symvers and the placed modules" if kernel_syms else
+                "the placed modules (no vmlinux.symvers: kernel symbols not checked)"))
+        protect, signed, risky, unprot = sig_report(image, {n: dist_mods[n] for n in placed_all},
+                                                    kernel_syms, stock_used)
+        if unprot is not None:
+            note(f"GKI symbol list in dist: {len(unprot)} symbols; stock imports not on it: "
+                 f"{sum('NOT on list' in r for r in risky)}")
+        note(f"kernel: CONFIG_MODULE_SIG_PROTECT {'on' if protect else 'off'}; signed modules "
+             f"placed: {len(signed)} of {len(placed_all)} (stock: "
+             f"{len(signed & stock_used)} of {len(stock_used)})")
+        note(f"stock modules: {len(risky)} imported symbol(s) no unsigned new-build module "
+             "uses" + (" (must be on the GKI unprotected list): " + ", ".join(
+                 sorted(risky, key=lambda r: "NOT on list" not in r)[:80]) if risky else ""))
     unused = sorted(have - new_sys - new_ven - set().union(*ram.values()) if ram else set())
     note(f"new build: {len(have)} modules; not placed anywhere ({len(unused)}): "
          + (", ".join(unused) if unused else "none"))
@@ -817,8 +1032,7 @@ def main():
         for n in ("boot", "vendor_boot", "dtbo", "vendor_dlkm", "system_dlkm"):
             p = os.path.join(args.out, n + ".img")
             s.write(f"{hashlib.sha256(open(p, 'rb').read()).hexdigest()}  {n}.img\n")
-    with open(os.path.join(args.out, "report.md"), "w") as r:
-        r.write("# Repack report\n\n" + "\n".join(f"- {m}" for m in REPORT) + "\n")
+    write_report(args.out)
     log("done -> " + args.out)
 
 

@@ -9,6 +9,7 @@ on:
       - "patches/**"
       - "scripts/**"
       - "extra_vendor_modules.txt"
+      - "stock_modules.txt"
   workflow_dispatch:
     inputs:
       skip_build:
@@ -193,17 +194,19 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq erofs-utils lz4 cpio kmod android-sdk-libsparse-utils \
-            llvm zstd device-tree-compiler attr zip >/dev/null
+            llvm zstd device-tree-compiler attr zip python3-pyelftools >/dev/null
           git clone -q --depth 1 -b lineage-23.0 https://github.com/LineageOS/android_system_tools_mkbootimg tools/mkbootimg
           git clone -q --depth 1 -b lineage-24.0 https://github.com/LineageOS/android_external_avb tools/avb
           git clone -q --depth 1 -b lineage-24.0 https://github.com/LineageOS/android_system_libufdt tools/libufdt
 
       - name: Repack
+        id: repack
         if: steps.base.outputs.ok == 'true'
         run: |
           mkdir -p dist out
           tar -I zstd -xf dl/kernel-dist.tar.zst -C dist
           EXTRA=""; [ -f extra_vendor_modules.txt ] && EXTRA="--extra-vendor-modules extra_vendor_modules.txt"
+          [ -f stock_modules.txt ] && EXTRA="$EXTRA --stock-modules stock_modules.txt"
           sudo -E python3 scripts/repack.py --base base --dist dist --out out --work work \
             --mkbootimg-dir tools/mkbootimg --avbtool tools/avb/avbtool.py \
             --avb-keys tools/avb/test/data --extract mount \
@@ -211,6 +214,28 @@ jobs:
             --mkdtboimg tools/libufdt/utils/src/mkdtboimg.py $EXTRA
           sudo chown -R "$USER" out
           python3 scripts/check_dtbo.py out/dtbo.img
+
+      - name: Report as annotations
+        if: always() && steps.base.outputs.ok == 'true'
+        env:
+          OUTCOME: ${{ steps.repack.outcome }}
+        run: |
+          sudo cat out/report.md 2>/dev/null | python3 -c '
+          import os, sys
+          keys = ("stock", "CRC", "SIG_PROTECT", "signed", "GKI", "dist:", "driver check", "->")
+          lines = [l.rstrip()[:900] for l in sys.stdin if any(k in l for k in keys)]
+          kind = "notice" if os.environ["OUTCOME"] == "success" else "error"
+          chunks, cur = [], ""
+          for l in lines:
+              if len(cur) + len(l) > 3500:
+                  chunks.append(cur); cur = ""
+              cur += l + "\n"
+          if cur:
+              chunks.append(cur)
+          for i, c in enumerate(chunks[:9]):
+              c = c.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::{kind} title=repack report {i + 1}/{len(chunks)}::{c}")
+          ' || true
 
       - name: Verify SELinux labels in vendor_dlkm / system_dlkm
         if: steps.base.outputs.ok == 'true'

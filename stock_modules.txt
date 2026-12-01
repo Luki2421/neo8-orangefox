@@ -1,0 +1,13 @@
+# Modules taken from YOUR current images (base-images) instead of the new build.
+# repack.py checks the modversions CRC of every import against the new kernel
+# and the other placed modules, pulls in stock providers when needed, and stops
+# the build if anything does not match.
+#
+# Camera: the ROM's CamX was built against the stock camera UAPI
+# (LineageOS camera.ko has larger cam_sensor_res_info / csiphy aux structs).
+camera.ko
+camera_extension.ko
+# Touch (HBP): stock gesture interface used by the ROM for double-tap-to-wake
+# (LineageOS reports gestures as KEY_WAKEUP and changed the HBP reporting path).
+oplus_hbp_core.ko
+oplus_ft3683g.ko
