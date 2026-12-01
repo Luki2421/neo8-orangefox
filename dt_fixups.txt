@@ -11,3 +11,12 @@
 # nodes need its LED class devices, else "failed to get led_classdev" and the
 # camera does not bind. (Stock dtbo fragment@67 disables the unit-less PWM
 # "led-controller"; fdtoverlay/libfdt wrongly matches that to @ee00.)
+#
+# GPU: use the stock 25602 table. LineageOS alor.dtb adds a bin for SKUs
+# 65780/65781/3 (OnePlus 15R: 1300 MHz top level, other bus/ACD votes) in front
+# of the stock-identical sku-0 bin, which also starts at 403 MHz instead of the
+# stock 195 MHz. Keep only the stock table and let it match every SKU the
+# LineageOS DT accepted (so the GPU cannot end up without a table).
+/soc/qcom,kgsl-3d0@3d00000/qcom,gpu-pwrlevel-bins/qcom,gpu-pwrlevels-0  !delete-node
+/soc/qcom,kgsl-3d0@3d00000/qcom,gpu-pwrlevel-bins/qcom,gpu-pwrlevels-1  qcom,sku-codes        u32:65780,65781,3,0
+/soc/qcom,kgsl-3d0@3d00000/qcom,gpu-pwrlevel-bins/qcom,gpu-pwrlevels-1  qcom,initial-pwrlevel u32:16

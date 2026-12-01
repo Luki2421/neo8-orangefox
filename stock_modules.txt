@@ -2,6 +2,8 @@
 # repack.py checks the modversions CRC of every import against the new kernel
 # and the other placed modules, pulls in stock providers when needed, and stops
 # the build if anything does not match.
+# A leading "?" marks an optional module: if it (or what it pulls in) does not
+# fit, it is left out instead of failing the build (see report.md).
 #
 # Camera: the ROM's CamX was built against the stock camera UAPI
 # (LineageOS camera.ko has larger cam_sensor_res_info / csiphy aux structs).
@@ -11,3 +13,31 @@ camera_extension.ko
 # (LineageOS reports gestures as KEY_WAKEUP and changed the HBP reporting path).
 oplus_hbp_core.ko
 oplus_ft3683g.ko
+#
+# Scheduler / CPU frequency: the stock sched-walt is OPLUS-modified and drives
+# frequency through the OPLUS frame boost (fbg_*), sched assist, task overload
+# and cpufreq bouncing modules; LineageOS's plain QC WALT keeps clocks higher.
+# All first-stage (vendor_boot) on stock.
+sched-walt.ko
+oplus_bsp_sched_assist.ko
+oplus_bsp_frame_boost.ko
+oplus_bsp_task_overload.ko
+cpufreq_bouncing.ko
+oplus_uclamp.ko
+oplus_bsp_kpie.ko
+oplus_wq_dynamic_priority.ko
+# Rest of the stock OPLUS scheduler/power set (vendor_dlkm on stock).
+?oplus_bsp_game_opt.ko
+?oplus_bsp_geas_cpu.ko
+?oplus_bsp_geas_system.ko
+?oplus_bsp_task_load.ko
+?oplus_bsp_task_sched.ko
+?oplus_bsp_task_cpustats.ko
+?oplus_bsp_schedinfo.ko
+?oplus_freqqos_monitor.ko
+?ua_cpu_ioctl.ko
+?oplus_bsp_waker_identify.ko
+?oplus_locking_strategy.ko
+?oplus_binder_strategy.ko
+?oplus_bsp_sched_ext.ko
+?oplus_power_hook.ko

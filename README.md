@@ -48,10 +48,11 @@ powrót: `neo8-stock-kernel-restore.zip`. Fastboot i szczegóły: [FLASH.md](FLA
 - `extra_vendor_modules.txt`: dodatkowe moduły (nazwy `.ko`, po jednej w linii) do vendor_dlkm
   i jego `modules.load`.
 - `stock_modules.txt`: moduły brane z Twoich obecnych obrazów zamiast z nowego builda
-  (teraz kamera i dotyk HBP: `camera.ko`, `camera_extension.ko`, `oplus_hbp_core.ko`,
-  `oplus_ft3683g.ko`). `repack.py` sprawdza CRC (modversions) każdego importu względem nowego
+  (kamera, dotyk HBP i stockowy, zmodyfikowany przez OPLUS scheduler WALT z modułami
+  OPLUS; `?nazwa` = opcjonalny, pomijany automatycznie, jeśli się nie zgadza). `repack.py` sprawdza CRC (modversions) każdego importu względem nowego
   kernela i pozostałych modułów, dobiera potrzebne moduły stockowe i zatrzymuje build, jeśli
   coś się nie zgadza. Wynik jest w `report.md` i w adnotacjach joba.
 - `dt_fixups.txt`: poprawki device tree nakładane na DTB/DTBO z builda (ścieżka węzła w
   scalonym drzewie u9, właściwość, wartość), sprawdzane po scaleniu. Teraz: regulator L5M
-  (`cam_vio` wszystkich aparatów) włączony, jak w stockowym DT.
+  (`cam_vio` wszystkich aparatów) włączony i stockowa tabela GPU (bez binu 1300 MHz z 15R,
+  start 195 MHz), jak w stockowym DT.
