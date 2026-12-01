@@ -181,6 +181,7 @@ class Franken(
             checkContexts(chosen, outSys)
             fixAudioVolumes(chosen, outSys)
             addDonorVendorProps(chosen, donorImgs, outSys)
+            fixPrivappPermissions(chosen, donorImgs, outSys)
             copyDonorOverlays(chosen, donorImgs, outSys)
             fixDonorLibs(chosen, outSys)
             disableRearLeds(chosen, outSys)
@@ -953,6 +954,75 @@ class Franken(
                 if (forced) " - with this donor adb stays \"unauthorized\" WITHOUT A KEY" else " (without a key adb works only if the donor init does not force ro.adb.secure)",
             "отладка загрузки: нет ключа adb ПК - скопируйте с ПК %USERPROFILE%\\.android\\adbkey.pub в FrankenFlasher/ на этом телефоне и соберите заново" +
                 if (forced) " - с этим донором БЕЗ КЛЮЧА adb останется «unauthorized»" else " (без ключа adb работает, только если init донора не навязывает ro.adb.secure)"))
+    }
+
+    /**
+     * ro.control_privapp_permissions jak u dawcy na jego wlasnym vendorze. Vendor ColorOS ustawia "enforce", a aplikacje
+     * uprzywilejowane dawcy AOSP nie zawsze maja wpisy w privapp-permissions (PenguinOS gms: Launcher3QuickStep,
+     * PixelAIPrebuilt, Velvet, PenguinSetupWizard). Przy "enforce" PackageManagerService.systemReady rzuca
+     * IllegalStateException "Signature|privileged permissions not in privileged permission allowlist" - system_server
+     * pada przy kazdym starcie, telefon wisi na animacji (RMX8899 2026-12-01: 69 restartow). Dawca bez tej wlasciwosci
+     * -> "log": uprawnienia przyznane jak bez ustawienia, naruszenia tylko w logu. Wlasciwosc ma kontekst
+     * packagemanager_config_prop - vendor_init moze ja ustawic, wiec poprawka w build.prop vendora/odm bazy.
+     */
+    private fun fixPrivappPermissions(chosen: MutableMap<String, File>, donorImgs: Map<String, File>, outSys: File) {
+        val key = "ro.control_privapp_permissions"
+        val vPaths = listOf("build.prop", "etc/build.prop")
+        val oPaths = listOf("etc/build.prop", "build.prop")
+        val sys = readProps(chosen["system"], listOf("system/build.prop", "build.prop")) + readProps(chosen["system_ext"], oPaths)
+        val prod = readProps(chosen["product"], oPaths)
+        val baseV = readProps(chosen["vendor"], vPaths)
+        val baseO = readProps(chosen["odm"], oPaths)
+        // kolejnosc jak w init: system, system_ext, vendor, odm, product
+        val mix = (sys + baseV + baseO + prod)[key]
+        if (mix != "enforce") return
+        val donor = (sys + readProps(donorImgs["vendor"], vPaths) + readProps(donorImgs["odm"], oPaths) + prod)[key]
+        if (donor == "enforce") {
+            log(tr("uprawnienia aplikacji: $key=enforce, tak samo u dawcy na jego vendorze - zostaje",
+                "app permissions: $key=enforce, same as the donor on its own vendor - kept",
+                "разрешения приложений: $key=enforce, как у донора на его vendor - оставлено"))
+            return
+        }
+        val want = donor?.takeIf { it == "log" || it == "disable" } ?: "log"
+        val why = "jak u dawcy na jego vendorze - aplikacje dawcy bez wpisow w privapp-permissions"
+        val edited = ArrayList<String>()
+        if (key in baseV) setPropIn(chosen, "vendor", vPaths, outSys, key, want, why, append = false)?.let { edited += "vendor/$it" }
+        if (key in baseO) setPropIn(chosen, "odm", oPaths, outSys, key, want, why, append = false)?.let { edited += "odm/$it" }
+        if (edited.isEmpty()) setPropIn(chosen, "vendor", vPaths, outSys, key, want, why, append = true)?.let { edited += "vendor/$it" }
+        if (edited.isEmpty()) {
+            log(tr("uprawnienia aplikacji: UWAGA - $key=enforce, a vendor/odm bazy nie sa EROFS - nie zmienione. System dawcy moze padac przy starcie (privapp-permissions)",
+                "app permissions: WARNING - $key=enforce and base vendor/odm are not EROFS - not changed. The donor system may crash at boot (privapp-permissions)",
+                "разрешения приложений: ВНИМАНИЕ - $key=enforce, а vendor/odm базы не EROFS - не изменено. Система донора может падать при загрузке (privapp-permissions)"))
+            return
+        }
+        log(tr("uprawnienia aplikacji: $key enforce -> $want (dawca na swoim vendorze: ${donor ?: "nie ustawia"}) w ${edited.joinToString()} - przy enforce system_server padal przy kazdym starcie, gdy aplikacja uprzywilejowana dawcy ma uprawnienie spoza listy privapp-permissions (wieczna animacja startu)",
+            "app permissions: $key enforce -> $want (donor on its own vendor: ${donor ?: "not set"}) in ${edited.joinToString()} - with enforce system_server crashed on every boot when a donor privileged app has a permission missing from privapp-permissions (endless boot animation)",
+            "разрешения приложений: $key enforce -> $want (донор на своём vendor: ${donor ?: "не задано"}) в ${edited.joinToString()} - при enforce system_server падал при каждой загрузке, если у привилегированного приложения донора есть разрешение вне списка privapp-permissions (бесконечная анимация загрузки)"))
+    }
+
+    /**
+     * Ustawia [key]=[value] w build.prop obrazu EROFS [part]: istniejace linie z kluczem zostaja jako komentarz i dostaja
+     * nowa wartosc; gdy klucza nie ma - dopisanie na koncu ([append]) albo nic. Zwraca sciezke pliku albo null.
+     */
+    private fun setPropIn(chosen: MutableMap<String, File>, part: String, paths: List<String>, outSys: File,
+                          key: String, value: String, why: String, append: Boolean): String? {
+        val img = chosen[part] ?: return null
+        if (fsType(img) != "erofs") return null
+        val path = paths.firstOrNull { p -> try { imgCat(img, p) != null } catch (_: IOException) { false } } ?: return null
+        val old = String(imgCat(img, path) ?: return null)
+        var found = false
+        val lines = old.lines().map { l ->
+            val t = l.trim()
+            if (!t.startsWith("#") && '=' in t && t.substringBefore('=').trim() == key) { found = true; "# Franken ($why): $t\n$key=$value" } else l
+        }
+        if (!found && !append) return null
+        val text = if (found) lines.joinToString("\n") else old.trimEnd('\n') + "\n\n# Franken: $why\n$key=$value\n"
+        val out = File(outSys, "$part.img")
+        if (img.canonicalPath != out.canonicalPath) copyImage(img, out)
+        ErofsPatcher(out).use { p -> p.putFile(path, text.toByteArray()); p.commit() }
+        checkImage(out)
+        chosen[part] = out
+        return path
     }
 
     /** Cel symlinka [name] w korzeniu obrazu (ext4 albo EROFS) albo null. */
