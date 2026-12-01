@@ -52,3 +52,6 @@ powrót: `neo8-stock-kernel-restore.zip`. Fastboot i szczegóły: [FLASH.md](FLA
   `oplus_ft3683g.ko`). `repack.py` sprawdza CRC (modversions) każdego importu względem nowego
   kernela i pozostałych modułów, dobiera potrzebne moduły stockowe i zatrzymuje build, jeśli
   coś się nie zgadza. Wynik jest w `report.md` i w adnotacjach joba.
+- `dt_fixups.txt`: poprawki device tree nakładane na DTB/DTBO z builda (ścieżka węzła w
+  scalonym drzewie u9, właściwość, wartość), sprawdzane po scaleniu. Teraz: regulator L5M
+  (`cam_vio` wszystkich aparatów) włączony i lampa PM8550 wyłączona, jak w stockowym DT.

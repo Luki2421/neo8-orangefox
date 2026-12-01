@@ -1,0 +1,64 @@
+From d60de8cf5877895e6bb24291906d260fdf0bab68 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 1 Dec 2026 08:01:41 +0100
+Subject: [PATCH] oplus: u9: enable L5M (camera cam_vio), disable PM8550 flash
+ LED as stock
+
+L5M (pm8010_m_l5) supplies cam_vio of every u9 camera sensor, EEPROM,
+actuator and OIS. alor-regulators.dtsi disables it and the u9 overlay did
+not re-enable it (macan-alor-common.dtsi does), so the camera driver failed
+with "get failed for regulator cam_vio" and the whole camera stack did not
+bind. The stock 25602 DT has it enabled.
+
+The PM8550 flash LED controller is disabled in the stock 25602 DT; do the
+same.
+
+Checked: merged alor.dtb + u9 overlay differs from the stock merged DT in
+node status only in /reserved-memory/dsm_partition_2_region.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01JXrdqAetkHfzQ21SjUidS6
+---
+ oplus/u9-alor-common.dtsi    | 10 ++++++++--
+ oplus/u9_overlay_common.dtsi |  3 +++
+ 2 files changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/oplus/u9-alor-common.dtsi b/oplus/u9-alor-common.dtsi
+index bf6d0ff..0d7f08c 100644
+--- a/oplus/u9-alor-common.dtsi
++++ b/oplus/u9-alor-common.dtsi
+@@ -24,9 +24,15 @@
+ #include "../qcom/audio/oplus/u9-25602-audio-alor-overlay.dtsi"
+ 
+ /*
+- * macan-alor-common.dtsi also force-enables rpmh-regulator-l5m-e0.
+- * Not copied: unverified whether u9 needs it. Check against stock dtbo first.
++ * L5M (pm8010_m_l5) is cam_vio of every u9 camera sensor, EEPROM, actuator
++ * and OIS. alor-regulators.dtsi disables it; the stock 25602 DT has it
++ * enabled (macan-alor-common.dtsi enables it the same way).
+  */
++&apps_rsc_drv2 {
++	rpmh-regulator-l5m-e0 {
++		status = "okay";
++	};
++};
+ 
+ &pmk8550 {
+ 	pon_hlos@1300 {
+diff --git a/oplus/u9_overlay_common.dtsi b/oplus/u9_overlay_common.dtsi
+index 3bea901..bd9af13 100755
+--- a/oplus/u9_overlay_common.dtsi
++++ b/oplus/u9_overlay_common.dtsi
+@@ -225,6 +225,9 @@
+ };
+ 
+ &pm8550_led_flash {
++    /* disabled in the stock 25602 DT */
++    status = "disabled";
++
+     pm8550_flash_led3: led-3 {
+         function = LED_FUNCTION_FLASH;
+         color = <LED_COLOR_ID_YELLOW>;
+-- 
+2.43.0
+

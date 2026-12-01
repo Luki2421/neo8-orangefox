@@ -577,11 +577,146 @@ def enabled_compatibles(dtb_path):
     return out
 
 
+# --------------------------------------------------------------------------- DT fixups
+
+def fdt_split(data):
+    """concatenated FDT blobs (dtb.img) -> ([blobs], trailing bytes)"""
+    out, off = [], 0
+    while off + 8 <= len(data) and data[off:off + 4] == b"\xd0\x0d\xfe\xed":
+        size = struct.unpack(">I", data[off + 4:off + 8])[0]
+        out.append(data[off:off + size])
+        off += size
+    return out, data[off:]
+
+
+def fdt_node(path, node):
+    return subprocess.run(["fdtget", "-l", path, node], capture_output=True).returncode == 0
+
+
+def fdt_str(path, node, prop):
+    r = subprocess.run(["fdtget", "-t", "s", path, node, prop], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def overlay_paths(ov, base, target):
+    """Paths inside overlay `ov` that land on `target` (a path of the merged tree);
+    fragment targets are resolved through __fixups__ and the base's __symbols__."""
+    r = subprocess.run(["fdtget", "-l", ov, "/"], capture_output=True, text=True)
+    frags = [n for n in r.stdout.split() if n.startswith("fragment@")]
+    by_frag = {}
+    r = subprocess.run(["fdtget", "-p", ov, "/__fixups__"], capture_output=True, text=True)
+    for label in r.stdout.split() if r.returncode == 0 else []:
+        for ref in (fdt_str(ov, "/__fixups__", label) or "").split():
+            node, _, rest = ref.partition(":")
+            if rest.startswith("target:"):
+                by_frag[node.strip("/")] = label
+    out = []
+    for fr in frags:
+        tp = fdt_str(ov, "/" + fr, "target-path")
+        if tp is None and fr in by_frag:
+            tp = fdt_str(base, "/__symbols__", by_frag[fr])
+        if not tp:
+            continue
+        tp = tp.rstrip("/")
+        if target != tp and not target.startswith(tp + "/"):
+            continue
+        cand = f"/{fr}/__overlay__{target[len(tp):]}"
+        if fdt_node(ov, cand):
+            out.append(cand)
+    return out
+
+
+def apply_dt_fixups(args, work):
+    """Copy the new build's DT files (dtb.img, *.dtb, dtbo.img, *.dtbo) to work/dt and
+    set the properties listed in --dt-fixups (paths of the final merged tree) in the
+    alor-family base DTBs and in the overlays. Returns that directory."""
+    fixes = []
+    for l in open(args.dt_fixups):
+        f = l.split("#", 1)[0].split()
+        if f:
+            if len(f) != 3:
+                raise SystemExit(f"dt fixups: bad line: {l.strip()}")
+            fixes.append(tuple(f))
+    out = os.path.join(work, "dt")
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    done = collections.defaultdict(list)
+    names = sorted(os.listdir(args.dist))
+    for fn in [n for n in names if n.endswith(".dtb") or n == "dtb.img"]:
+        parts, tail = fdt_split(open(os.path.join(args.dist, fn), "rb").read())
+        new = []
+        for i, blob in enumerate(parts):
+            tmp = os.path.join(out, f".{fn}.{i}")
+            with open(tmp, "wb") as f:
+                f.write(blob)
+            if "alor" in (fdt_str(tmp, "/", "model") or "").lower():
+                for node, prop, val in fixes:
+                    if fdt_node(tmp, node):
+                        sh(["fdtput", "-t", "s", tmp, node, prop, val])
+                        done[(node, prop, val)].append(f"{fn}#{i}")
+            new.append(open(tmp, "rb").read())
+            os.remove(tmp)
+        with open(os.path.join(out, fn), "wb") as f:
+            f.write(b"".join(new) + tail)
+    base = os.path.join(out, "alor.dtb")
+
+    def fix_overlay(path, tag):
+        for node, prop, val in fixes:
+            for p in overlay_paths(path, base, node):
+                sh(["fdtput", "-t", "s", path, p, prop, val])
+                done[(node, prop, val)].append(tag)
+
+    for fn in [n for n in names if n.endswith(".dtbo")]:
+        shutil.copy(os.path.join(args.dist, fn), os.path.join(out, fn))
+        fix_overlay(os.path.join(out, fn), fn)
+    if "dtbo.img" in names:
+        data = open(os.path.join(args.dist, "dtbo.img"), "rb").read()
+        _, _, hsize, esize, count, eoff, page, _ = struct.unpack(">8I", data[:32])
+        ents, blobs = [], []
+        for i in range(count):
+            e = list(struct.unpack(">8I", data[eoff + i * esize:eoff + i * esize + 32]))
+            tmp = os.path.join(out, f".dtbo.{i}")
+            with open(tmp, "wb") as f:
+                f.write(data[e[1]:e[1] + e[0]])
+            fix_overlay(tmp, f"dtbo.img#{i}")
+            blobs.append(open(tmp, "rb").read())
+            ents.append(e)
+            if "25602" in (fdt_str(tmp, "/", "oplus,project-id") or "").split() \
+                    or subprocess.run(["fdtget", "-t", "i", tmp, "/", "oplus,project-id"],
+                                      capture_output=True, text=True).stdout.split().count("25602"):
+                merged = os.path.join(out, ".u9-merged.dtb")
+                sh(["fdtoverlay", "-i", base, "-o", merged, tmp])
+                for node, prop, val in fixes:
+                    got = fdt_str(merged, node, prop)
+                    if got != val:
+                        raise SystemExit(f"dt fixup: merged u9 tree has {node} {prop}={got!r}, "
+                                         f"wanted {val!r}")
+                note("DT fixups verified in the merged u9 tree (alor.dtb + dtbo.img#%d)" % i)
+                os.remove(merged)
+            os.remove(tmp)
+        img = bytearray(data[:eoff + count * esize])
+        off = len(img)
+        for i, b in enumerate(blobs):
+            ents[i][0], ents[i][1] = len(b), off
+            off += len(b)
+            struct.pack_into(">8I", img, eoff + i * esize, *ents[i])
+        struct.pack_into(">I", img, 4, off)  # total_size (without page padding)
+        img += b"".join(blobs)
+        img += b"\0" * (-len(img) % (page or 1))
+        with open(os.path.join(out, "dtbo.img"), "wb") as f:
+            f.write(bytes(img))
+    for fx in fixes:
+        if not done.get(fx):
+            raise SystemExit(f"dt fixup: node not found in any alor DTB or overlay: {fx[0]}")
+        note(f"DT fixup: {fx[0]} {fx[1]} = \"{fx[2]}\" ({', '.join(done[fx])})")
+    return out
+
+
 def board_dt(args, work):
     """Merge the base alor DTB with the u9 (25602) entry of the new dtbo.img."""
-    data = open(os.path.join(args.dist, "dtbo.img"), "rb").read()
+    data = open(os.path.join(args.dt_src, "dtbo.img"), "rb").read()
     _, _, _, esize, count, eoff = struct.unpack(">IIIIII", data[:24])
-    base = os.path.join(args.dist, "alor.dtb")
+    base = os.path.join(args.dt_src, "alor.dtb")
     for i in range(count):
         sz, off = struct.unpack(">II", data[eoff + i * esize: eoff + i * esize + 8])
         ov = os.path.join(work, f"dtbo-entry{i}.dtbo")
@@ -755,6 +890,7 @@ def main():
     ap.add_argument("--mkdtboimg", help="mkdtboimg.py (only if dist has no dtbo.img)")
     ap.add_argument("--stock-modules", help="file: module names taken from your images")
     ap.add_argument("--gki-symbol-lists", help="dir with ACK android/abi_gki_aarch64* lists")
+    ap.add_argument("--dt-fixups", help="file: '<merged-tree node path> <property> <string>'")
     ap.add_argument("--work")
     args = ap.parse_args()
     if os.geteuid() != 0:
@@ -782,6 +918,7 @@ def main():
     log(f"dist: {len(dist_mods)} modules")
     others = sorted(f for f in os.listdir(args.dist) if not f.endswith(".ko"))
     note(f"dist: {len(dist_mods)} modules; other files: " + ", ".join(others[:60]))
+    args.dt_src = apply_dt_fixups(args, work) if args.dt_fixups else args.dist
 
     # ---- old module locations
     log("== reading base images")
@@ -1032,14 +1169,14 @@ def main():
             with open(fr["path"], "wb") as f:
                 f.write(compress(fr["kind"], cpio_write(fr["entries"])))
 
-    dtb = os.path.join(args.dist, "dtb.img")
+    dtb = os.path.join(args.dt_src, "dtb.img")
     if not os.path.exists(dtb):
         dtb = os.path.join(work, "dtb.cat")
-        parts = sorted(p for p in os.listdir(args.dist)
+        parts = sorted(p for p in os.listdir(args.dt_src)
                        if p.endswith(".dtb") and p.startswith(("alor", "canoe")))
         with open(dtb, "wb") as f:
             for p in parts:
-                f.write(open(os.path.join(args.dist, p), "rb").read())
+                f.write(open(os.path.join(args.dt_src, p), "rb").read())
         note(f"vendor_boot: dtb = concatenation of {', '.join(parts)}")
     replace_arg(vb_args, "--dtb", dtb)
     out_vb = os.path.join(args.out, "vendor_boot.img")
@@ -1060,10 +1197,10 @@ def main():
 
     # ---- dtbo
     out_dtbo = os.path.join(args.out, "dtbo.img")
-    if os.path.exists(os.path.join(args.dist, "dtbo.img")):
-        shutil.copy(os.path.join(args.dist, "dtbo.img"), out_dtbo)
+    if os.path.exists(os.path.join(args.dt_src, "dtbo.img")):
+        shutil.copy(os.path.join(args.dt_src, "dtbo.img"), out_dtbo)
     else:
-        u9 = os.path.join(args.dist, "u9-25602-alor-overlay.dtbo")
+        u9 = os.path.join(args.dt_src, "u9-25602-alor-overlay.dtbo")
         if not (args.mkdtboimg and os.path.exists(u9)):
             raise SystemExit("dist: no dtbo.img and no u9-25602-alor-overlay.dtbo")
         sh([sys.executable, args.mkdtboimg, "create", out_dtbo, "--page_size=4096", u9])

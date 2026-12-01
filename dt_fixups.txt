@@ -1,0 +1,10 @@
+# Device-tree fixes applied by repack.py to the new build's DTB/DTBO, so the
+# merged u9 tree matches the stock 25602 one where it matters.
+# <node path in the merged tree>  <property>  <string value>
+#
+# cam_vio of every camera sensor/EEPROM/actuator/OIS (pm8010_m_l5); disabled in
+# LineageOS alor-regulators.dtsi -> "get failed for regulator cam_vio", camera
+# initialization failed. Already fixed in the DT patch for the next full build.
+/soc/rsc@18900000/drv@2/rpmh-regulator-l5m-e0                      status  okay
+# PM8550 flash LED controller: disabled in the stock 25602 DT.
+/soc/arbiter@c400000/spmi@c426000/qcom,pm8550@1/led-controller@ee00  status  disabled
