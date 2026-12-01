@@ -112,6 +112,9 @@ class Franken(
         var callRecording: Boolean = true,
         /** Partycje logiczne brane z bazy (domyslnie jak FFF: odm, odm_dlkm, vendor, vendor_dlkm, system_dlkm). */
         var fromBase: MutableSet<String> = HW_FROM_BASE.toMutableSet(),
+        /** Diagnoza startu: adb od poczatku uruchamiania i bez autoryzacji (ro.adb.secure=0), wieksze bufory logcat -
+         *  "adb logcat" z komputera, gdy system wisi na animacji. Tylko do diagnozy: kazdy z kablem ma powloke. */
+        var bootDebug: Boolean = false,
     )
 
     /** Wynik: obraz -> plik (SYSTEM z bazy/dawcy/poprawiony), grupy fizyczne z bazy. */
@@ -179,6 +182,8 @@ class Franken(
             disableRearLeds(chosen, outSys)
             addLightSensorConfig(chosen, outSys)
         }
+
+        if (opt.bootDebug) addBootDebugProps(chosen, outSys)
 
         // --- my_product (dawca + konfiguracja bazy) ---
         if (opt.patchMyProduct) {
@@ -873,6 +878,33 @@ class Franken(
      *    RMX8899 2026-12-01). Gdy dawca ich nie ma - standardowy zestaw profili telefonu.
      * Dopisywane do vendor/build.prop bazy tylko te, ktorych nie ustawia ani vendor/odm bazy, ani system dawcy.
      */
+    /**
+     * Diagnoza startu ([Options.bootDebug]): adbd od poczatku uruchamiania, bez autoryzacji klucza (po czyszczeniu danych
+     * komputer nie jest autoryzowany), bufory logcat 16 MB, zeby nie zginal poczatek startu. vendor/build.prop czyta sie po
+     * system/system_ext, a init pozwala pozniejszym plikom nadpisac takze ro.* - wiec ro.adb.secure=0 wygrywa z systemem.
+     */
+    private fun addBootDebugProps(chosen: MutableMap<String, File>, outSys: File) {
+        val vendor = chosen["vendor"] ?: return
+        if (fsType(vendor) != "erofs") { log(tr("debugowanie startu: vendor bazy nie jest EROFS - pomijam", "boot debugging: base vendor is not EROFS - skipping", "отладка загрузки: vendor базы не EROFS - пропускаю")); return }
+        val props = linkedMapOf(
+            "ro.adb.secure" to "0",
+            "persist.sys.usb.config" to "adb",
+            "persist.service.adb.enable" to "1",
+            "persist.logd.size" to "16777216",
+        )
+        val path = listOf("build.prop", "etc/build.prop").first { p -> try { imgCat(vendor, p) != null } catch (_: Exception) { false } }
+        val old = String(imgCat(vendor, path)!!)
+        val text = old.trimEnd('\n') + "\n\n# Franken: diagnoza startu (adb bez autoryzacji) - tylko do testow\n" + props.entries.joinToString("") { (k, v) -> "$k=$v\n" }
+        val out = File(outSys, "vendor.img")
+        if (vendor.canonicalPath != out.canonicalPath) copyImage(vendor, out)
+        ErofsPatcher(out).use { p -> p.putFile(path, text.toByteArray()); p.commit() }
+        checkImage(out)
+        chosen["vendor"] = out
+        log(tr("debugowanie startu: vendor/$path + ${props.keys.joinToString()} - adb dziala od poczatku startu i bez autoryzacji: \"adb logcat\" z komputera, gdy system wisi. TYLKO DO DIAGNOZY - potem zbuduj bez tej opcji",
+            "boot debugging: vendor/$path + ${props.keys.joinToString()} - adb runs from the start of boot without authorization: \"adb logcat\" from a PC while the system hangs. DIAGNOSIS ONLY - rebuild without this option afterwards",
+            "отладка загрузки: vendor/$path + ${props.keys.joinToString()} - adb работает с начала загрузки без авторизации: «adb logcat» с компьютера, пока система висит. ТОЛЬКО ДЛЯ ДИАГНОСТИКИ - потом пересоберите без этой опции"))
+    }
+
     private fun addDonorVendorProps(chosen: MutableMap<String, File>, donorImgs: Map<String, File>, outSys: File) {
         val vendor = chosen["vendor"] ?: return
         val base = readProps(vendor, listOf("build.prop", "etc/build.prop")) + readProps(chosen["odm"], listOf("etc/build.prop", "build.prop"))

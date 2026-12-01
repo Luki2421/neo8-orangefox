@@ -377,6 +377,7 @@ class MainActivity : Activity() {
         ui.toggle(cFr, tr("biblioteki my_product/lib64 do product (Aparat)", "my_product/lib64 libraries to product (Camera)", "библиотеки my_product/lib64 в product (Камера)"), { frOpt.productLibs }, { frOpt.productLibs = it })
         ui.toggle(cFr, tr("nagrywanie rozmow (flagi regionu, jak modul Callrec)", "call recording (region flags, like the Callrec module)", "запись звонков (флаги региона, как модуль Callrec)"), { frOpt.callRecording }, { frOpt.callRecording = it })
         ui.toggle(cFr, tr("pomin my_preload", "skip my_preload", "пропустить my_preload"), { frOpt.skipMyPreload }, { frOpt.skipMyPreload = it })
+        ui.toggle(cFr, tr("diagnoza startu: adb bez autoryzacji (tylko do testow)", "boot diagnosis: adb without authorization (testing only)", "диагностика загрузки: adb без авторизации (только для тестов)"), { frOpt.bootDebug }, { frOpt.bootDebug = it })
         val cTools = ui.card(p4, tr("Narzedzia / testy", "Tools / tests", "Инструменты / тесты"))
         ui.row(cTools, ui.button(tr("Dostep do plikow", "File access", "Доступ к файлам"), G, ::requestAllFiles), ui.button(tr("Test narzedzi EROFS", "Test EROFS tools", "Тест утилит EROFS"), G, ::testErofsTools))
         ui.row(cTools, ui.button(tr("Test: wypakuj obraz EROFS", "Test: extract EROFS image", "Тест: распаковать образ EROFS"), G) {
