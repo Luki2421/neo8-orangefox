@@ -864,19 +864,35 @@ class Franken(
 
     /**
      * Wlasciwosci, ktore system AOSP dawcy dostaje od SWOJEGO vendora, a vendor ColorOS ich nie ma (ColorOS ustawia
-     * to swoim frameworkiem): ro.telephony.default_network - bez niej domyslny tryb sieci to WCDMA_PREF (tylko
-     * 3G/2G), karta zostaje na 2G (DerpFest na RMX8899: karta 1 na 2G/3G). Wartosc z vendora/odm dawcy,
-     * dopisana do vendor/build.prop bazy, gdy jej tam brak.
+     * to swoim frameworkiem):
+     *  - ro.telephony.default_network - bez niej domyslny tryb sieci to WCDMA_PREF (tylko 3G/2G), karta zostaje
+     *    na 2G (DerpFest na RMX8899: karta 1 na 2G/3G);
+     *  - bluetooth.profile.*.enabled (+ bluetooth.device.class_of_device) - stos Bluetooth AOSP uruchamia tylko
+     *    profile z wlasciwoscia =true. LineageOS ustawia je w vendor.prop (sm8850-common), vendor ColorOS same
+     *    LE Audio - w mieszance nie bylo A2DP/HFP/AVRCP: sluchawki sie parowaly, ale nie laczyly ("No profiles",
+     *    RMX8899 2026-12-01). Gdy dawca ich nie ma - standardowy zestaw profili telefonu.
+     * Dopisywane do vendor/build.prop bazy tylko te, ktorych nie ustawia ani vendor/odm bazy, ani system dawcy.
      */
     private fun addDonorVendorProps(chosen: MutableMap<String, File>, donorImgs: Map<String, File>, outSys: File) {
         val vendor = chosen["vendor"] ?: return
         val base = readProps(vendor, listOf("build.prop", "etc/build.prop")) + readProps(chosen["odm"], listOf("etc/build.prop", "build.prop"))
+        val sys = readProps(chosen["system"], listOf("system/build.prop", "build.prop")) +
+            readProps(chosen["system_ext"], listOf("etc/build.prop", "build.prop")) +
+            readProps(chosen["product"], listOf("etc/build.prop", "build.prop"))
         val donor = readProps(donorImgs["vendor"], listOf("build.prop", "etc/build.prop")) + readProps(donorImgs["odm"], listOf("etc/build.prop", "build.prop"))
-        val add = DONOR_VENDOR_PROPS.filter { it !in base && !donor[it].isNullOrBlank() }.associateWith { donor.getValue(it) }
-        val missing = DONOR_VENDOR_PROPS.filter { it !in base && donor[it].isNullOrBlank() }
+        val present = base.keys + sys.keys
+        val tel = DONOR_VENDOR_PROPS.filter { it !in present && !donor[it].isNullOrBlank() }.associateWith { donor.getValue(it) }
+        val missing = DONOR_VENDOR_PROPS.filter { it !in present && donor[it].isNullOrBlank() }
         if (missing.isNotEmpty()) log(tr("wlasciwosci: brak ${missing.joinToString()} w vendorze bazy i dawcy - Android uzyje domyslnych (siec: tylko 3G/2G - zmien tryb sieci w Ustawieniach)",
             "props: ${missing.joinToString()} missing in base and donor vendor - Android defaults apply (network: 3G/2G only - change network type in Settings)",
             "props: ${missing.joinToString()} нет в vendor базы и донора - действуют значения Android по умолчанию (сеть: только 3G/2G - смените тип сети в Настройках)"))
+        // Bluetooth: profile z vendora dawcy, brakujace ze standardowego zestawu telefonu
+        val btAll = LinkedHashMap<String, String>()
+        donor.filterKeys { k -> BT_VENDOR_PROP_PREFIXES.any { k.startsWith(it) } }.forEach { (k, v) -> if (v.isNotBlank()) btAll[k] = v }
+        val fromDonor = btAll.keys.toSet()
+        BT_VENDOR_PROP_DEFAULTS.forEach { (k, v) -> btAll.putIfAbsent(k, v) }
+        val bt = btAll.filterKeys { it !in present }.toSortedMap()
+        val add = tel + bt
         if (add.isEmpty()) return
         if (fsType(vendor) != "erofs") { log(tr("wlasciwosci: vendor bazy nie jest EROFS - nie dopisuje ${add.keys.joinToString()}", "props: base vendor is not EROFS - not adding ${add.keys.joinToString()}", "props: vendor базы не EROFS - не добавляю ${add.keys.joinToString()}")); return }
         val path = listOf("build.prop", "etc/build.prop").first { p -> try { imgCat(vendor, p) != null } catch (_: Exception) { false } }
@@ -887,9 +903,20 @@ class Franken(
         ErofsPatcher(out).use { p -> p.putFile(path, text.toByteArray()); p.commit() }
         checkImage(out)
         chosen["vendor"] = out
-        log(tr("wlasciwosci: vendor/$path + ${add.entries.joinToString { "${it.key}=${it.value}" }} (bez tego karta SIM tylko na 3G/2G)",
-            "props: vendor/$path + ${add.entries.joinToString { "${it.key}=${it.value}" }} (otherwise the SIM stays on 3G/2G)",
-            "props: vendor/$path + ${add.entries.joinToString { "${it.key}=${it.value}" }} (иначе SIM остаётся на 3G/2G)"))
+        if (tel.isNotEmpty()) log(tr("wlasciwosci: vendor/$path + ${tel.entries.joinToString { "${it.key}=${it.value}" }} (bez tego karta SIM tylko na 3G/2G)",
+            "props: vendor/$path + ${tel.entries.joinToString { "${it.key}=${it.value}" }} (otherwise the SIM stays on 3G/2G)",
+            "props: vendor/$path + ${tel.entries.joinToString { "${it.key}=${it.value}" }} (иначе SIM остаётся на 3G/2G)"))
+        if (bt.isNotEmpty()) {
+            val names = bt.entries.joinToString { (k, v) ->
+                val n = k.removePrefix("bluetooth.profile.").removePrefix("bluetooth.").removeSuffix(".enabled")
+                if (v == "true") n else "$n=$v"
+            }
+            val src = bt.keys.count { it in fromDonor }
+            val def = bt.size - src
+            log(tr("Bluetooth: vendor/$path + ${bt.size} wlasciwosci (vendor dawcy: $src, standardowe: $def): $names - bez nich stos Bluetooth dawcy wlacza tylko LE Audio, a sluchawki klasyczne (A2DP/HFP/AVRCP) paruja sie, ale nie lacza",
+                "Bluetooth: vendor/$path + ${bt.size} props (donor vendor: $src, standard: $def): $names - without them the donor Bluetooth stack enables only LE Audio, and classic headphones (A2DP/HFP/AVRCP) pair but do not connect",
+                "Bluetooth: vendor/$path + ${bt.size} свойств (vendor донора: $src, стандартные: $def): $names - без них стек Bluetooth донора включает только LE Audio, а классические наушники (A2DP/HFP/AVRCP) сопрягаются, но не подключаются"))
+        }
     }
 
     /**
@@ -1812,6 +1839,23 @@ class Franken(
 
         /** Wlasciwosci vendora dawcy AOSP potrzebne jego systemowi, ktorych vendor ColorOS nie ustawia. */
         val DONOR_VENDOR_PROPS = listOf("ro.telephony.default_network")
+        /** Bluetooth z vendora dawcy: wszystkie bluetooth.profile.* i klasa urzadzenia. */
+        val BT_VENDOR_PROP_PREFIXES = listOf("bluetooth.profile.", "bluetooth.device.class_of_device")
+        /** Gdy vendor dawcy ich nie ma: profile telefonu (LineageOS sm8850-common/properties/vendor.prop). */
+        val BT_VENDOR_PROP_DEFAULTS = linkedMapOf(
+            "bluetooth.profile.a2dp.source.enabled" to "true",
+            "bluetooth.profile.avrcp.target.enabled" to "true",
+            "bluetooth.profile.hfp.ag.enabled" to "true",
+            "bluetooth.profile.gatt.enabled" to "true",
+            "bluetooth.profile.bas.client.enabled" to "true",
+            "bluetooth.profile.hid.device.enabled" to "true",
+            "bluetooth.profile.hid.host.enabled" to "true",
+            "bluetooth.profile.map.server.enabled" to "true",
+            "bluetooth.profile.opp.enabled" to "true",
+            "bluetooth.profile.pan.nap.enabled" to "true",
+            "bluetooth.profile.pan.panu.enabled" to "true",
+            "bluetooth.profile.pbap.server.enabled" to "true",
+        )
 
         /** Reguly SELinux dla HAL-a bazy ([domain]) pod systemem AOSP; [feature] != null - tylko gdy Franken dodaje te funkcje. */
         class HalRules(val domain: String, val namePl: String, val nameEn: String, val whyPl: String, val whyEn: String,
