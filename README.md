@@ -40,7 +40,8 @@ Utwórz release z tagiem **`neo8-kernel-base`** i dołącz `boot.img`, `vendor_b
 
 ## Flashowanie
 
-Instrukcja: [FLASH.md](FLASH.md). Najpierw zrób kopię zapasową.
+Najprościej: zip do recovery `neo8-lineage-kernel-N-recovery.zip` z release (AERA/OrangeFox);
+powrót: `neo8-stock-kernel-restore.zip`. Fastboot i szczegóły: [FLASH.md](FLASH.md).
 
 ## Opcje
 

@@ -193,7 +193,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq erofs-utils lz4 cpio kmod android-sdk-libsparse-utils \
-            llvm zstd device-tree-compiler attr >/dev/null
+            llvm zstd device-tree-compiler attr zip >/dev/null
           git clone -q --depth 1 -b lineage-23.0 https://github.com/LineageOS/android_system_tools_mkbootimg tools/mkbootimg
           git clone -q --depth 1 -b lineage-24.0 https://github.com/LineageOS/android_external_avb tools/avb
           git clone -q --depth 1 -b lineage-24.0 https://github.com/LineageOS/android_system_libufdt tools/libufdt
@@ -227,14 +227,32 @@ jobs:
             test "$labeled" = "$total"
           done
 
+      - name: Recovery zips (install + restore)
+        if: steps.base.outputs.ok == 'true'
+        run: |
+          N="$GITHUB_RUN_NUMBER"
+          KVER=$(grep -a -o -m1 'Linux version [^ ]*' dist/Image | cut -d ' ' -f 3 || true)
+          bash scripts/make_recovery_zip.sh out "out/neo8-lineage-kernel-$N-recovery.zip" \
+            "LineageOS kernel $KVER (#$N) - instalacja"
+          bash scripts/make_recovery_zip.sh base "out/neo8-stock-kernel-restore.zip" \
+            "Przywracanie obecnego kernela (obrazy bazowe)"
+
       - name: Publish release
         if: steps.base.outputs.ok == 'true'
         run: |
           tag="neo8-kernel-${GITHUB_RUN_NUMBER}"
           cp FLASH.md out/FLASH.md
+          {
+            echo "**Recovery (AERA / OrangeFox):** \`neo8-lineage-kernel-${GITHUB_RUN_NUMBER}-recovery.zip\`"
+            echo "**Powrót:** \`neo8-stock-kernel-restore.zip\` · **fastboot:** \`FLASH.md\`"
+            echo
+            cat out/report.md
+          } > out/notes.md
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --prerelease \
             --title "Neo8 LineageOS kernel #${GITHUB_RUN_NUMBER} (NIETESTOWANY)" \
-            --notes-file out/report.md \
+            --notes-file out/notes.md \
+            "out/neo8-lineage-kernel-${GITHUB_RUN_NUMBER}-recovery.zip" \
+            out/neo8-stock-kernel-restore.zip \
             out/boot.img out/vendor_boot.img out/dtbo.img out/vendor_dlkm.img \
             out/system_dlkm.img out/SHA256SUMS out/report.md out/FLASH.md
           echo "Release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,149 @@
+#!/sbin/sh
+# realme Neo 8 (RMX8899, u9 / 25602): kernel partitions installer for TWRP-style
+# recoveries (OrangeFox, AERA). Flashes to the CURRENT slot:
+#   vendor_dlkm, system_dlkm (logical, /dev/block/mapper), dtbo, vendor_boot, boot
+# Every check runs before the first write: device, slot, targets, sizes, SHA-256.
+# NEO8_TEST_ROOT prefixes /dev, /proc and /sys (host tests only).
+
+OUTFD=$2
+ZIPFILE=$3
+R=${NEO8_TEST_ROOT:-}
+TMPD=${NEO8_TMP:-/tmp/neo8-kernel}
+ORDER="vendor_dlkm system_dlkm dtbo vendor_boot boot"
+WRITTEN=""
+
+ui_print() {
+  if [ -n "$OUTFD" ] && [ -e "/proc/self/fd/$OUTFD" ]; then
+    echo "ui_print $1" >> "/proc/self/fd/$OUTFD"
+    echo "ui_print" >> "/proc/self/fd/$OUTFD"
+  else
+    echo "$1"
+  fi
+}
+
+abort() {
+  ui_print " "
+  ui_print "BLAD: $1"
+  if [ -n "$WRITTEN" ]; then
+    ui_print "Zapisane juz:$WRITTEN"
+    ui_print "Wgraj zip przywracajacy (neo8-stock-kernel-restore.zip)."
+  else
+    ui_print "Nic nie zostalo zapisane."
+  fi
+  rm -rf "$TMPD"
+  exit 1
+}
+
+bootarg() {  # value of androidboot.<name> from bootconfig or cmdline
+  v=$(sed -n "s/^androidboot\.$1 *= *\"\{0,1\}\([^\"]*\)\"\{0,1\}.*/\1/p" "$R/proc/bootconfig" 2>/dev/null | head -n 1)
+  [ -z "$v" ] && v=$(tr ' ' '\n' < "$R/proc/cmdline" 2>/dev/null | sed -n "s/^androidboot\.$1=//p" | head -n 1)
+  echo "$v"
+}
+
+prop() { getprop "$1" 2>/dev/null; }
+
+dev_size() {
+  s=$(blockdev --getsize64 "$1" 2>/dev/null)
+  [ -z "$s" ] && s=$(wc -c < "$1" 2>/dev/null)
+  echo "${s:-0}"
+}
+
+target() {  # partition name -> device path for the current slot
+  case "$1" in
+    vendor_dlkm|system_dlkm)
+      d="$R/dev/block/mapper/$1$SLOT"
+      if [ ! -e "$d" ] && command -v lptools >/dev/null 2>&1; then
+        lptools map "$1$SLOT" >/dev/null 2>&1
+      fi
+      [ -e "$d" ] && echo "$d"
+      ;;
+    *)
+      for b in "$R/dev/block/by-name" "$R/dev/block/bootdevice/by-name"; do
+        if [ -e "$b/$1$SLOT" ]; then echo "$b/$1$SLOT"; return; fi
+      done
+      ;;
+  esac
+}
+
+unmount_dev() {
+  real=$(readlink -f "$1" 2>/dev/null)
+  for mp in $(grep -E "^($1|$real) " "$R/proc/mounts" 2>/dev/null | cut -d ' ' -f 2); do
+    umount "$mp" 2>/dev/null
+  done
+}
+
+ui_print " "
+ui_print "=============================================="
+ui_print " $(unzip -p "$ZIPFILE" TITLE 2>/dev/null | head -n 1)"
+ui_print " realme Neo 8 (RMX8899, u9 / 25602)"
+ui_print "=============================================="
+
+command -v unzip >/dev/null 2>&1 || abort "brak polecenia unzip w recovery"
+rm -rf "$TMPD"; mkdir -p "$TMPD" || abort "nie moge utworzyc $TMPD"
+unzip -o "$ZIPFILE" SHA256SUMS SIZES -d "$TMPD" >/dev/null 2>&1 || abort "nie moge rozpakowac SHA256SUMS/SIZES"
+
+# --- device
+SOC=$(cat "$R/sys/devices/soc0/soc_id" 2>/dev/null)
+case "$SOC" in
+  685|727) ui_print "- SoC: $SOC (Snapdragon 8 Gen 5 / alor)" ;;
+  "") ui_print "- SoC: nieznany (brak /sys/devices/soc0/soc_id)" ;;
+  *) abort "to nie jest Snapdragon 8 Gen 5 (alor), soc_id=$SOC" ;;
+esac
+PRJ=$(prop ro.boot.prjname)
+[ -z "$PRJ" ] && PRJ=$(bootarg prjname)
+[ -z "$PRJ" ] && PRJ=$(cat "$R/proc/oplusVersion/prjName" 2>/dev/null)
+MODEL=$(tr -d '\0' < "$R/proc/device-tree/model" 2>/dev/null)
+if [ -n "$PRJ" ]; then
+  [ "$PRJ" = "25602" ] || abort "projekt $PRJ, a ten kernel jest dla 25602 (Neo 8 CN)"
+  ui_print "- Projekt: $PRJ"
+elif echo "$MODEL" | grep -q 'u9'; then
+  ui_print "- Plyta: $MODEL"
+else
+  ui_print "- UWAGA: nie moge potwierdzic projektu 25602 (model: ${MODEL:-?})"
+fi
+
+# --- slot
+SLOT=$(prop ro.boot.slot_suffix)
+[ -z "$SLOT" ] && SLOT=$(bootarg slot_suffix)
+case "$SLOT" in _a|_b) ui_print "- Aktywny slot: $SLOT" ;; *) abort "nie znam aktywnego slotu" ;; esac
+
+# --- targets and sizes (nothing written yet)
+for p in $ORDER; do
+  d=$(target "$p")
+  [ -n "$d" ] || abort "brak partycji $p$SLOT (dla dlkm: zamontuj partycje w recovery albo uzyj fastbootd)"
+  isz=$(grep "^$p " "$TMPD/SIZES" | cut -d ' ' -f 2)
+  [ -n "$isz" ] || abort "brak $p w SIZES"
+  psz=$(dev_size "$d")
+  [ "$isz" -le "$psz" ] || abort "$p.img ($isz B) nie miesci sie w $p$SLOT ($psz B)"
+  ui_print "- $p$SLOT: obraz $isz B / partycja $psz B"
+done
+
+# --- verify every image before writing any
+for p in $ORDER; do
+  unzip -o "$ZIPFILE" "$p.img" -d "$TMPD" >/dev/null 2>&1 || abort "nie moge rozpakowac $p.img"
+  want=$(grep " $p.img\$" "$TMPD/SHA256SUMS" | cut -d ' ' -f 1)
+  got=$(sha256sum "$TMPD/$p.img" | cut -d ' ' -f 1)
+  [ -n "$want" ] && [ "$want" = "$got" ] || abort "suma SHA-256 $p.img sie nie zgadza"
+  rm -f "$TMPD/$p.img"
+done
+ui_print "- Sumy SHA-256: OK"
+
+# --- write (logical partitions first, boot last)
+ui_print " "
+for p in $ORDER; do
+  d=$(target "$p")
+  unzip -o "$ZIPFILE" "$p.img" -d "$TMPD" >/dev/null 2>&1 || abort "nie moge rozpakowac $p.img"
+  unmount_dev "$d"
+  blockdev --setrw "$d" 2>/dev/null
+  ui_print "- Zapis $p$SLOT ..."
+  dd if="$TMPD/$p.img" of="$d" bs=1048576 conv=notrunc 2>/dev/null || abort "zapis $p$SLOT nie powiodl sie"
+  sync
+  WRITTEN="$WRITTEN $p"
+  rm -f "$TMPD/$p.img"
+done
+
+rm -rf "$TMPD"
+ui_print " "
+ui_print "Gotowe. Uruchom ponownie system."
+ui_print "Root z APatch trzeba zalatac na nowo (boot.img)."
+exit 0

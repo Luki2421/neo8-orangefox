@@ -525,7 +525,10 @@ def fs_build(args, tr, out, part):
         else:
             f.write(FALLBACK_FC[part])
             note(f"{part}: no loop mount -> SELinux labels from AOSP file_contexts")
-    sh(["mkfs.erofs", "--quiet", "-z", "lz4hc,9", "-T", "1230768000", f"--mount-point=/{part}",
+    # big pclusters (256 KiB) like the original OPLUS images use (big_pcluster):
+    # ~16% smaller than the 4 KiB default, so a recovery dd still fits the partition
+    sh(["mkfs.erofs", "--quiet", "-z", "lz4hc,9", "-C", "262144", "-T", "1230768000",
+        f"--mount-point=/{part}",
         f"--file-contexts={fc}", out, src])
     sh(["fsck.erofs", out])
 

@@ -13,7 +13,26 @@
 - **Kopia zapasowa** obecnych obrazów (to te same pliki, które wrzuciłeś do release `neo8-kernel-base`):
   `boot`, `vendor_boot`, `dtbo`, `vendor_dlkm`, `system_dlkm`.
 
-## Kolejność
+## Opcja A: recovery (AERA / OrangeFox), jeden zip
+
+1. Skopiuj na telefon `neo8-lineage-kernel-N-recovery.zip` i `neo8-stock-kernel-restore.zip`.
+2. W recovery: Instaluj, wybierz `neo8-lineage-kernel-N-recovery.zip`, potem uruchom system.
+
+Zip sam ustala aktywny slot. Zanim cokolwiek zapisze, sprawdza: SoC (685/727), projekt 25602,
+czy istnieją wszystkie partycje (dlkm w `/dev/block/mapper`), czy obrazy się mieszczą i czy
+zgadzają się sumy SHA-256. Jeśli coś się nie zgadza, przerywa i nic nie zapisuje.
+Kolejność zapisu: `vendor_dlkm`, `system_dlkm`, `dtbo`, `vendor_boot`, `boot`.
+
+**Powrót:** w recovery zainstaluj `neo8-stock-kernel-restore.zip`, czyli Twoje obecne obrazy
+(boot, vendor_boot, dtbo, vendor_dlkm, system_dlkm). Recovery nie zależy od nowego kernela,
+o ile sama ma własny kernel; jeśli nie startuje, użyj opcji B z kopii.
+
+Jeśli zip zgłosi brak `vendor_dlkm`/`system_dlkm`: zamontuj partycje w menu Montowanie
+albo użyj opcji B.
+
+## Opcja B: fastboot
+
+### Kolejność
 
 1. **fastbootd, jeszcze na starym kernelu** (sprawdzony, więc fastbootd na pewno działa):
 
