@@ -115,6 +115,10 @@ class Franken(
         /** Diagnoza startu: adb od poczatku uruchamiania i bez autoryzacji (ro.adb.secure=0), wieksze bufory logcat -
          *  "adb logcat" z komputera, gdy system wisi na animacji. Tylko do diagnozy: kazdy z kablem ma powloke. */
         var bootDebug: Boolean = false,
+        /** Przy [bootDebug]: klucze publiczne adb komputera (linie adbkey.pub) -> product/etc/security/adb_keys.
+         *  adbd czyta je zawsze (/adb_keys -> /product/etc/security/adb_keys), takze gdy init dawcy wymusza
+         *  ro.adb.secure=1 (PenguinOS: SetSafetyNetProps) - ten komputer wchodzi bez pytania. */
+        var adbKeys: String? = null,
     )
 
     /** Wynik: obraz -> plik (SYSTEM z bazy/dawcy/poprawiony), grupy fizyczne z bazy. */
@@ -221,7 +225,7 @@ class Franken(
                 "double tap to wake: SELinux rules for the app did not make it into the policy (see SELinux above) - skipped",
                 "двойное касание для пробуждения: правила SELinux для приложения не попали в политику (см. SELinux выше) - пропускаю"))
         // --- diagnoza startu: po wszystkich zmianach product (tu trafiaja wlasciwosci) ---
-        if (opt.bootDebug) addBootDebugProps(chosen, outSys)
+        if (opt.bootDebug) addBootDebugProps(chosen, outSys, opt)
         // --- my_manifest (baza + wersja dawcy) ---
         if (opt.patchMyManifest && !aosp) {
             val b = baseImgs["my_manifest"]; val d = donorImgs["my_manifest"]
@@ -868,14 +872,16 @@ class Franken(
     }
 
     /**
-     * Diagnoza startu ([Options.bootDebug]): adbd od poczatku uruchamiania, bez autoryzacji klucza (po czyszczeniu danych
-     * komputer nie jest autoryzowany), dmesg w logcat, bufory 16 MB - [BOOT_DEBUG_PROPS].
-     * Wlasciwosci ida do product/etc/build.prop: vendor/odm init czyta w kontekscie vendor_init, ktoremu SELinux nie
-     * pozwala ustawic build_prop (ro.adb.secure) ani system_prop (persist.sys.usb.config) - init je odrzucal ("Do not
-     * have permissions to set"), RMX8899 2026-12-01: adb "unauthorized" mimo ro.adb.secure=0 w vendorze. product czyta
-     * init w swoim kontekscie (wolno mu wszystko) i jako ostatni plik - jego wartosci wygrywaja.
+     * Diagnoza startu ([Options.bootDebug]): adb od poczatku uruchamiania, dmesg w logcat, bufory 16 MB.
+     *  - [BOOT_DEBUG_PROPS] -> product/etc/build.prop. Nie vendor/odm: te init czyta w kontekscie vendor_init, ktoremu
+     *    SELinux nie pozwala ustawic build_prop (ro.adb.secure) ani system_prop (persist.sys.usb.config) - init je
+     *    odrzucal ("Do not have permissions to set"). product init czyta w swoim kontekscie i jako ostatni plik.
+     *  - klucze adb komputera ([Options.adbKeys]) -> product/etc/security/adb_keys (etykieta adb_keys_file): adbd
+     *    zawsze czyta /adb_keys, w systemie AOSP symlink do tego pliku. Bez tego nie da sie, gdy init dawcy po
+     *    wczytaniu build.prop sam wymusza ro.adb.secure=1, ro.debuggable=0 i stan "green" (PenguinOS:
+     *    SetSafetyNetProps; RMX8899 2026-12-01: "unauthorized" mimo ro.adb.secure=0 i ro.debuggable=1 w product).
      */
-    private fun addBootDebugProps(chosen: MutableMap<String, File>, outSys: File) {
+    private fun addBootDebugProps(chosen: MutableMap<String, File>, outSys: File, opt: Options) {
         step(tr("debugowanie startu: product/etc/build.prop", "boot debugging: product/etc/build.prop", "отладка загрузки: product/etc/build.prop"))
         var prod = chosen["product"]
         // dawca AOSP z product w ext4, bez wbudowanej aplikacji: do ext4 nie da sie dopisac - przepisanie na EROFS
@@ -904,17 +910,73 @@ class Franken(
         }
         val text = lines.joinToString("\n").trimEnd('\n') + "\n\n# Franken: diagnoza startu (adb bez autoryzacji) - tylko do testow\n" +
             BOOT_DEBUG_PROPS.entries.joinToString("") { (k, v) -> "$k=$v\n" }
+        // system dawcy: symlink /adb_keys i init, ktory sam wymusza ro.adb.secure (w AOSP init tej nazwy nie zna)
+        val sys = chosen["system"]
+        val adbLink = try { sys?.let { rootLink(it, "adb_keys") } } catch (_: IOException) { null }
+        val forced = try { sys?.let { imgCat(it, "system/bin/init") }?.let { indexOf(it, "ro.adb.secure".toByteArray()) >= 0 } ?: false } catch (_: IOException) { false }
+        val keys = opt.adbKeys?.takeIf { it.isNotBlank() }
         // zapis jak przy innych poprawkach: blad przerywa budowe (product moze byc juz poprawianym obrazem z outSys)
         val out = File(outSys, "product.img")
         if (src.canonicalPath != out.canonicalPath) copyImage(src, out)
-        ErofsPatcher(out).use { p -> p.putFile(path, text.toByteArray()); p.commit() }
+        ErofsPatcher(out).use { p ->
+            p.putFile(path, text.toByteArray())
+            if (keys != null) {
+                val dirTpl = p.templateOf("etc") ?: p.attrsOf(p.rootNid)
+                for (d in listOf("etc", "etc/security")) if (!p.exists(d)) p.mkdir(d, dirTpl)
+                p.putFile(ADB_KEYS_PATH, keys.toByteArray(), ErofsPatcher.NewFile(0x81A4, 0, 0, labelLike(dirTpl.xattrs, ADB_KEYS_CONTEXT), ByteArray(0)))
+            }
+            p.commit()
+        }
         checkImage(out)
         chosen["product"] = out
         val list = BOOT_DEBUG_PROPS.entries.joinToString { (k, v) -> "$k=$v" }
         val was = if (replaced.isEmpty()) "" else tr(" (zastapione: ${replaced.joinToString()})", " (replaced: ${replaced.joinToString()})", " (заменены: ${replaced.joinToString()})")
-        log(tr("debugowanie startu: product/$path + $list$was - adb od poczatku startu bez autoryzacji, dmesg w \"logcat -b kernel\": \"adb logcat\" z komputera, gdy system wisi. TYLKO DO DIAGNOZY - potem zbuduj bez tej opcji",
-            "boot debugging: product/$path + $list$was - adb from the start of boot without authorization, dmesg in \"logcat -b kernel\": \"adb logcat\" from a PC while the system hangs. DIAGNOSIS ONLY - rebuild without this option afterwards",
-            "отладка загрузки: product/$path + $list$was - adb с начала загрузки без авторизации, dmesg в «logcat -b kernel»: «adb logcat» с компьютера, пока система висит. ТОЛЬКО ДЛЯ ДИАГНОСТИКИ - потом пересоберите без этой опции"))
+        log(tr("debugowanie startu: product/$path + $list$was - adb od poczatku startu, dmesg w \"logcat -b kernel\": \"adb logcat\" z komputera, gdy system wisi. TYLKO DO DIAGNOZY - potem zbuduj bez tej opcji",
+            "boot debugging: product/$path + $list$was - adb from the start of boot, dmesg in \"logcat -b kernel\": \"adb logcat\" from a PC while the system hangs. DIAGNOSIS ONLY - rebuild without this option afterwards",
+            "отладка загрузки: product/$path + $list$was - adb с начала загрузки, dmesg в «logcat -b kernel»: «adb logcat» с компьютера, пока система висит. ТОЛЬКО ДЛЯ ДИАГНОСТИКИ - потом пересоберите без этой опции"))
+        if (forced) log(tr("debugowanie startu: init dawcy (system/bin/init) po wczytaniu build.prop sam ustawia ro.adb.secure=1, ro.debuggable=0 i stan \"green\" (ochrona SafetyNet/Play Integrity) - wlasciwosci nie wylacza tu autoryzacji, adb wpusci tylko komputer z kluczem w adb_keys",
+            "boot debugging: the donor init (system/bin/init) forces ro.adb.secure=1, ro.debuggable=0 and state \"green\" after reading build.prop (SafetyNet/Play Integrity spoof) - properties cannot disable authorization here, adb only lets in a PC whose key is in adb_keys",
+            "отладка загрузки: init донора (system/bin/init) после чтения build.prop сам ставит ro.adb.secure=1, ro.debuggable=0 и состояние «green» (защита SafetyNet/Play Integrity) - свойства здесь не отключат авторизацию, adb пустит только ПК с ключом в adb_keys"))
+        if (keys != null) {
+            val who = keys.lines().filter { it.isNotBlank() }.map { it.substringAfter(' ', "?") }
+            val link = when (adbLink) {
+                ADB_KEYS_LINK -> tr("; system dawcy: /adb_keys -> $ADB_KEYS_LINK", "; donor system: /adb_keys -> $ADB_KEYS_LINK", "; система донора: /adb_keys -> $ADB_KEYS_LINK")
+                null -> tr("; UWAGA: system dawcy nie ma symlinka /adb_keys - adbd moze nie przeczytac klucza", "; WARNING: the donor system has no /adb_keys symlink - adbd may not read the key", "; ВНИМАНИЕ: в системе донора нет симлинка /adb_keys - adbd может не прочитать ключ")
+                else -> tr("; UWAGA: /adb_keys w systemie dawcy wskazuje na $adbLink", "; WARNING: /adb_keys in the donor system points to $adbLink", "; ВНИМАНИЕ: /adb_keys в системе донора указывает на $adbLink")
+            }
+            log(tr("debugowanie startu: product/$ADB_KEYS_PATH - kluczy komputera: ${who.size} (${who.joinToString()}) - ten komputer wchodzi przez adb bez pytania$link",
+                "boot debugging: product/$ADB_KEYS_PATH - PC keys: ${who.size} (${who.joinToString()}) - this PC gets adb without a prompt$link",
+                "отладка загрузки: product/$ADB_KEYS_PATH - ключей ПК: ${who.size} (${who.joinToString()}) - этот ПК получает adb без запроса$link"))
+        } else log(tr("debugowanie startu: brak klucza adb komputera - skopiuj z komputera %USERPROFILE%\\.android\\adbkey.pub do FrankenFlasher/ na tym telefonie i zbuduj ponownie" +
+                if (forced) " - przy tym dawcy BEZ KLUCZA adb zostanie \"unauthorized\"" else " (bez klucza adb dziala tylko, gdy init dawcy nie wymusza ro.adb.secure)",
+            "boot debugging: no PC adb key - copy %USERPROFILE%\\.android\\adbkey.pub from the PC to FrankenFlasher/ on this phone and build again" +
+                if (forced) " - with this donor adb stays \"unauthorized\" WITHOUT A KEY" else " (without a key adb works only if the donor init does not force ro.adb.secure)",
+            "отладка загрузки: нет ключа adb ПК - скопируйте с ПК %USERPROFILE%\\.android\\adbkey.pub в FrankenFlasher/ на этом телефоне и соберите заново" +
+                if (forced) " - с этим донором БЕЗ КЛЮЧА adb останется «unauthorized»" else " (без ключа adb работает, только если init донора не навязывает ro.adb.secure)"))
+    }
+
+    /** Cel symlinka [name] w korzeniu obrazu (ext4 albo EROFS) albo null. */
+    private fun rootLink(img: File, name: String): String? = when (fsType(img)) {
+        "ext4" -> Ext4Reader(img).use { it.rootLink(name) }
+        "erofs" -> ErofsPatcher(img, readOnly = true).use { p -> p.lookup(name)?.let { p.inode(it) }?.takeIf { it.isLink }?.let { String(p.readFlat(it), Charsets.UTF_8) } }
+        else -> null
+    }
+
+    /** Etykieta SELinux [ctx] w tym samym zapisie co we wzorze (z koncowym \0 albo bez - mkfs.erofs i e2fsdroid roznia sie). */
+    private fun labelLike(tpl: List<ErofsPatcher.Xattr>, ctx: String): List<ErofsPatcher.Xattr> {
+        val sel = "selinux".toByteArray()
+        val old = tpl.firstOrNull { it.index == 6 && it.name.contentEquals(sel) }
+        val nul = old != null && old.value.isNotEmpty() && old.value.last() == 0.toByte()
+        return listOf(ErofsPatcher.Xattr(6, sel, (if (nul) ctx + "\u0000" else ctx).toByteArray()))
+    }
+
+    private fun indexOf(hay: ByteArray, needle: ByteArray): Int {
+        if (needle.isEmpty() || hay.size < needle.size) return -1
+        outer@ for (i in 0..hay.size - needle.size) {
+            for (j in needle.indices) if (hay[i + j] != needle[j]) continue@outer
+            return i
+        }
+        return -1
     }
 
     /**
@@ -1927,6 +1989,22 @@ class Franken(
             "persist.sys.usb.config" to "adb",
             "persist.logd.size" to "16777216",
         )
+        /** Klucze adb komputera w product (symlink /adb_keys w korzeniu systemu AOSP) i ich etykieta z file_contexts. */
+        const val ADB_KEYS_PATH = "etc/security/adb_keys"
+        const val ADB_KEYS_LINK = "/product/etc/security/adb_keys"
+        const val ADB_KEYS_CONTEXT = "u:object_r:adb_keys_file:s0"
+        /** Klucz publiczny adb po base64: RSA 2048 w formacie Androida (rozmiar, n0inv, modul, rr, wykladnik). */
+        const val ADB_PUBKEY_SIZE = 524
+
+        /** Linia klucza adb (adbkey.pub: "base64 user@host") po sprawdzeniu albo null. */
+        fun adbKeyLine(line: String): String? {
+            val parts = line.trim().split(WS, limit = 2)
+            val b64 = parts[0].takeIf { it.isNotEmpty() } ?: return null
+            val raw = try { java.util.Base64.getDecoder().decode(b64) } catch (_: IllegalArgumentException) { return null }
+            if (raw.size != ADB_PUBKEY_SIZE) return null
+            val who = parts.getOrNull(1)?.trim().orEmpty()
+            return if (who.isEmpty()) b64 else "$b64 $who"
+        }
 
         /** Reguly SELinux dla HAL-a bazy ([domain]) pod systemem AOSP; [feature] != null - tylko gdy Franken dodaje te funkcje. */
         class HalRules(val domain: String, val namePl: String, val nameEn: String, val whyPl: String, val whyEn: String,

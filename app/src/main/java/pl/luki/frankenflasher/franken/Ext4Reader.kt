@@ -320,6 +320,13 @@ class Ext4Reader(file: File) : Closeable {
         return if ((cur.mode and 0xF000) == 0x8000) cur else null
     }
 
+    /** Cel symlinka [name] w korzeniu obrazu (bez rozwiazywania) albo null, gdy brak albo to nie symlink. */
+    fun rootLink(name: String): String? {
+        val n = dir(inode(2))[name] ?: return null
+        val ino = inode(n)
+        return if ((ino.mode and 0xF000) == 0xA000) String(data(ino), Charsets.UTF_8) else null
+    }
+
     /** Nazwy w katalogu [path] (null gdy brak). */
     fun list(path: String): List<String>? {
         var cur = inode(2)

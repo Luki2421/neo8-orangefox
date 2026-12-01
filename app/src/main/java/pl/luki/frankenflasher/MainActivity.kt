@@ -377,7 +377,7 @@ class MainActivity : Activity() {
         ui.toggle(cFr, tr("biblioteki my_product/lib64 do product (Aparat)", "my_product/lib64 libraries to product (Camera)", "библиотеки my_product/lib64 в product (Камера)"), { frOpt.productLibs }, { frOpt.productLibs = it })
         ui.toggle(cFr, tr("nagrywanie rozmow (flagi regionu, jak modul Callrec)", "call recording (region flags, like the Callrec module)", "запись звонков (флаги региона, как модуль Callrec)"), { frOpt.callRecording }, { frOpt.callRecording = it })
         ui.toggle(cFr, tr("pomin my_preload", "skip my_preload", "пропустить my_preload"), { frOpt.skipMyPreload }, { frOpt.skipMyPreload = it })
-        ui.toggle(cFr, tr("diagnoza startu: adb bez autoryzacji (tylko do testow)", "boot diagnosis: adb without authorization (testing only)", "диагностика загрузки: adb без авторизации (только для тестов)"), { frOpt.bootDebug }, { frOpt.bootDebug = it })
+        ui.toggle(cFr, tr("diagnoza startu: adb od startu, klucz komputera z FrankenFlasher/adbkey.pub (tylko do testow)", "boot diagnosis: adb from boot, PC key from FrankenFlasher/adbkey.pub (testing only)", "диагностика загрузки: adb с начала загрузки, ключ ПК из FrankenFlasher/adbkey.pub (только для тестов)"), { frOpt.bootDebug }, { frOpt.bootDebug = it })
         val cTools = ui.card(p4, tr("Narzedzia / testy", "Tools / tests", "Инструменты / тесты"))
         ui.row(cTools, ui.button(tr("Dostep do plikow", "File access", "Доступ к файлам"), G, ::requestAllFiles), ui.button(tr("Test narzedzi EROFS", "Test EROFS tools", "Тест утилит EROFS"), G, ::testErofsTools))
         ui.row(cTools, ui.button(tr("Test: wypakuj obraz EROFS", "Test: extract EROFS image", "Тест: распаковать образ EROFS"), G) {
@@ -1283,6 +1283,7 @@ class MainActivity : Activity() {
                 val t0 = System.currentTimeMillis()
                 val tools = pl.luki.frankenflasher.franken.erofsTools(this, ::log)
                 frOpt.appApk = if (frEmbed) File(applicationInfo.sourceDir) else null
+                frOpt.adbKeys = if (frOpt.bootDebug) readAdbKeys() else null
                 val r = pl.luki.frankenflasher.franken.Franken(b, d, out, File(filesDir, "franken_work"), tools, ::log, ::setStep).build(frOpt)
                 val fw = FirmwareFolder(r.groups.mapValues { (_, l) -> l.map { pl.luki.frankenflasher.firmware.DocImage(it) } })
                 frResult = fw
@@ -1294,6 +1295,26 @@ class MainActivity : Activity() {
                 setStep("BLAD: ${e.message}")
             } finally { busy = false }
         }
+    }
+
+    /**
+     * Klucze publiczne adb komputera do diagnozy startu: FrankenFlasher/ *.pub (adbkey.pub z %USERPROFILE%\.android
+     * albo ~/.android) i FrankenFlasher/adb_keys. Trafiaja do product/etc/security/adb_keys - ten komputer dostaje adb
+     * bez pytania nawet wtedy, gdy init dawcy wymusza ro.adb.secure=1.
+     */
+    private fun readAdbKeys(): String? {
+        val dir = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher")
+        val files = dir.listFiles { f -> f.isFile && (f.name.endsWith(".pub", true) || f.name == "adb_keys") }.orEmpty().sortedBy { it.name }
+        val keys = LinkedHashSet<String>()
+        for (f in files) {
+            val ok = try { f.readText().lines().mapNotNull { pl.luki.frankenflasher.franken.Franken.adbKeyLine(it) } }
+                catch (e: Exception) { log(tr("diagnoza startu: nie odczytano FrankenFlasher/${f.name} (${e.message})", "boot diagnosis: could not read FrankenFlasher/${f.name} (${e.message})", "диагностика загрузки: не прочитан FrankenFlasher/${f.name} (${e.message})")); emptyList() }
+            if (ok.isEmpty()) log(tr("diagnoza startu: FrankenFlasher/${f.name} - brak poprawnego klucza adb (potrzebny adbkey.pub z komputera)",
+                "boot diagnosis: FrankenFlasher/${f.name} - no valid adb key (adbkey.pub from the PC is needed)",
+                "диагностика загрузки: FrankenFlasher/${f.name} - нет корректного ключа adb (нужен adbkey.pub с ПК)"))
+            keys += ok
+        }
+        return if (keys.isEmpty()) null else keys.joinToString("\n", postfix = "\n")
     }
 
     /** Jak okno Franken w FFF: ktore partycje logiczne z bazy (zaznaczone), reszta z dawcy. */
