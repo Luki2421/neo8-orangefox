@@ -14,7 +14,8 @@ android_kernel_oneplus_sm8850 Kleaf build (//vendor/oneplus/sm8850:canoe_perf_di
 What changes and what does not:
   * boot.img / vendor_boot.img are rebuilt from YOUR headers: os_version,
     os_patch_level, cmdline, bootconfig and every ramdisk fragment are kept.
-    Only the kernel, the DTB and the kernel modules are replaced.
+    Only the kernel, the DTB and the kernel modules are replaced, plus the
+    kernel params from --cmdline-extra (added to the vendor_boot cmdline).
   * AVB hash footers are re-added with the same partition size, rollback index
     and properties (boot security_patch must not go backwards: KeyMint).
   * Every module location keeps the module NAMES it had before (when the new
@@ -626,6 +627,40 @@ def overlay_paths(ov, base, target):
     return out
 
 
+# --------------------------------------------------------------------------- cmdline
+
+VENDOR_CMDLINE_SIZE = 2048  # vendor_boot header field, NUL included
+
+
+def read_cmdline_extra(path):
+    """Kernel parameters, whitespace separated, '#' starts a comment. No quoting:
+    a value cannot contain spaces."""
+    toks = []
+    with open(path, encoding="utf-8") as f:
+        for raw in f:
+            toks += raw.split("#", 1)[0].split()
+    return toks
+
+
+def merge_cmdline(cmdline, extra):
+    """Add each param to the cmdline. A param whose key is already there replaces
+    it in place (later duplicates of that key are dropped); a new key is appended."""
+    toks = cmdline.split()
+    changes = []
+    for t in extra:
+        key = t.split("=", 1)[0]
+        idx = [i for i, x in enumerate(toks) if x.split("=", 1)[0] == key]
+        if not idx:
+            toks.append(t)
+            changes.append(f"+{t}")
+        elif [toks[i] for i in idx] != [t]:
+            changes.append(f"{' '.join(toks[i] for i in idx)} -> {t}")
+            toks[idx[0]] = t
+            for i in reversed(idx[1:]):
+                del toks[i]
+    return " ".join(toks), changes
+
+
 def apply_dt_fixups(args, work):
     """Copy the new build's DT files (dtb.img, *.dtb, dtbo.img, *.dtbo) to work/dt and
     set the properties listed in --dt-fixups (paths of the final merged tree) in the
@@ -915,6 +950,7 @@ def main():
     ap.add_argument("--stock-modules", help="file: module names taken from your images")
     ap.add_argument("--gki-symbol-lists", help="dir with ACK android/abi_gki_aarch64* lists")
     ap.add_argument("--dt-fixups", help="file: '<merged-tree node path> <property> <string>'")
+    ap.add_argument("--cmdline-extra", help="file: kernel params added to vendor_boot cmdline")
     ap.add_argument("--work")
     args = ap.parse_args()
     if os.geteuid() != 0:
@@ -1236,10 +1272,28 @@ def main():
                 f.write(open(os.path.join(args.dt_src, p), "rb").read())
         note(f"vendor_boot: dtb = concatenation of {', '.join(parts)}")
     replace_arg(vb_args, "--dtb", dtb)
+    want_cmdline = None
+    if args.cmdline_extra:
+        if "--vendor_cmdline" not in vb_args:
+            vb_args += ["--vendor_cmdline", ""]
+        i = vb_args.index("--vendor_cmdline")
+        want_cmdline, changes = merge_cmdline(vb_args[i + 1],
+                                              read_cmdline_extra(args.cmdline_extra))
+        if len(want_cmdline.encode()) >= VENDOR_CMDLINE_SIZE:
+            raise SystemExit(f"vendor_boot cmdline too long ({len(want_cmdline)} bytes)")
+        vb_args[i + 1] = want_cmdline
+        note(f"cmdline: {', '.join(changes) or 'no change'}; vendor_boot cmdline = "
+             f"'{want_cmdline}'")
     out_vb = os.path.join(args.out, "vendor_boot.img")
     sh([sys.executable, os.path.join(args.mkbootimg_dir, "mkbootimg.py")] + vb_args
        + ["--vendor_boot", out_vb])
     avb_reapply(args, avb_info(args.avbtool, base["vendor_boot"]), out_vb, "vendor_boot")
+    if want_cmdline is not None:
+        with open(out_vb, "rb") as f:
+            hdr = f.read(28 + VENDOR_CMDLINE_SIZE)
+        got = hdr[28:].split(b"\0")[0].decode()
+        if hdr[:8] != b"VNDRBOOT" or got != want_cmdline:
+            raise SystemExit(f"vendor_boot cmdline check failed: '{got}'")
 
     # ---- boot
     log("== boot")

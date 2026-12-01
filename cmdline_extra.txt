@@ -1,0 +1,9 @@
+# Kernel params added to the vendor_boot cmdline by repack.py (--cmdline-extra).
+# Whitespace separated, '#' starts a comment, values cannot contain spaces.
+# A param whose key is already in the cmdline replaces it.
+#
+# Workqueues flagged WQ_POWER_EFFICIENT (ASoC power-down, regulators, thermal
+# polling, network housekeeping...) become unbound: WALT picks the CPU instead of
+# running the work on the CPU that queued it. Small idle/light-load saving.
+# Read-only at runtime (0444), so it has to be on the cmdline.
+workqueue.power_efficient=1

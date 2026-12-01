@@ -11,6 +11,7 @@ on:
       - "extra_vendor_modules.txt"
       - "stock_modules.txt"
       - "dt_fixups.txt"
+      - "cmdline_extra.txt"
   workflow_dispatch:
     inputs:
       skip_build:
@@ -225,6 +226,7 @@ jobs:
           [ -f stock_modules.txt ] && EXTRA="$EXTRA --stock-modules stock_modules.txt"
           [ -d tools/gki-symbols ] && EXTRA="$EXTRA --gki-symbol-lists tools/gki-symbols"
           [ -f dt_fixups.txt ] && EXTRA="$EXTRA --dt-fixups dt_fixups.txt"
+          [ -f cmdline_extra.txt ] && EXTRA="$EXTRA --cmdline-extra cmdline_extra.txt"
           sudo -E python3 scripts/repack.py --base base --dist dist --out out --work work \
             --mkbootimg-dir tools/mkbootimg --avbtool tools/avb/avbtool.py \
             --avb-keys tools/avb/test/data --extract mount \
@@ -240,7 +242,7 @@ jobs:
         run: |
           sudo cat out/report.md 2>/dev/null | python3 -c '
           import os, sys
-          keys = ("stock", "CRC", "SIG_PROTECT", "signed", "GKI", "dist:", "driver check", "->", "DT fixup")
+          keys = ("stock", "CRC", "SIG_PROTECT", "signed", "GKI", "dist:", "driver check", "->", "DT fixup", "cmdline")
           lines = [l.rstrip()[:900] for l in sys.stdin if any(k in l for k in keys)]
           kind = "notice" if os.environ["OUTCOME"] == "success" else "error"
           chunks, cur = [], ""

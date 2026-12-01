@@ -56,3 +56,6 @@ powrót: `neo8-stock-kernel-restore.zip`. Fastboot i szczegóły: [FLASH.md](FLA
   scalonym drzewie u9, właściwość, wartość), sprawdzane po scaleniu. Teraz: regulator L5M
   (`cam_vio` wszystkich aparatów) włączony i stockowa tabela GPU (bez binu 1300 MHz z 15R,
   start 195 MHz) i parametry ładowania z Twojego obecnego DTBO, jak w stockowym DT.
+- `cmdline_extra.txt`: parametry kernela dopisywane do cmdline w vendor_boot (parametr z tym
+  samym kluczem jest podmieniany). Teraz: `workqueue.power_efficient=1`. Sprawdzenie na
+  telefonie: `cat /sys/module/workqueue/parameters/power_efficient` → `Y`.
