@@ -1671,6 +1671,7 @@ class Franken(
     <privapp-permissions package="$pkg">
         <permission name="android.permission.REBOOT"/>
         <permission name="android.permission.RECOVERY"/>
+        <permission name="android.permission.WRITE_SECURE_SETTINGS"/>
     </privapp-permissions>
 </permissions>
 """

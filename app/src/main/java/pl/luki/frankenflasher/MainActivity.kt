@@ -250,6 +250,18 @@ class MainActivity : Activity() {
         val cSelf = ui.card(p1, tr("Restart tego telefonu (root)", "Reboot this phone (root)", "Перезагрузить этот телефон (root)"))
         ui.row(cSelf, ui.button("recovery", G) { selfReboot("recovery") }, ui.button("bootloader", G) { selfReboot("bootloader") })
         ui.row(cSelf, ui.button("fastbootd", G) { selfReboot("fastboot") }, ui.button("system", G) { selfReboot("") })
+        if (Dt2w.enabled(this)) {
+            // miks Franken: przelacznik takze tutaj - niektore systemy (PenguinOS) nie maja go w Ustawieniach
+            val cPhone = ui.card(p1, tr("Ten telefon (miks Franken)", "This phone (Franken mix)", "Этот телефон (сборка Franken)"))
+            ui.toggle(cPhone, tr("Dotknij dwukrotnie, by wybudzic", "Double tap to wake", "Двойное касание для пробуждения"), { Dt2w.isOn(this) }, { on ->
+                Thread {
+                    val r = Dt2w.set(this, on)
+                    log(tr("Dotknij dwukrotnie, by wybudzic: ${if (r.on) "wlaczone" else "wylaczone"}, panel: ${if (r.ok) "ustawiony" else "BLAD"} (${r.detail})",
+                        "Double tap to wake: ${if (r.on) "on" else "off"}, panel: ${if (r.ok) "set" else "ERROR"} (${r.detail})",
+                        "Двойное касание для пробуждения: ${if (r.on) "включено" else "выключено"}, панель: ${if (r.ok) "настроена" else "ОШИБКА"} (${r.detail})"))
+                }.start()
+            })
+        }
         val cSlot = ui.card(p1, tr("Aktywny slot", "Active slot", "Активный слот"))
         ui.row(cSlot, ui.button("Slot A", G) { simple("set_active:a", false) }, ui.button("Slot B", G) { simple("set_active:b", false) })
         val cImg = ui.card(p1, tr("Pojedynczy obraz", "Single image", "Один образ"))

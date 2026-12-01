@@ -126,6 +126,20 @@ internal object Dt2w {
         }
     }
 
+    fun isOn(ctx: Context): Boolean = try { Settings.Secure.getInt(ctx.contentResolver, KEY, 0) != 0 } catch (_: Exception) { false }
+
+    /**
+     * Przelacznik z aplikacji - dla systemow bez "Dotknij, by wybudzic" w Ustawieniach (PenguinOS/AOSPA usunal
+     * TapToWakePreferenceController; jego "Gesty przy wylaczonym ekranie" wymagaja config_enableKeyHandler urzadzenia).
+     * Zapis do tego samego Settings.Secure double_tap_to_wake (WRITE_SECURE_SETTINGS z privapp-permissions) i od razu
+     * ustawienie panelu; zadanie JobScheduler zrobi to jeszcze raz - bez szkody.
+     */
+    fun set(ctx: Context, on: Boolean): Result {
+        try { Settings.Secure.putInt(ctx.contentResolver, KEY, if (on) 1 else 0) }
+        catch (e: SecurityException) { return Result(isOn(ctx), false, "brak WRITE_SECURE_SETTINGS (${e.message})") }
+        return apply(ctx)
+    }
+
     /** Czuwanie nad przelacznikiem od nowa (start systemu, aplikacja): jedno zadanie z wyzwalaczem. */
     fun watch(ctx: Context) {
         try { ctx.getSystemService(JobScheduler::class.java)?.cancel(JOBS[1]) } catch (_: Exception) {}

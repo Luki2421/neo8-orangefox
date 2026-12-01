@@ -9,8 +9,10 @@
     <!-- tylko gdy aplikacja jest wbudowana przez Franken jako uprzywilejowana (product/priv-app) -->
     <uses-permission android:name="android.permission.REBOOT" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.RECOVERY" tools:ignore="ProtectedPermissions" />
-    <!-- "Dotknij dwukrotnie, by wybudzic" w miksie Franken (Dt2w.kt) -->
+    <!-- "Dotknij dwukrotnie, by wybudzic" w miksie Franken (Dt2w.kt); WRITE_SECURE_SETTINGS - przelacznik w aplikacji
+         dla systemow bez niego w Ustawieniach (PenguinOS), tylko jako aplikacja uprzywilejowana z wpisem w privapp-permissions -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
 
