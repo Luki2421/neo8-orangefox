@@ -23,7 +23,7 @@ import java.io.File
  * wola setMode). Gest w panelu dotyku Oplusa (hbp, bez /proc/touchpanel) wlacza sie przez usluge
  * vendor.oplus.hardware.touch.IOplusTouch - tak jak robi to HAL zasilania LineageOS (hardware/oplus
  * power/power-mode.cpp): wezel 1 (double_tap_enable) = "1" i bit 1 w wezle 21 (double_tap_enable_indep, maska
- * gestow). Panel zglasza gest klawiszem KEY_F4, ktory /product/usr/keylayout/touchpanel.kl zamienia na WAKEUP.
+ * gestow). Panel zglasza gest klawiszem KEY_F4, ktory /product/usr/keylayout/touchpanel.kl oznacza flaga WAKE.
  * Sprawdzone recznie na RMX8899 2026-11-29 (service call ... 4 i32 0 i32 1 s16 1 / 4 i32 0 i32 21 s16 2).
  *
  * Wbudowany Franken Flasher robi to przy starcie (takze przed pierwszym odblokowaniem) i po kazdej zmianie

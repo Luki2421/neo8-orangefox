@@ -1165,8 +1165,9 @@ class Franken(
      * (mLightSensor=null). AOSP szuka tez display_port_<port>.xml - z tym portem (najczestszy w plikach ColorOS,
      * RMX8899: 147) Franken dopisuje plik z mapa jasnosci panelu z pliku ColorOS i czujnikiem tcs3720 High_pwm Light
      * (qti.sensor.high_pwm_rgb: values[0] = luksy - LineageOS bierze z niego surowe luksy, gdy w odm nie ma profili
-     * fusionlight, jak tu). Reszta (krzywa luksy -> nity, tempo zmian) zostaje z config.xml dawcy.
-     * Sprawdzone na RMX8899 2026-11-29 (podpiety plik: 0 lx -> 5,9 nita, 9 lx -> 89, 590 lx -> 329).
+     * fusionlight, jak tu). Sprawdzone na RMX8899 2026-11-29 (podpiety plik: 0 lx -> 5,9 nita, 9 lx -> 89, 590 lx -> 329).
+     * Od 2.8.1 w pliku sa tez krzywa luksy -> jasnosc, progi i zwloka ([autoBrightnessXml]) - wczesniej zostawaly
+     * z config.xml dawcy, strojone pod jego czujnik (PenguinOS: ciemna krzywa i progi +500%, jasnosc stala w miejscu).
      */
     private fun addLightSensorConfig(chosen: MutableMap<String, File>, outSys: File) {
         val vendor = chosen["vendor"] ?: return
@@ -1188,6 +1189,7 @@ class Franken(
         }
         if (map == null || src == null) { log(tr("automatyczna jasnosc: brak mapy jasnosci w plikach displayconfig ColorOS - pomijam", "auto brightness: no brightness map in ColorOS displayconfig files - skipped", "автояркость: в файлах displayconfig ColorOS нет карты яркости - пропущено")); return }
         val prop = listOf("vendor", "odm", "my_product").firstOrNull { readProps(chosen[it], listOf("build.prop", "etc/build.prop"))["ro.vendor.oplus.sensor.high_pwm_rgb"] == "true" }
+        val auto = autoBrightnessXml(map)
         val xml = """<?xml version="1.0" encoding="utf-8"?>
 <!-- Franken: automatyczna jasnosc pod systemem AOSP - czujnik swiatla Oplusa (tcs3720 High_pwm Light) i mapa jasnosci
      panelu z $src. AOSP czyta ten plik, gdy nie ma display_id_<id>.xml dla identyfikatora ekranu (inny niz w ColorOS). -->
@@ -1196,7 +1198,7 @@ class Franken(
   <lightSensor>
     <type>$LIGHT_SENSOR_TYPE</type>
   </lightSensor>
-</displayConfiguration>
+${auto ?: ""}</displayConfiguration>
 """
         val out = File(outSys, "vendor.img")
         if (vendor.canonicalPath != out.canonicalPath) copyImage(vendor, out)
@@ -1216,6 +1218,19 @@ class Franken(
             "автояркость: vendor/etc/displayconfig/$name (порт дисплея $port) - датчик $LIGHT_SENSOR_TYPE и карта яркости из $src " +
                 "($points точек); без этого у системы AOSP нет датчика освещённости" +
                 (if (prop != null) "; ro.vendor.oplus.sensor.high_pwm_rgb=true в $prop" else "")))
+        val curve = AUTO_BRIGHTNESS_NITS.filter { it.first in setOf(0f, 10f, 100f, 1000f) }.joinToString { "${num(it.first)} lx -> ${num(it.second)}" }
+        val br = AMBIENT_BRIGHTENING.joinToString("/") { num(it.second) }
+        val dk = AMBIENT_DARKENING.joinToString("/") { num(it.second) }
+        val deb = "${BRIGHTENING_DEBOUNCE_MS / 1000.0}/${DARKENING_DEBOUNCE_MS / 1000.0} s".replace('.', ',')
+        if (auto != null) log(tr("automatyczna jasnosc: krzywa i progi Frankena zamiast dawcy (dawca stroi je pod swoj czujnik) - $curve nitow, " +
+                "progi rozjasniania +$br %, sciemniania -$dk %, zwloka $deb",
+            "auto brightness: Franken curve and thresholds instead of the donor's (tuned for its own sensor) - $curve nits, " +
+                "brightening thresholds +$br %, darkening -$dk %, debounce $deb",
+            "автояркость: кривая и пороги Frankena вместо донорских (донор настраивает их под свой датчик) - $curve нит, " +
+                "пороги осветления +$br %, затемнения -$dk %, задержка $deb"))
+        else log(tr("automatyczna jasnosc: mapa panelu nieczytelna - krzywa i progi zostaja z config.xml dawcy",
+            "auto brightness: panel map unreadable - curve and thresholds stay from the donor's config.xml",
+            "автояркость: карта панели не читается - кривая и пороги остаются из config.xml донора"))
     }
 
     /**
@@ -1655,7 +1670,7 @@ class Franken(
      * product/priv-app/FrankenFlasher (APK + lib/arm64) i privapp-permissions z REBOOT i RECOVERY.
      * [dt2w] (dawca AOSP, panel Oplusa, reguly SELinux w polityce): "Dotknij dwukrotnie, by wybudzic" -
      * etc/franken.prop z dt2w=1 (aplikacja wlacza gest w panelu wedlug przelacznika, Dt2w.kt), usr/keylayout/touchpanel.kl
-     * (KEY_F4 -> WAKEUP; /product/usr jest przeszukiwane pierwsze) i etc/sysconfig: bez ograniczen oszczedzania
+     * (KEY_F4 -> F4 z flaga WAKE; /product/usr jest przeszukiwane pierwsze) i etc/sysconfig: bez ograniczen oszczedzania
      * baterii (zadanie po zmianie przelacznika nie czeka) i niezatrzymana od pierwszego startu (zdarzenia startu systemu).
      */
     private fun embedApp(productImg: File, apk: File, out: File, dt2w: Boolean = false): File? {
@@ -1725,11 +1740,11 @@ class Franken(
         log(tr("Franken Flasher wbudowany w product/priv-app (${apk.length() / 1024} KB, bibliotek: ${libs.size}) - restart do recovery/bootloader/fastbootd bez roota",
             "Franken Flasher embedded in product/priv-app (${apk.length() / 1024} KB, libraries: ${libs.size}) - reboot to recovery/bootloader/fastbootd without root",
             "Franken Flasher встроен в product/priv-app (${apk.length() / 1024} КБ, библиотек: ${libs.size}) - перезагрузка в recovery/bootloader/fastbootd без root"))
-        if (dt2w) log(tr("dotknij dwukrotnie: product/usr/keylayout/touchpanel.kl (KEY_F4 -> WAKEUP), etc/franken.prop (dt2w=1), etc/sysconfig/franken-flasher.xml - " +
+        if (dt2w) log(tr("dotknij dwukrotnie: product/usr/keylayout/touchpanel.kl (KEY_F4 -> F4 + WAKE), etc/franken.prop (dt2w=1), etc/sysconfig/franken-flasher.xml - " +
                 "wbudowany Franken Flasher wlacza gest w panelu przy starcie i po kazdej zmianie przelacznika w Ustawieniach",
-            "double tap to wake: product/usr/keylayout/touchpanel.kl (KEY_F4 -> WAKEUP), etc/franken.prop (dt2w=1), etc/sysconfig/franken-flasher.xml - " +
+            "double tap to wake: product/usr/keylayout/touchpanel.kl (KEY_F4 -> F4 + WAKE), etc/franken.prop (dt2w=1), etc/sysconfig/franken-flasher.xml - " +
                 "the embedded Franken Flasher enables the panel gesture at boot and on every change of the switch in Settings",
-            "двойное касание для пробуждения: product/usr/keylayout/touchpanel.kl (KEY_F4 -> WAKEUP), etc/franken.prop (dt2w=1), etc/sysconfig/franken-flasher.xml - " +
+            "двойное касание для пробуждения: product/usr/keylayout/touchpanel.kl (KEY_F4 -> F4 + WAKE), etc/franken.prop (dt2w=1), etc/sysconfig/franken-flasher.xml - " +
                 "встроенный Franken Flasher включает жест панели при загрузке и при каждом изменении переключателя в Настройках"))
         checkImage(out)
         return out
@@ -2129,17 +2144,102 @@ class Franken(
         /** Czujnik swiatla Oplusa dla automatycznej jasnosci (tcs3720 High_pwm Light, pod ekranem). */
         const val LIGHT_SENSOR_TYPE = "qti.sensor.high_pwm_rgb"
 
+        /**
+         * Krzywa automatycznej jasnosci dla [LIGHT_SENSOR_TYPE]: luksy -> nity panelu (w pliku jako podswietlenie z mapy
+         * panelu). Krzywa i progi z config.xml dawcy sa strojone pod jego czujnik (OnePlus: fusionlight z korekta
+         * zawartosci ekranu), a tu sa surowe luksy. PenguinOS (macan) dawal 100 lx -> 82 nity i progi rozjasniania
+         * +500% (< 50 lx) / +150% (50-150 lx): jasnosc stala, a reczna korekta przy 0 lx (krotki model, maxGamma 1)
+         * podnosila cala krzywa do 479 nitow. Punkty blisko DerpFest (RMX8899 2026-11-29: 9 lx -> 89 nitow,
+         * 590 lx -> 329), lagodniej przy 2-10 lx (szum czujnika pod ekranem). Nity powyzej mapy panelu - jej maksimum.
+         */
+        val AUTO_BRIGHTNESS_NITS = listOf(0f to 5f, 2f to 14f, 5f to 35f, 10f to 70f, 20f to 105f, 40f to 150f,
+            70f to 195f, 100f to 230f, 200f to 275f, 400f to 310f, 700f to 355f, 1000f to 420f, 2000f to 600f,
+            4000f to 700f, 8000f to 750f, 15000f to 800f)
+
+        /** Progi zmiany swiatla otoczenia (od luksow -> procent): AOSP ma +10/-20 %, przy slabym swietle wiecej (szum). */
+        val AMBIENT_BRIGHTENING = listOf(0f to 50f, 10f to 30f, 100f to 20f, 1000f to 10f)
+        val AMBIENT_DARKENING = listOf(0f to 40f, 10f to 30f, 100f to 25f, 1000f to 20f)
+
+        /** Najmniejsza zmiana w luksach, na ktora reaguje jasnosc (po ciemku czujnik skacze o ulamki luksa). */
+        const val AMBIENT_MIN_LUX = 1f
+
+        /** Zwloka [ms]: rozjasnianie szybko, sciemnianie wolniej (cien dloni nad czujnikiem nie gasi ekranu). */
+        const val BRIGHTENING_DEBOUNCE_MS = 1500
+        const val DARKENING_DEBOUNCE_MS = 4000
+
+        /** Liczba do XML-a i logu: kropka dziesietna niezaleznie od jezyka telefonu, bez zbednego ".0". */
+        fun num(x: Float, digits: Int = 4): String =
+            if (x == Math.rint(x.toDouble()).toFloat() && kotlin.math.abs(x) < 1e7f) x.toLong().toString()
+            else String.format(java.util.Locale.ROOT, "%.${digits}f", x).trimEnd('0').trimEnd('.')
+
+        /** Punkty (podswietlenie, nity) z <screenBrightnessMap>, rosnaco po podswietleniu. */
+        fun brightnessMapPoints(map: String): List<Pair<Float, Float>> =
+            Regex("""<point>(.*?)</point>""", RegexOption.DOT_MATCHES_ALL).findAll(map).mapNotNull { m ->
+                val v = Regex("""<value>\s*([0-9.]+)\s*</value>""").find(m.groupValues[1])?.groupValues?.get(1)?.toFloatOrNull()
+                val n = Regex("""<nits>\s*([0-9.]+)\s*</nits>""").find(m.groupValues[1])?.groupValues?.get(1)?.toFloatOrNull()
+                if (v == null || n == null) null else v to n
+            }.sortedBy { it.first }.toList()
+
+        /** Podswietlenie (kolumna value mapy panelu) dla jasnosci w nitach - interpolacja liniowa, w zakresie mapy. */
+        fun backlightForNits(points: List<Pair<Float, Float>>, nits: Float): Float {
+            if (nits <= points.first().second) return points.first().first
+            for (i in 0 until points.size - 1) {
+                val (v0, n0) = points[i]
+                val (v1, n1) = points[i + 1]
+                if (nits <= n1) return if (n1 <= n0) v1 else v0 + (nits - n0) * (v1 - v0) / (n1 - n0)
+            }
+            return points.last().first
+        }
+
+        /**
+         * Bloki do display_port_<port>.xml (schemat display-device-config, AOSP 15+): <autoBrightness> ze zwloka i krzywa
+         * (luxToBrightnessMapping - druga liczba to podswietlenie w zakresie mapy panelu; DDC ma pierwszenstwo przed
+         * config_autoBrightnessLevels/DisplayValuesNits, wtedy SimpleMappingStrategy) i progi zmiany swiatla otoczenia
+         * (zwykle i w trybie bezczynnosci). Null, gdy mapa panelu jest nieczytelna albo nie rosnie.
+         */
+        fun autoBrightnessXml(map: String): String? {
+            val pts = brightnessMapPoints(map)
+            if (pts.size < 2 || pts.zipWithNext().any { (a, b) -> b.second < a.second || b.first <= a.first }) return null
+            val sb = StringBuilder()
+            sb.append("  <autoBrightness enabled=\"true\">\n")
+            sb.append("    <brighteningLightDebounceMillis>$BRIGHTENING_DEBOUNCE_MS</brighteningLightDebounceMillis>\n")
+            sb.append("    <darkeningLightDebounceMillis>$DARKENING_DEBOUNCE_MS</darkeningLightDebounceMillis>\n")
+            sb.append("    <luxToBrightnessMapping>\n      <map>\n")
+            var prev = -1f
+            for ((lux, nits) in AUTO_BRIGHTNESS_NITS) {
+                val bl = maxOf(backlightForNits(pts, nits), prev)
+                prev = bl
+                sb.append("        <point><first>${num(lux)}</first><second>${num(bl)}</second></point>\n")
+            }
+            sb.append("      </map>\n    </luxToBrightnessMapping>\n  </autoBrightness>\n")
+            for (tag in listOf("ambientBrightnessChangeThresholds", "ambientBrightnessChangeThresholdsIdle")) {
+                sb.append("  <$tag>\n")
+                for ((side, list) in listOf("brighteningThresholds" to AMBIENT_BRIGHTENING, "darkeningThresholds" to AMBIENT_DARKENING)) {
+                    sb.append("    <$side>\n      <minimum>${num(AMBIENT_MIN_LUX)}</minimum>\n      <brightnessThresholdPoints>\n")
+                    for ((lux, pct) in list) sb.append("        <brightnessThresholdPoint><threshold>${num(lux)}</threshold><percentage>${num(pct)}</percentage></brightnessThresholdPoint>\n")
+                    sb.append("      </brightnessThresholdPoints>\n    </$side>\n")
+                }
+                sb.append("  </$tag>\n")
+            }
+            return sb.toString()
+        }
+
         /** Usluga dotyku Oplusa (AIDL) - przez nia wlacza sie gesty panelu hbp (nie ma /proc/touchpanel). */
         const val DT2W_SERVICE = "vendor.oplus.hardware.touch.IOplusTouch/default"
 
         /**
          * Panel dotyku Oplusa (urzadzenie wejscia "touchpanel") zglasza gest klawiszem KEY_F4 (62); ColorOS obsluguje go
-         * we frameworku, system AOSP na F4 ekranu nie budzi. Plik dla tego urzadzenia zastepuje Generic.kl, wiec
-         * SLEEP (142, drugi klawisz panelu) jak w Generic.kl. Sprawdzone na RMX8899 2026-11-29 (kopia w /data/system/devices).
+         * we frameworku, system AOSP na F4 ekranu nie budzi. Budzi flaga WAKE (POLICY_FLAG_WAKE: PhoneWindowManager
+         * interceptKeyBeforeQueueing -> wakeUpFromWakeKey), a nie kod WAKEUP: PenguinOS/AOSPA zeruje isWakeKey dla
+         * KEYCODE_WAKEUP ("We handle this in KeyHandler"), a KeyHandler dziala tylko z config_enableKeyHandler i kodem
+         * gestu z nakladki urzadzenia - w miksie go nie ma. F4 z WAKE budzi w kazdym AOSP (LineageOS, DerpFest, AOSPA).
+         * Plik dla tego urzadzenia zastepuje Generic.kl, wiec SLEEP (142, drugi klawisz panelu) jak w Generic.kl.
+         * RMX8899: WAKEUP budzil na DerpFest (2026-11-29), na PenguinOS nie (2026-12-02: 26x KEY_F4, ekran zgaszony).
          */
-        const val DT2W_KL = "# Franken: \"Dotknij dwukrotnie, by wybudzic\" - panel dotyku Oplusa zglasza gest klawiszem KEY_F4,\n" +
-            "# na ktory system AOSP nie budzi ekranu. Gest w panelu wlacza wbudowany Franken Flasher wedlug przelacznika.\n" +
-            "key 62    WAKEUP\n" +
+        const val DT2W_KL = "# Franken: \"Dotknij dwukrotnie, by wybudzic\" - panel dotyku Oplusa zglasza gest klawiszem KEY_F4.\n" +
+            "# Flaga WAKE budzi ekran w kazdym systemie AOSP (kod WAKEUP w PenguinOS/AOSPA obsluguje tylko KeyHandler).\n" +
+            "# Gest w panelu wlacza wbudowany Franken Flasher wedlug przelacznika.\n" +
+            "key 62    F4    WAKE\n" +
             "key 142   SLEEP\n"
 
         /** Kategorie urzadzen w krzywych glosnosci, ktore zna AOSP (AudioHalVolumeCurve.DeviceCategory). */
