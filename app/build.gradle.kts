@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -60,7 +62,7 @@ abstract class FrankenOverlayTask : DefaultTask() {
 
     @TaskAction
     fun build() {
-        val bt = java.io.File(buildTools.get())
+        val bt = File(buildTools.get())
         val src = sources.get().asFile
         val tmp = temporaryDir.apply { deleteRecursively(); mkdirs() }
         fun run(vararg cmd: Any) {
@@ -68,16 +70,16 @@ abstract class FrankenOverlayTask : DefaultTask() {
             val out = p.inputStream.bufferedReader().readText()
             check(p.waitFor() == 0) { cmd.joinToString(" ") + "\n" + out }
         }
-        val res = java.io.File(tmp, "res.zip")
-        val unsigned = java.io.File(tmp, "unsigned.apk")
-        val aligned = java.io.File(tmp, "aligned.apk")
-        run(java.io.File(bt, "aapt2"), "compile", "--dir", java.io.File(src, "res"), "-o", res)
-        run(java.io.File(bt, "aapt2"), "link", "-o", unsigned, "-I", androidJar.get().asFile,
-            "--manifest", java.io.File(src, "AndroidManifest.xml"), "--min-sdk-version", "29", "--target-sdk-version", "35", res)
-        run(java.io.File(bt, "zipalign"), "-f", "-p", "4", unsigned, aligned)
+        val res = File(tmp, "res.zip")
+        val unsigned = File(tmp, "unsigned.apk")
+        val aligned = File(tmp, "aligned.apk")
+        run(File(bt, "aapt2"), "compile", "--dir", File(src, "res"), "-o", res)
+        run(File(bt, "aapt2"), "link", "-o", unsigned, "-I", androidJar.get().asFile,
+            "--manifest", File(src, "AndroidManifest.xml"), "--min-sdk-version", "29", "--target-sdk-version", "35", res)
+        run(File(bt, "zipalign"), "-f", "-p", "4", unsigned, aligned)
         val dst = outputDir.get().file("franken_overlay.apk").asFile
         dst.parentFile.mkdirs()
-        run(java.io.File(bt, "apksigner"), "sign", "--ks", keystore.get().asFile, "--ks-type", "pkcs12",
+        run(File(bt, "apksigner"), "sign", "--ks", keystore.get().asFile, "--ks-type", "pkcs12",
             "--ks-pass", "pass:frankenflasher", "--ks-key-alias", "franken", "--key-pass", "pass:frankenflasher",
             "--out", dst, aligned)
     }
