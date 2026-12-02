@@ -144,6 +144,10 @@ internal class LightProbe(private val ctx: Context, private val log: (String) ->
             "Light sensor test: ${cand.size} sensors, auto brightness ${if (autoStart) "on" else "off"}",
             "Тест датчика света: ${cand.size} датчиков, автояркость ${if (autoStart) "вкл" else "выкл"}"))
 
+        // podtrzymanie czujnika (LuxKeepalive) zmienialoby wyniki - wstrzymane na czas testu
+        val kaWasPaused = LuxKeepalive.paused
+        LuxKeepalive.paused = true
+        Thread.sleep(400)
         for (s in cand) {
             val r = Rec(s)
             recs += r
@@ -204,6 +208,7 @@ internal class LightProbe(private val ctx: Context, private val log: (String) ->
             recs.forEach { it.unregister() }
             if (autoStart && !autoOn()) setAuto(true)
             thread.quitSafely()
+            LuxKeepalive.paused = kaWasPaused
         }
         report(sb, hp)
         out.writeText(sb.toString())

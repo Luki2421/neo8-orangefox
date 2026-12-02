@@ -20,7 +20,11 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
 
+    <!-- android:persistent - tylko dla aplikacji systemowej (miks Franken): staly proces dla podtrzymania czujnika swiatla
+         (LuxKeepalive); zainstalowana zwyczajnie aplikacja tego nie dostaje -->
     <application
+        android:name=".FrankenApp"
+        android:persistent="true"
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"

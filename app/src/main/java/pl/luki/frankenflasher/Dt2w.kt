@@ -34,7 +34,6 @@ import java.io.File
  */
 internal object Dt2w {
     private const val TAG = "FrankenDT2W"
-    private const val CONF = "/product/etc/franken.prop"
     private const val KEY = "double_tap_to_wake"
     private const val SERVICE = "vendor.oplus.hardware.touch.IOplusTouch/default"
     private const val DESCRIPTOR = "vendor.oplus.hardware.touch.IOplusTouch"
@@ -50,15 +49,8 @@ internal object Dt2w {
 
     class Result(val on: Boolean, val ok: Boolean, val detail: String)
 
-    fun enabled(ctx: Context): Boolean =
-        (ctx.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 && conf()["dt2w"] == "1"
+    fun enabled(ctx: Context): Boolean = FrankenConf.isSystem(ctx) && FrankenConf.read()["dt2w"] == "1"
 
-    private fun conf(): Map<String, String> = try {
-        File(CONF).readLines().mapNotNull { l ->
-            val s = l.trim()
-            if (s.isEmpty() || s.startsWith("#") || '=' !in s) null else s.substringBefore('=').trim() to s.substringAfter('=').trim()
-        }.toMap()
-    } catch (_: Exception) { emptyMap() }
 
     /** Usluga dotyku; null gdy jej nie ma albo SELinux nie pozwala jej znalezc (servicemanager zwraca wtedy null). */
     private fun touch(): IBinder? {

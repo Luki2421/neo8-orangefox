@@ -131,6 +131,7 @@ class Franken(
         if (!donorSys.isDirectory) throw IOException(tr("Brak folderu SYSTEM w dawcy: $donorSys", "No SYSTEM folder in donor: $donorSys", "Нет папки SYSTEM в доноре: $donorSys"))
         outDir.mkdirs(); work.deleteRecursively(); work.mkdirs()
         featuresReady.clear()
+        luxSensorDdc = false
         fstabTypes = emptyMap()
         val outSys = File(outDir, "SYSTEM").apply { mkdirs() }
 
@@ -220,7 +221,7 @@ class Franken(
                 "Franken Flasher не будет встроен: product донора - ${fsType(prod) ?: "неизвестная файловая система"}, не EROFS" +
                     (if (FEATURE_DT2W in featuresReady) " - значит, не будет и «двойного касания для пробуждения»" else "")))
             else if (prod != null) embedApp(prod, apk, File(outSys, "product.img"), dt2w = FEATURE_DT2W in featuresReady,
-                overlay = if (aosp) frameworkOverlay(apk) else null, torchFix = aosp)?.let { chosen["product"] = it }
+                overlay = if (aosp) frameworkOverlay(apk) else null, torchFix = aosp, luxKeepalive = aosp && luxSensorDdc)?.let { chosen["product"] = it }
         }
         if (aosp && hasOplusTouch(chosen) && opt.appApk?.isFile == true && FEATURE_DT2W !in featuresReady)
             log(tr("dotknij dwukrotnie: reguly SELinux dla aplikacji nie weszly do polityki (patrz SELinux wyzej) - pomijam",
@@ -442,6 +443,9 @@ class Franken(
 
     /** Funkcje z [HalRules.feature], ktorych reguly weszly w calosci do vendor_sepolicy.cil (checkSepolicy). */
     private val featuresReady = HashSet<String>()
+
+    /** Plik displayconfig z czujnikiem [LIGHT_SENSOR_TYPE] (addLightSensorConfig) - wbudowana aplikacja podtrzymuje czujnik. */
+    private var luxSensorDdc = false
 
     /**
      * Domeny SELinux, w ktorych dawca uruchamia zwykle aplikacje uprzywilejowane (jak wbudowany Franken Flasher):
@@ -1179,7 +1183,11 @@ class Franken(
         step(tr("automatyczna jasnosc: czujnik swiatla Oplusa", "auto brightness: Oplus light sensor", "автояркость: датчик освещённости Oplus"))
         val port = ids.groupingBy { (it.second and 0xFF).toInt() }.eachCount().maxByOrNull { it.value }!!.key
         val name = "display_port_$port.xml"
-        if (name in names) { log(tr("automatyczna jasnosc: vendor ma juz etc/displayconfig/$name - bez zmian", "auto brightness: vendor already has etc/displayconfig/$name - unchanged", "автояркость: в vendor уже есть etc/displayconfig/$name - без изменений")); return }
+        if (name in names) {
+            luxSensorDdc = try { imgCat(vendor, "etc/displayconfig/$name")?.let { String(it).contains(LIGHT_SENSOR_TYPE) } } catch (_: Exception) { null } == true
+            log(tr("automatyczna jasnosc: vendor ma juz etc/displayconfig/$name - bez zmian", "auto brightness: vendor already has etc/displayconfig/$name - unchanged", "автояркость: в vendor уже есть etc/displayconfig/$name - без изменений"))
+            return
+        }
         var src: String? = null
         var map: String? = null
         for ((n, _) in ids) {
@@ -1209,6 +1217,7 @@ ${auto ?: ""}</displayConfiguration>
         }
         checkImage(out)
         chosen["vendor"] = out
+        luxSensorDdc = true
         val points = Regex("<point>").countIn(map)
         log(tr("automatyczna jasnosc: vendor/etc/displayconfig/$name (port ekranu $port) - czujnik $LIGHT_SENSOR_TYPE i mapa jasnosci z $src " +
                 "($points punktow); bez tego system AOSP nie ma czujnika swiatla" +
@@ -1691,9 +1700,11 @@ ${auto ?: ""}</displayConfiguration>
     /**
      * [overlay] - nakladka frameworka do product/overlay (z [frameworkOverlay]), null = bez niej.
      * [torchFix] - skrypt init [TORCH_RC] w product/etc/init (dawca AOSP): latarka dostepna od razu po starcie.
+     * [luxKeepalive] - lux_keepalive=1 w etc/franken.prop: aplikacja co 1,5 s wymusza nowy odczyt czujnika swiatla
+     * (LuxKeepalive.kt; czujnik z pliku displayconfig daje pod AOSP odczyt tylko przy wlaczeniu).
      */
     private fun embedApp(productImg: File, apk: File, out: File, dt2w: Boolean = false, overlay: ByteArray? = null,
-                         torchFix: Boolean = false): File? {
+                         torchFix: Boolean = false, luxKeepalive: Boolean = false): File? {
         step(tr("Franken Flasher -> aplikacja systemowa", "Franken Flasher -> system app", "Franken Flasher -> системное приложение"))
         val pkg = "pl.luki.frankenflasher"
         // Plik konfiguracji nakladek w product: wtedy liczy sie tylko to, co w nim wpisane - dopisujemy swoja
@@ -1741,14 +1752,16 @@ ${auto ?: ""}</displayConfiguration>
             ensureDir("etc/permissions")
             val xmlTpl = firstFile("etc/permissions", 0)?.let { p.templateOf(it) } ?: apkTpl
             p.putFile("etc/permissions/privapp-permissions-$pkg.xml", xml.toByteArray(), xmlTpl)
-            if (dt2w) {
+            if (dt2w || luxKeepalive) {
                 p.putFile("etc/franken.prop", ("# Franken: ustawienia miksu dla wbudowanego Franken Flashera\n" +
                     "# dt2w=1 - \"Dotknij dwukrotnie, by wybudzic\": aplikacja wlacza gest w panelu dotyku (IOplusTouch) wedlug przelacznika\n" +
-                    "dt2w=1\n").toByteArray(), xmlTpl)
+                    "# lux_keepalive=1 - automatyczna jasnosc: aplikacja co 1,5 s wymusza nowy odczyt czujnika swiatla (LuxKeepalive)\n" +
+                    "dt2w=${if (dt2w) 1 else 0}\n" +
+                    "lux_keepalive=${if (luxKeepalive) 1 else 0}\n").toByteArray(), xmlTpl)
                 ensureDir("etc/sysconfig")
                 p.putFile("etc/sysconfig/franken-flasher.xml", ("""<?xml version="1.0" encoding="utf-8"?>
-<!-- Franken: "Dotknij dwukrotnie, by wybudzic" - Franken Flasher reaguje na przelacznik (JobScheduler) bez ograniczen
-     oszczedzania baterii, dostaje zdarzenia startu systemu bez wczesniejszego otwierania i moze uzyc
+<!-- Franken: Franken Flasher reaguje na przelacznik "Dotknij dwukrotnie" (JobScheduler) i podtrzymuje czujnik swiatla
+     bez ograniczen oszczedzania baterii, dostaje zdarzenia startu systemu bez wczesniejszego otwierania i moze uzyc
      android.os.ServiceManager (usluga dotyku Oplusa) -->
 <config>
     <allow-in-power-save package="$pkg" />
@@ -1756,6 +1769,8 @@ ${auto ?: ""}</displayConfiguration>
     <hidden-api-whitelisted-app package="$pkg" />
 </config>
 """).toByteArray(), xmlTpl)
+            }
+            if (dt2w) {
                 ensureDir("usr/keylayout")
                 p.putFile("usr/keylayout/touchpanel.kl", DT2W_KL.toByteArray(), xmlTpl)
             }
@@ -1785,6 +1800,12 @@ ${auto ?: ""}</displayConfiguration>
             "наложение фреймворка: product/$OVERLAY_PATH (${overlay.size / 1024 + 1} КБ) - ползунок яркости при автояркости " +
                 "сдвигает кривую, а не выравнивает её (config_autoBrightnessAdjustmentMaxGamma 300%, как в AOSP)" +
                 (if (ovConfig != null) "; запись в product/$OVERLAY_CONFIG" else "")))
+        if (luxKeepalive) log(tr("automatyczna jasnosc: etc/franken.prop lux_keepalive=1 - wbudowany Franken Flasher (staly proces) przy wlaczonym ekranie " +
+                "co 1,5 s wymusza nowy odczyt $LIGHT_SENSOR_TYPE (pod AOSP czujnik mierzy tylko przy wlaczeniu, wiec jasnosc stala w miejscu)",
+            "auto brightness: etc/franken.prop lux_keepalive=1 - the embedded Franken Flasher (persistent process) forces a new $LIGHT_SENSOR_TYPE reading " +
+                "every 1.5 s while the screen is on (under AOSP the sensor only measures when enabled, so brightness stayed put)",
+            "автояркость: etc/franken.prop lux_keepalive=1 - встроенный Franken Flasher (постоянный процесс) при включённом экране каждые 1,5 с " +
+                "запрашивает новое значение $LIGHT_SENSOR_TYPE (под AOSP датчик измеряет только при включении, яркость стояла на месте)"))
         if (torchFix) log(tr("latarka: product/$TORCH_RC_PATH - restart cameraserver 35 s po starcie systemu. SystemUI szuka aparatu z lampa " +
                 "tylko raz, zanim HAL aparatu Oplusa zglosi aparaty, i przez 30 s nie ponawia - bez tego kafelek latarki jest szary do pierwszego otwarcia aparatu",
             "torch: product/$TORCH_RC_PATH - cameraserver restart 35 s after boot. SystemUI looks for the flash camera " +

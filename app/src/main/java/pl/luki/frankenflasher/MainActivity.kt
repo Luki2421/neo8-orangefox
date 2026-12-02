@@ -130,6 +130,13 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(receiver, f)
         log("Franken Flasher ${BuildConfigCompat.version(this)} - fastboot + firmware + OTA + Franken")
+        if (LuxKeepalive.available(this)) {
+            // miks Franken z systemem AOSP: czujnik swiatla podtrzymywany przy wlaczonym ekranie (proces staly - FrankenApp)
+            LuxKeepalive.start(this)
+            log(tr("Automatyczna jasnosc (ten telefon): podtrzymanie czujnika ${LuxKeepalive.SENSOR} co ${LuxKeepalive.PERIOD_MS} ms - ${LuxKeepalive.status(this)}",
+                "Auto brightness (this phone): ${LuxKeepalive.SENSOR} keepalive every ${LuxKeepalive.PERIOD_MS} ms - ${LuxKeepalive.status(this)}",
+                "Автояркость (этот телефон): поддержка ${LuxKeepalive.SENSOR} каждые ${LuxKeepalive.PERIOD_MS} мс - ${LuxKeepalive.status(this)}"))
+        }
         if (Dt2w.enabled(this)) {
             // miks Franken z systemem AOSP: gest w panelu Oplusa wedlug przelacznika (gdyby zadanie zniknelo, np. po wymuszonym zatrzymaniu)
             val r = Dt2w.apply(this)
@@ -251,10 +258,10 @@ class MainActivity : Activity() {
         val cSelf = ui.card(p1, tr("Restart tego telefonu (root)", "Reboot this phone (root)", "Перезагрузить этот телефон (root)"))
         ui.row(cSelf, ui.button("recovery", G) { selfReboot("recovery") }, ui.button("bootloader", G) { selfReboot("bootloader") })
         ui.row(cSelf, ui.button("fastbootd", G) { selfReboot("fastboot") }, ui.button("system", G) { selfReboot("") })
-        if (Dt2w.enabled(this)) {
-            // miks Franken: przelacznik takze tutaj - niektore systemy (PenguinOS) nie maja go w Ustawieniach
+        if (FrankenConf.present(this)) {
+            // miks Franken: przelaczniki takze tutaj - niektore systemy (PenguinOS) nie maja ich w Ustawieniach
             val cPhone = ui.card(p1, tr("Ten telefon (miks Franken)", "This phone (Franken mix)", "Этот телефон (сборка Franken)"))
-            ui.toggle(cPhone, tr("Dotknij dwukrotnie, by wybudzic", "Double tap to wake", "Двойное касание для пробуждения"), { Dt2w.isOn(this) }, { on ->
+            if (Dt2w.enabled(this)) ui.toggle(cPhone, tr("Dotknij dwukrotnie, by wybudzic", "Double tap to wake", "Двойное касание для пробуждения"), { Dt2w.isOn(this) }, { on ->
                 Thread {
                     val r = Dt2w.set(this, on)
                     log(tr("Dotknij dwukrotnie, by wybudzic: ${if (r.on) "wlaczone" else "wylaczone"}, panel: ${if (r.ok) "ustawiony" else "BLAD"} (${r.detail})",
@@ -262,6 +269,13 @@ class MainActivity : Activity() {
                         "Двойное касание для пробуждения: ${if (r.on) "включено" else "выключено"}, панель: ${if (r.ok) "настроена" else "ОШИБКА"} (${r.detail})"))
                 }.start()
             })
+            if (LuxKeepalive.available(this)) ui.toggle(cPhone, tr("Automatyczna jasnosc: czujnik co 1,5 s", "Auto brightness: sensor every 1.5 s", "Автояркость: датчик каждые 1,5 с"),
+                { LuxKeepalive.isOn(this) }, { on ->
+                    LuxKeepalive.set(this, on)
+                    log(tr("Automatyczna jasnosc: podtrzymanie czujnika ${if (on) "wlaczone" else "wylaczone"} (${LuxKeepalive.status(this)})",
+                        "Auto brightness: sensor keepalive ${if (on) "on" else "off"} (${LuxKeepalive.status(this)})",
+                        "Автояркость: поддержка датчика ${if (on) "включена" else "выключена"} (${LuxKeepalive.status(this)})"))
+                })
             ui.row(cPhone, ui.button(tr("Test czujnika swiatla (ok. 80 s)", "Light sensor test (~80 s)", "Тест датчика света (~80 с)"), G) { lightProbe() }, top = 4)
         }
         val cSlot = ui.card(p1, tr("Aktywny slot", "Active slot", "Активный слот"))
