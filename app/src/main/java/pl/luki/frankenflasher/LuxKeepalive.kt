@@ -25,6 +25,11 @@ import android.provider.Settings
 import android.util.Log
 import android.view.Display
 import java.io.File
+import java.io.FileDescriptor
+import java.io.PrintWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** /product/etc/franken.prop - ustawienia miksu Franken dla wbudowanego Franken Flashera (klucz=wartosc). */
 internal object FrankenConf {
@@ -80,6 +85,9 @@ internal object LuxKeepalive {
     @Volatile var events = 0L
         private set
     @Volatile var serviceRunning = false
+    @Volatile private var lastLux = Float.NaN
+    @Volatile private var lastAt = 0L
+    @Volatile private var lastChange = ""
     private var app: Context? = null
     private var sm: SensorManager? = null
     private var hp: Sensor? = null
@@ -96,7 +104,11 @@ internal object LuxKeepalive {
     }
 
     private val listener = object : SensorEventListener {
-        override fun onSensorChanged(e: SensorEvent) { events++ }
+        override fun onSensorChanged(e: SensorEvent) {
+            events++
+            lastLux = e.values.firstOrNull() ?: Float.NaN
+            lastAt = System.currentTimeMillis()
+        }
         override fun onAccuracyChanged(s: Sensor?, a: Int) {}
     }
 
@@ -213,12 +225,14 @@ internal object LuxKeepalive {
             running = true
             h.removeCallbacks(tick)
             h.post(tick)
+            lastChange = "wlaczone ${time(System.currentTimeMillis())}"
             Log.i(TAG, "wlaczone (ekran wlaczony, automatyczna jasnosc) - cykli $cycles, odczytow $events")
         } else if (!want && running) {
             running = false
             h.removeCallbacks(tick)
             h.removeCallbacks(release)
             release.run()
+            lastChange = "wstrzymane ${time(System.currentTimeMillis())}"
             Log.i(TAG, "wstrzymane (ekran/jasnosc reczna/przelacznik/test) - cykli $cycles, odczytow $events")
         }
     }
@@ -238,6 +252,24 @@ internal object LuxKeepalive {
             h.postDelayed(release, BURST_MS)
             h.postDelayed(this, PERIOD_MS)
         }
+    }
+
+    private fun time(t: Long): String = if (t <= 0) "-" else SimpleDateFormat("HH:mm:ss.SSS", Locale.ROOT).format(Date(t))
+
+    /**
+     * Stan dla "dumpsys activity service pl.luki.frankenflasher/.LuxService" (skrypt diagnozy) - niezalezny od logcat,
+     * ktory po starcie systemu szybko sie przepelnia. Kazda linia zaczyna sie od "FrankenLux".
+     */
+    fun dumpState(ctx: Context, pw: PrintWriter) {
+        val c = ctx.applicationContext ?: ctx
+        val st = try { c.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)?.state } catch (_: Exception) { null }
+        val mode = try { Settings.System.getInt(c.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, -1) } catch (_: Exception) { -1 }
+        pw.println("FrankenLux czujnik=${hp?.name ?: "-"} dostepne=${available(c)} przelacznik=${isOn(c)} usluga=$serviceRunning " +
+            "watek=$started aktywne=$running wstrzymane=$paused")
+        pw.println("FrankenLux ekran=${when (st) { Display.STATE_OFF -> "OFF"; Display.STATE_ON -> "ON"; Display.STATE_DOZE -> "DOZE"; Display.STATE_DOZE_SUSPEND -> "DOZE_SUSPEND"; Display.STATE_VR -> "VR"; Display.STATE_ON_SUSPEND -> "ON_SUSPEND"; null -> "?"; else -> st.toString() }} tryb_jasnosci=${if (mode == 1) "automatyczny" else if (mode == 0) "reczny" else "?"} " +
+            "ostatnia_zmiana=${lastChange.ifEmpty { "-" }}")
+        pw.println("FrankenLux cykli=$cycles odczytow=$events ostatni_odczyt=${if (lastAt > 0) "${lastLux} lx o ${time(lastAt)}" else "-"} " +
+            "okres=${PERIOD_MS} ms impuls=${BURST_MS} ms/${FAST_US / 1000} ms")
     }
 
     /** Opis stanu do logu aplikacji. */
@@ -280,6 +312,10 @@ class LuxService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun dump(fd: FileDescriptor?, writer: PrintWriter?, args: Array<out String>?) {
+        writer?.let { LuxKeepalive.dumpState(this, it) }
+    }
 
     private fun foreground(): Boolean = try {
         val nm = getSystemService(NotificationManager::class.java)

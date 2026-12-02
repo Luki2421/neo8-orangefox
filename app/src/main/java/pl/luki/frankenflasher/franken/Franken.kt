@@ -1677,7 +1677,7 @@ ${auto ?: ""}</displayConfiguration>
     }
 
     /**
-     * product/priv-app/FrankenFlasher (APK + lib/arm64) i privapp-permissions z REBOOT i RECOVERY.
+     * product/priv-app/FrankenFlasher_<crc32 APK> (APK + lib/arm64) i privapp-permissions z REBOOT, RECOVERY i WRITE_SECURE_SETTINGS.
      * [dt2w] (dawca AOSP, panel Oplusa, reguly SELinux w polityce): "Dotknij dwukrotnie, by wybudzic" -
      * etc/franken.prop z dt2w=1 (aplikacja wlacza gest w panelu wedlug przelacznika, Dt2w.kt), usr/keylayout/touchpanel.kl
      * (KEY_F4 -> F4 z flaga WAKE; /product/usr jest przeszukiwane pierwsze) i etc/sysconfig: bez ograniczen oszczedzania
@@ -1742,9 +1742,17 @@ ${auto ?: ""}</displayConfiguration>
                 ensureDir(path.substringBeforeLast('/', ""))
                 p.mkdir(path, dirTpl)
             }
-            val base = "priv-app/FrankenFlasher"
+            // Katalog z suma kontrolna APK: PackageManager trzyma wynik analizy aplikacji systemowych w
+            // /data/system/package_cache pod nazwa katalogu i uznaje go za aktualny, gdy plik jest starszy od wpisu (EROFS:
+            // staly czas 2009) i nie zmienil sie odcisk partycji (nowy miks z tym samym dawca/baza - ten sam). Pod stala nazwa
+            // system widzial wiec manifest pierwszej wbudowanej wersji: RMX8899 2026-12-02 - w product kod 2.8.7, a
+            // PackageManager podawal 2.7.9 (z pierwszego miksu PenguinOS). Nowa zawartosc = nowa nazwa = nowa analiza.
+            val apkBytes = apk.readBytes()
+            val crc = java.util.zip.CRC32().apply { update(apkBytes) }.value
+            p.list("priv-app")?.filter { it.name.startsWith("FrankenFlasher") }?.forEach { p.delete("priv-app/${it.name}") }
+            val base = "priv-app/FrankenFlasher_" + String.format(java.util.Locale.ROOT, "%08x", crc)
             ensureDir("$base/lib/arm64")
-            p.putFile("$base/FrankenFlasher.apk", apk.readBytes(), apkTpl)
+            p.putFile("$base/FrankenFlasher.apk", apkBytes, apkTpl)
             // Narzedzia erofs (libmkfs_erofs.so itd.) sa uruchamiane jako programy - musza miec prawo wykonania (0755),
             // inaczej wbudowana aplikacja dostaje "error=13, Permission denied".
             val libTpl = ErofsPatcher.NewFile(0x81ED, apkTpl.uid, apkTpl.gid, apkTpl.xattrs, ByteArray(0))
@@ -2272,8 +2280,13 @@ ${auto ?: ""}</displayConfiguration>
         /** Najmniejsza zmiana w luksach, na ktora reaguje jasnosc (po ciemku czujnik skacze o ulamki luksa). */
         const val AMBIENT_MIN_LUX = 1f
 
-        /** Zwloka [ms]: rozjasnianie szybko, sciemnianie wolniej (cien dloni nad czujnikiem nie gasi ekranu). */
-        const val BRIGHTENING_DEBOUNCE_MS = 1500
+        /**
+         * Zwloka [ms]: rozjasnianie szybko, sciemnianie wolniej (cien dloni nad czujnikiem nie gasi ekranu). Rozjasnianie
+         * dluzej niz okres podtrzymania czujnika (LuxKeepalive, 1,5 s): system rozjasnia dopiero po drugim kolejnym
+         * jasnym odczycie, a nie po jednym (palec nad czujnikiem przy zsuwaniu powiadomien, po ciemku odbicie ekranu od
+         * dloni daje 120-210 lx - RMX8899 2026-12-02 21:32). Przy 1,5 s system liczyl zmiane, zanim doszedl nastepny odczyt.
+         */
+        const val BRIGHTENING_DEBOUNCE_MS = 2000
         const val DARKENING_DEBOUNCE_MS = 4000
 
         /** Liczba do XML-a i logu: kropka dziesietna niezaleznie od jezyka telefonu, bez zbednego ".0". */
