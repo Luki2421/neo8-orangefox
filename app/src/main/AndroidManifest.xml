@@ -13,6 +13,10 @@
          dla systemow bez niego w Ustawieniach (PenguinOS), tylko jako aplikacja uprzywilejowana z wpisem w privapp-permissions -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <!-- test czujnika swiatla (LightProbe): wibracje jako wskazowki; WRITE_SETTINGS (preinstalled) - chwilowe wylaczenie
+         automatycznej jasnosci, zeby sprawdzic wlaczanie czujnika od nowa -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
 

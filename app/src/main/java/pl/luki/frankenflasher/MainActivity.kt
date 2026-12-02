@@ -79,6 +79,7 @@ class MainActivity : Activity() {
     @Volatile private var permLatch: CountDownLatch? = null
     @Volatile private var busy = false
     @Volatile private var dlCancel = false
+    @Volatile private var probeRunning = false
     private var otaRes: pl.luki.frankenflasher.ota.OplusOta.Result? = null
     private lateinit var otaModelEdit: EditText
     private lateinit var otaRegionBtn: TextView
@@ -261,6 +262,7 @@ class MainActivity : Activity() {
                         "Двойное касание для пробуждения: ${if (r.on) "включено" else "выключено"}, панель: ${if (r.ok) "настроена" else "ОШИБКА"} (${r.detail})"))
                 }.start()
             })
+            ui.row(cPhone, ui.button(tr("Test czujnika swiatla (ok. 80 s)", "Light sensor test (~80 s)", "Тест датчика света (~80 с)"), G) { lightProbe() }, top = 4)
         }
         val cSlot = ui.card(p1, tr("Aktywny slot", "Active slot", "Активный слот"))
         ui.row(cSlot, ui.button("Slot A", G) { simple("set_active:a", false) }, ui.button("Slot B", G) { simple("set_active:b", false) })
@@ -479,6 +481,33 @@ class MainActivity : Activity() {
     }
 
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.ROOT)
+
+    /** Test czujnikow swiatla (LightProbe) - automatyczna jasnosc w miksie Franken; ekran wlaczony do konca. */
+    private fun lightProbe() {
+        if (probeRunning) { log(tr("Test czujnika swiatla juz trwa", "Light sensor test already running", "Тест датчика света уже идёт")); return }
+        probeRunning = true
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        log(tr("Test czujnika swiatla: ok. 80 s, nie wychodz z aplikacji. Wibracje: 1 - normalnie, 2 - zakryj dlonia gore ekranu, " +
+                "3 - poswiec mocno w gore ekranu, dluga - normalnie, 4 - machaj dlonia nad gora ekranu az do 2 dlugich (koniec). " +
+                "Pod koniec automatyczna jasnosc wylaczy sie na kilka sekund.",
+            "Light sensor test: ~80 s, stay in the app. Vibrations: 1 - normal, 2 - cover the top of the screen, " +
+                "3 - shine a bright light on the top of the screen, long - normal, 4 - wave your hand over the top of the screen until 2 long ones (end). " +
+                "Near the end auto brightness turns off for a few seconds.",
+            "Тест датчика света: ~80 с, не выходите из приложения. Вибрации: 1 - как обычно, 2 - закройте верх экрана ладонью, " +
+                "3 - посветите ярко на верх экрана, длинная - как обычно, 4 - водите ладонью над верхом экрана до 2 длинных (конец). " +
+                "В конце автояркость выключится на несколько секунд."))
+        Thread {
+            try {
+                val f = LightProbe(this, ::log).run()
+                log(tr("Test czujnika swiatla: gotowe - wynik w $f", "Light sensor test: done - result in $f", "Тест датчика света: готово - результат в $f"))
+            } catch (e: Exception) {
+                log(tr("Test czujnika swiatla: blad $e", "Light sensor test: error $e", "Тест датчика света: ошибка $e"))
+            } finally {
+                probeRunning = false
+                runOnUiThread { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+            }
+        }.start()
+    }
 
     fun log(msg: String) {
         val line = synchronized(logLock) {
