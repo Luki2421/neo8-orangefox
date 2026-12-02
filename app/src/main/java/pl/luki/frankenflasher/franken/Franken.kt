@@ -219,7 +219,8 @@ class Franken(
                     (if (FEATURE_DT2W in featuresReady) " - so no \"double tap to wake\" either" else ""),
                 "Franken Flasher не будет встроен: product донора - ${fsType(prod) ?: "неизвестная файловая система"}, не EROFS" +
                     (if (FEATURE_DT2W in featuresReady) " - значит, не будет и «двойного касания для пробуждения»" else "")))
-            else if (prod != null) embedApp(prod, apk, File(outSys, "product.img"), dt2w = FEATURE_DT2W in featuresReady)?.let { chosen["product"] = it }
+            else if (prod != null) embedApp(prod, apk, File(outSys, "product.img"), dt2w = FEATURE_DT2W in featuresReady,
+                overlay = if (aosp) frameworkOverlay(apk) else null)?.let { chosen["product"] = it }
         }
         if (aosp && hasOplusTouch(chosen) && opt.appApk?.isFile == true && FEATURE_DT2W !in featuresReady)
             log(tr("dotknij dwukrotnie: reguly SELinux dla aplikacji nie weszly do polityki (patrz SELinux wyzej) - pomijam",
@@ -1673,9 +1674,28 @@ ${auto ?: ""}</displayConfiguration>
      * (KEY_F4 -> F4 z flaga WAKE; /product/usr jest przeszukiwane pierwsze) i etc/sysconfig: bez ograniczen oszczedzania
      * baterii (zadanie po zmianie przelacznika nie czeka) i niezatrzymana od pierwszego startu (zdarzenia startu systemu).
      */
-    private fun embedApp(productImg: File, apk: File, out: File, dt2w: Boolean = false): File? {
+    /**
+     * Nakladka frameworka (RRO, budowana w CI z app/src/frankenOverlay) z assets aplikacji - dla dawcy AOSP.
+     * Null (z wpisem w logu), gdy APK jej nie ma.
+     */
+    private fun frameworkOverlay(apk: File): ByteArray? {
+        val b = try {
+            java.util.zip.ZipFile(apk).use { z -> z.getEntry(OVERLAY_ASSET)?.let { e -> z.getInputStream(e).use { it.readBytes() } } }
+        } catch (_: Exception) { null }
+        if (b == null) log(tr("nakladka frameworka: brak $OVERLAY_ASSET w Franken Flasherze - pomijam",
+            "framework overlay: no $OVERLAY_ASSET in Franken Flasher - skipping",
+            "наложение фреймворка: нет $OVERLAY_ASSET во Franken Flasher - пропускаю"))
+        return b
+    }
+
+    /** [overlay] - nakladka frameworka do product/overlay (z [frameworkOverlay]), null = bez niej. */
+    private fun embedApp(productImg: File, apk: File, out: File, dt2w: Boolean = false, overlay: ByteArray? = null): File? {
         step(tr("Franken Flasher -> aplikacja systemowa", "Franken Flasher -> system app", "Franken Flasher -> системное приложение"))
         val pkg = "pl.luki.frankenflasher"
+        // Plik konfiguracji nakladek w product: wtedy liczy sie tylko to, co w nim wpisane - dopisujemy swoja
+        val ovConfig = if (overlay == null) null else try {
+            if (ErofsPatcher(productImg, readOnly = true).use { it.exists(OVERLAY_CONFIG) }) String(tools.cat(productImg, OVERLAY_CONFIG)) else null
+        } catch (_: Exception) { null }
         val libs = LinkedHashMap<String, ByteArray>()
         java.util.zip.ZipFile(apk).use { z ->
             z.entries().asSequence().filter { !it.isDirectory && it.name.startsWith("lib/arm64-v8a/") && it.name.endsWith(".so") }
@@ -1735,8 +1755,28 @@ ${auto ?: ""}</displayConfiguration>
                 ensureDir("usr/keylayout")
                 p.putFile("usr/keylayout/touchpanel.kl", DT2W_KL.toByteArray(), xmlTpl)
             }
+            if (overlay != null) {
+                ensureDir("overlay")
+                val ovTpl = firstFile("overlay", 0)?.let { p.templateOf(it) } ?: apkTpl
+                p.putFile(OVERLAY_PATH, overlay, ovTpl)
+                if (ovConfig != null && !ovConfig.contains("\"$OVERLAY_PKG\"")) {
+                    val entry = "    <overlay package=\"$OVERLAY_PKG\" enabled=\"true\" mutable=\"false\" />\n"
+                    val i = ovConfig.lastIndexOf("</config>")
+                    if (i >= 0) p.putFile(OVERLAY_CONFIG, (ovConfig.substring(0, i) + entry + ovConfig.substring(i)).toByteArray(),
+                        p.templateOf(OVERLAY_CONFIG) ?: xmlTpl)
+                }
+            }
             p.commit()
         }
+        if (overlay != null) log(tr("nakladka frameworka: product/$OVERLAY_PATH (${overlay.size / 1024 + 1} KB) - suwak jasnosci przy automatycznej " +
+                "jasnosci przesuwa krzywa zamiast ja splaszczac (config_autoBrightnessAdjustmentMaxGamma 300%, jak AOSP)" +
+                (if (ovConfig != null) "; wpis w product/$OVERLAY_CONFIG" else ""),
+            "framework overlay: product/$OVERLAY_PATH (${overlay.size / 1024 + 1} KB) - the brightness slider with auto brightness " +
+                "shifts the curve instead of flattening it (config_autoBrightnessAdjustmentMaxGamma 300%, as in AOSP)" +
+                (if (ovConfig != null) "; entry in product/$OVERLAY_CONFIG" else ""),
+            "наложение фреймворка: product/$OVERLAY_PATH (${overlay.size / 1024 + 1} КБ) - ползунок яркости при автояркости " +
+                "сдвигает кривую, а не выравнивает её (config_autoBrightnessAdjustmentMaxGamma 300%, как в AOSP)" +
+                (if (ovConfig != null) "; запись в product/$OVERLAY_CONFIG" else "")))
         log(tr("Franken Flasher wbudowany w product/priv-app (${apk.length() / 1024} KB, bibliotek: ${libs.size}) - restart do recovery/bootloader/fastbootd bez roota",
             "Franken Flasher embedded in product/priv-app (${apk.length() / 1024} KB, libraries: ${libs.size}) - reboot to recovery/bootloader/fastbootd without root",
             "Franken Flasher встроен в product/priv-app (${apk.length() / 1024} КБ, библиотек: ${libs.size}) - перезагрузка в recovery/bootloader/fastbootd без root"))
@@ -2143,6 +2183,12 @@ ${auto ?: ""}</displayConfiguration>
 
         /** Czujnik swiatla Oplusa dla automatycznej jasnosci (tcs3720 High_pwm Light, pod ekranem). */
         const val LIGHT_SENSOR_TYPE = "qti.sensor.high_pwm_rgb"
+
+        /** Nakladka frameworka (RRO): plik w assets aplikacji, miejsce w product, pakiet, plik konfiguracji nakladek. */
+        const val OVERLAY_ASSET = "assets/franken_overlay.apk"
+        const val OVERLAY_PATH = "overlay/FrankenOverlay.apk"
+        const val OVERLAY_PKG = "pl.luki.frankenflasher.overlay.android"
+        const val OVERLAY_CONFIG = "overlay/config/config.xml"
 
         /**
          * Krzywa automatycznej jasnosci dla [LIGHT_SENSOR_TYPE]: luksy -> nity panelu (w pliku jako podswietlenie z mapy

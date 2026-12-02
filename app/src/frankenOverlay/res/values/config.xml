@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Suwak jasnosci przy automatycznej jasnosci przesuwa cala krzywa (gamma), a krzywa dalej zalezy od swiatla.
+         Wartosc AOSP. PenguinOS (macan) mial 100%: punkt z suwaka splaszczal krzywa i jasnosc przestawala
+         reagowac na swiatlo (na RMX8899 85% od 0 do 40+ lx przez ponad godzine). -->
+    <fraction name="config_autoBrightnessAdjustmentMaxGamma">300%</fraction>
+</resources>

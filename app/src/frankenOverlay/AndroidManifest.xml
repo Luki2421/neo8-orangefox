@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Franken: nakladka frameworka (RRO) dla miksu z systemem AOSP - product/overlay/FrankenOverlay.apk.
+     Statyczna, wlaczona od startu; product ma pierwszenstwo przed nakladkami vendor/odm (dawcy). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="pl.luki.frankenflasher.overlay.android">
+    <application android:hasCode="false" />
+    <overlay
+        android:targetPackage="android"
+        android:isStatic="true"
+        android:priority="999" />
+</manifest>

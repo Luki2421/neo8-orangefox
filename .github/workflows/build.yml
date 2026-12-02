@@ -30,6 +30,14 @@ jobs:
         run: gradle :app:assembleRelease --stacktrace
       - name: Uprawnienia w APK (privapp)
         run: find app/build/intermediates -name AndroidManifest.xml -path "*merged_manifest*" | head -1 | xargs grep -o 'uses-permission[^/]*' || true
+      - name: Nakladka frameworka (RRO) - kontrola
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          unzip -o -q app/build/outputs/apk/release/*.apk assets/franken_overlay.apk -d /tmp/apk
+          ls -la /tmp/apk/assets/franken_overlay.apk
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml /tmp/apk/assets/franken_overlay.apk
+          "$BT/aapt2" dump resources /tmp/apk/assets/franken_overlay.apk
+          "$BT/apksigner" verify --print-certs /tmp/apk/assets/franken_overlay.apk | head -3
       - uses: actions/upload-artifact@v4
         with:
           name: FrankenFlasher-build${{ github.run_number }}
