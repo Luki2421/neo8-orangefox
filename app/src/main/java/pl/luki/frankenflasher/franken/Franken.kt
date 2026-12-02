@@ -220,7 +220,7 @@ class Franken(
                 "Franken Flasher не будет встроен: product донора - ${fsType(prod) ?: "неизвестная файловая система"}, не EROFS" +
                     (if (FEATURE_DT2W in featuresReady) " - значит, не будет и «двойного касания для пробуждения»" else "")))
             else if (prod != null) embedApp(prod, apk, File(outSys, "product.img"), dt2w = FEATURE_DT2W in featuresReady,
-                overlay = if (aosp) frameworkOverlay(apk) else null)?.let { chosen["product"] = it }
+                overlay = if (aosp) frameworkOverlay(apk) else null, torchFix = aosp)?.let { chosen["product"] = it }
         }
         if (aosp && hasOplusTouch(chosen) && opt.appApk?.isFile == true && FEATURE_DT2W !in featuresReady)
             log(tr("dotknij dwukrotnie: reguly SELinux dla aplikacji nie weszly do polityki (patrz SELinux wyzej) - pomijam",
@@ -1688,8 +1688,12 @@ ${auto ?: ""}</displayConfiguration>
         return b
     }
 
-    /** [overlay] - nakladka frameworka do product/overlay (z [frameworkOverlay]), null = bez niej. */
-    private fun embedApp(productImg: File, apk: File, out: File, dt2w: Boolean = false, overlay: ByteArray? = null): File? {
+    /**
+     * [overlay] - nakladka frameworka do product/overlay (z [frameworkOverlay]), null = bez niej.
+     * [torchFix] - skrypt init [TORCH_RC] w product/etc/init (dawca AOSP): latarka dostepna od razu po starcie.
+     */
+    private fun embedApp(productImg: File, apk: File, out: File, dt2w: Boolean = false, overlay: ByteArray? = null,
+                         torchFix: Boolean = false): File? {
         step(tr("Franken Flasher -> aplikacja systemowa", "Franken Flasher -> system app", "Franken Flasher -> системное приложение"))
         val pkg = "pl.luki.frankenflasher"
         // Plik konfiguracji nakladek w product: wtedy liczy sie tylko to, co w nim wpisane - dopisujemy swoja
@@ -1766,6 +1770,10 @@ ${auto ?: ""}</displayConfiguration>
                         p.templateOf(OVERLAY_CONFIG) ?: xmlTpl)
                 }
             }
+            if (torchFix) {
+                ensureDir("etc/init")
+                p.putFile(TORCH_RC_PATH, TORCH_RC.toByteArray(), firstFile("etc/init", 0)?.let { p.templateOf(it) } ?: xmlTpl)
+            }
             p.commit()
         }
         if (overlay != null) log(tr("nakladka frameworka: product/$OVERLAY_PATH (${overlay.size / 1024 + 1} KB) - suwak jasnosci przy automatycznej " +
@@ -1777,6 +1785,12 @@ ${auto ?: ""}</displayConfiguration>
             "наложение фреймворка: product/$OVERLAY_PATH (${overlay.size / 1024 + 1} КБ) - ползунок яркости при автояркости " +
                 "сдвигает кривую, а не выравнивает её (config_autoBrightnessAdjustmentMaxGamma 300%, как в AOSP)" +
                 (if (ovConfig != null) "; запись в product/$OVERLAY_CONFIG" else "")))
+        if (torchFix) log(tr("latarka: product/$TORCH_RC_PATH - restart cameraserver 35 s po starcie systemu. SystemUI szuka aparatu z lampa " +
+                "tylko raz, zanim HAL aparatu Oplusa zglosi aparaty, i przez 30 s nie ponawia - bez tego kafelek latarki jest szary do pierwszego otwarcia aparatu",
+            "torch: product/$TORCH_RC_PATH - cameraserver restart 35 s after boot. SystemUI looks for the flash camera " +
+                "only once, before the Oplus camera HAL reports the cameras, and does not retry for 30 s - without it the torch tile stays grey until the camera is opened",
+            "фонарик: product/$TORCH_RC_PATH - перезапуск cameraserver через 35 с после загрузки. SystemUI ищет камеру со вспышкой " +
+                "только один раз, до того как HAL камеры Oplus сообщит о камерах, и 30 с не повторяет - без этого плитка фонарика серая до первого открытия камеры"))
         log(tr("Franken Flasher wbudowany w product/priv-app (${apk.length() / 1024} KB, bibliotek: ${libs.size}) - restart do recovery/bootloader/fastbootd bez roota",
             "Franken Flasher embedded in product/priv-app (${apk.length() / 1024} KB, libraries: ${libs.size}) - reboot to recovery/bootloader/fastbootd without root",
             "Franken Flasher встроен в product/priv-app (${apk.length() / 1024} КБ, библиотек: ${libs.size}) - перезагрузка в recovery/bootloader/fastbootd без root"))
@@ -2189,6 +2203,34 @@ ${auto ?: ""}</displayConfiguration>
         const val OVERLAY_PATH = "overlay/FrankenOverlay.apk"
         const val OVERLAY_PKG = "pl.luki.frankenflasher.overlay.android"
         const val OVERLAY_CONFIG = "overlay/config/config.xml"
+
+        /**
+         * Latarka po starcie (dawca AOSP): skrypt init w product. SystemUI AOSP 16+ (FlashlightRepositoryImpl) szuka
+         * aparatu z lampa raz, przy swoim starcie, i ponawia tylko po zmianie stanu latarki, nie wczesniej niz 30 s po
+         * poprzedniej probie. Miks startuje szybciej, niz HAL aparatu Oplusa zglasza aparaty (RMX8899 2026-12-02:
+         * SystemUI 12,3 s "state=NotFound", aparaty 13,2 s, w dzienniku SystemUI 4x "Need to wait for 30 seconds"),
+         * wiec jedyna zmiana przepada i kafelek zostaje szary, dopoki cos nie otworzy aparatu. Restart cameraserver
+         * 35 s po starcie systemu: SystemUI laczy sie od nowa, dostaje stan latarki i znajduje lampe.
+         * toybox z init dziala w domenie toolbox (init_daemon_domain w polityce AOSP) - bez nowych regul SELinux.
+         */
+        const val TORCH_RC_PATH = "etc/init/franken-torch.rc"
+        const val TORCH_RC = "# Franken: latarka w szybkich ustawieniach od razu po starcie telefonu.\n" +
+            "# SystemUI (AOSP 16+) szuka aparatu z lampa tylko raz, przy swoim starcie - na tym miksie zanim HAL aparatu\n" +
+            "# Oplusa zglosi aparaty. Ponawia tylko po zmianie stanu latarki i nie wczesniej niz 30 s po poprzedniej probie,\n" +
+            "# wiec kafelek zostaje szary, dopoki cos nie otworzy aparatu. Restart cameraserver 35 s po starcie systemu:\n" +
+            "# SystemUI laczy sie od nowa, dostaje stan latarki i znajduje lampe. Gdyby akurat dzialal aparat, jego\n" +
+            "# aplikacja straci polaczenie - wystarczy ja otworzyc ponownie.\n" +
+            "service franken_torch_wait /system/bin/toybox sleep 35\n" +
+            "    user nobody\n" +
+            "    group nobody\n" +
+            "    disabled\n" +
+            "    oneshot\n" +
+            "\n" +
+            "on property:sys.boot_completed=1\n" +
+            "    start franken_torch_wait\n" +
+            "\n" +
+            "on property:init.svc.franken_torch_wait=stopped\n" +
+            "    restart cameraserver\n"
 
         /**
          * Krzywa automatycznej jasnosci dla [LIGHT_SENSOR_TYPE]: luksy -> nity panelu (w pliku jako podswietlenie z mapy
