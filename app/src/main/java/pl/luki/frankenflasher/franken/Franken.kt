@@ -1800,11 +1800,11 @@ ${auto ?: ""}</displayConfiguration>
             "наложение фреймворка: product/$OVERLAY_PATH (${overlay.size / 1024 + 1} КБ) - ползунок яркости при автояркости " +
                 "сдвигает кривую, а не выравнивает её (config_autoBrightnessAdjustmentMaxGamma 300%, как в AOSP)" +
                 (if (ovConfig != null) "; запись в product/$OVERLAY_CONFIG" else "")))
-        if (luxKeepalive) log(tr("automatyczna jasnosc: etc/franken.prop lux_keepalive=1 - wbudowany Franken Flasher (staly proces) przy wlaczonym ekranie " +
+        if (luxKeepalive) log(tr("automatyczna jasnosc: etc/franken.prop lux_keepalive=1 - wbudowany Franken Flasher (usluga pierwszoplanowa) przy wlaczonym ekranie " +
                 "co 1,5 s wymusza nowy odczyt $LIGHT_SENSOR_TYPE (pod AOSP czujnik mierzy tylko przy wlaczeniu, wiec jasnosc stala w miejscu)",
-            "auto brightness: etc/franken.prop lux_keepalive=1 - the embedded Franken Flasher (persistent process) forces a new $LIGHT_SENSOR_TYPE reading " +
+            "auto brightness: etc/franken.prop lux_keepalive=1 - the embedded Franken Flasher (foreground service) forces a new $LIGHT_SENSOR_TYPE reading " +
                 "every 1.5 s while the screen is on (under AOSP the sensor only measures when enabled, so brightness stayed put)",
-            "автояркость: etc/franken.prop lux_keepalive=1 - встроенный Franken Flasher (постоянный процесс) при включённом экране каждые 1,5 с " +
+            "автояркость: etc/franken.prop lux_keepalive=1 - встроенный Franken Flasher (служба переднего плана) при включённом экране каждые 1,5 с " +
                 "запрашивает новое значение $LIGHT_SENSOR_TYPE (под AOSP датчик измеряет только при включении, яркость стояла на месте)"))
         if (torchFix) log(tr("latarka: product/$TORCH_RC_PATH - restart cameraserver 35 s po starcie systemu. SystemUI szuka aparatu z lampa " +
                 "tylko raz, zanim HAL aparatu Oplusa zglosi aparaty, i przez 30 s nie ponawia - bez tego kafelek latarki jest szary do pierwszego otwarcia aparatu",

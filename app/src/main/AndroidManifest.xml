@@ -17,14 +17,15 @@
          automatycznej jasnosci, zeby sprawdzic wlaczanie czujnika od nowa -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <!-- automatyczna jasnosc w miksie Franken: usluga pierwszoplanowa z podtrzymaniem czujnika swiatla (LuxService) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
 
-    <!-- android:persistent - tylko dla aplikacji systemowej (miks Franken): staly proces dla podtrzymania czujnika swiatla
-         (LuxKeepalive); zainstalowana zwyczajnie aplikacja tego nie dostaje -->
+    <!-- Bez android:persistent: Android nie pozwala aktualizowac aplikacji stalej (INSTALL_FAILED_INVALID_APK: "Persistent
+         apps are not updateable", 2.8.5-2.8.6). Proces dla podtrzymania czujnika trzyma usluga pierwszoplanowa LuxService. -->
     <application
-        android:name=".FrankenApp"
-        android:persistent="true"
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -47,9 +48,10 @@
                 android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
                 android:resource="@xml/device_filter" />
         </activity>
-        <!-- "Dotknij dwukrotnie, by wybudzic": tylko jako aplikacja systemowa z dt2w=1 w /product/etc/franken.prop -->
+        <!-- start systemu (takze przed odblokowaniem) i aktualizacja aplikacji: "Dotknij dwukrotnie, by wybudzic" (dt2w=1)
+             i usluga podtrzymania czujnika swiatla - tylko jako aplikacja systemowa z /product/etc/franken.prop -->
         <receiver
-            android:name=".Dt2wBoot"
+            android:name=".FrankenBoot"
             android:exported="false"
             android:directBootAware="true">
             <intent-filter>
@@ -63,5 +65,15 @@
             android:exported="false"
             android:directBootAware="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- automatyczna jasnosc w miksie Franken (LuxKeepalive.kt) -->
+        <service
+            android:name=".LuxService"
+            android:exported="false"
+            android:directBootAware="true"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Auto brightness on a Franken mix: the under-display light sensor measures only when (re)configured, so it is re-batched every 1.5 s while the screen is on" />
+        </service>
     </application>
 </manifest>

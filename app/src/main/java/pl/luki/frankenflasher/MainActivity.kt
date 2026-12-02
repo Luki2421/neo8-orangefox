@@ -131,8 +131,8 @@ class MainActivity : Activity() {
         else registerReceiver(receiver, f)
         log("Franken Flasher ${BuildConfigCompat.version(this)} - fastboot + firmware + OTA + Franken")
         if (LuxKeepalive.available(this)) {
-            // miks Franken z systemem AOSP: czujnik swiatla podtrzymywany przy wlaczonym ekranie (proces staly - FrankenApp)
-            LuxKeepalive.start(this)
+            // miks Franken z systemem AOSP: czujnik swiatla podtrzymywany przy wlaczonym ekranie (usluga LuxService)
+            LuxKeepalive.ensureService(this, "aplikacja")
             log(tr("Automatyczna jasnosc (ten telefon): podtrzymanie czujnika ${LuxKeepalive.SENSOR} co ${LuxKeepalive.PERIOD_MS} ms - ${LuxKeepalive.status(this)}",
                 "Auto brightness (this phone): ${LuxKeepalive.SENSOR} keepalive every ${LuxKeepalive.PERIOD_MS} ms - ${LuxKeepalive.status(this)}",
                 "Автояркость (этот телефон): поддержка ${LuxKeepalive.SENSOR} каждые ${LuxKeepalive.PERIOD_MS} мс - ${LuxKeepalive.status(this)}"))

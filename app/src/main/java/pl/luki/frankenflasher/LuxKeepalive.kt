@@ -1,11 +1,15 @@
 package pl.luki.frankenflasher
 
-import android.app.Application
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
+import android.content.pm.ServiceInfo
 import android.database.ContentObserver
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -15,6 +19,7 @@ import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.IBinder
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
@@ -52,8 +57,12 @@ internal object FrankenConf {
  * Gdy ekran jest wlaczony i automatyczna jasnosc wlaczona: co [PERIOD_MS] krotka rejestracja ([BURST_MS], [FAST_US]).
  * Przy wylaczonym ekranie albo recznej jasnosci nic nie robi (system wtedy nie trzyma czujnika - samo nasze wlaczanie
  * tylko mierzyloby na prozno). "Wlaczony ekran" = stan wyswietlacza ON (DisplayManager), nie tylko isInteractive:
- * przy rozmowie ekran gasi czujnik zblizeniowy, a telefon zostaje interaktywny - wtedy tez nic nie robi. Proces aplikacji jest staly (android:persistent - aplikacja systemowa w miksie),
- * start w [FrankenApp]. Dziala tylko w miksie Franken z czujnikiem i lux_keepalive != 0 w franken.prop.
+ * przy rozmowie ekran gasi czujnik zblizeniowy, a telefon zostaje interaktywny - wtedy tez nic nie robi.
+ *
+ * Dziala w usludze pierwszoplanowej [LuxService] (od 2.8.7). Wczesniej (2.8.5-2.8.6) proces trzymal android:persistent,
+ * ale Android nie pozwala aktualizowac aplikacji stalej ("Persistent apps are not updateable"). Proces w tle bez uslugi
+ * nie wystarcza: po minucie w tle UID jest "bezczynny" i SensorService odcina mu czujniki (od Androida 9), a zamrazarka
+ * zatrzymuje proces. Dziala tylko w miksie Franken z czujnikiem i lux_keepalive != 0 w franken.prop.
  */
 internal object LuxKeepalive {
     private const val TAG = "FrankenLux"
@@ -70,11 +79,14 @@ internal object LuxKeepalive {
         private set
     @Volatile var events = 0L
         private set
+    @Volatile var serviceRunning = false
     private var app: Context? = null
     private var sm: SensorManager? = null
     private var hp: Sensor? = null
+    private var thread: HandlerThread? = null
     private var handler: Handler? = null
     private var dm: DisplayManager? = null
+    private var observer: ContentObserver? = null
     private var running = false   // tylko na watku handlera
 
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -98,13 +110,35 @@ internal object LuxKeepalive {
         FrankenConf.present(ctx) && FrankenConf.read()["lux_keepalive"] != "0" && sensor(ctx) != null
 
     private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences("franken_lux", Context.MODE_PRIVATE)
+    /** Przed pierwszym odblokowaniem ustawienia aplikacji sa niedostepne - wtedy domyslnie wlaczone. */
     fun isOn(ctx: Context): Boolean = try { prefs(ctx).getBoolean(PREF, true) } catch (_: Exception) { true }
+
+    /** Przelacznik w aplikacji: zapis i od razu uruchomienie albo zatrzymanie uslugi. */
     fun set(ctx: Context, on: Boolean) {
         try { prefs(ctx).edit().putBoolean(PREF, on).apply() } catch (_: Exception) {}
-        start(ctx)
-        refresh()
+        if (on) ensureService(ctx, "przelacznik") else stopService(ctx)
     }
 
+    /**
+     * Uruchamia [LuxService], gdy podtrzymanie jest dostepne i wlaczone. Wolane tam, gdzie Android pozwala uruchomic
+     * usluge pierwszoplanowa: start systemu (takze przed odblokowaniem), aktualizacja aplikacji, otwarta aplikacja,
+     * przelacznik (a wbudowana aplikacja ma tez wpis allow-in-power-save z etc/sysconfig miksu).
+     */
+    fun ensureService(ctx: Context, reason: String) {
+        val c = ctx.applicationContext ?: ctx
+        if (!available(c) || !isOn(c)) return
+        try {
+            c.startForegroundService(Intent(c, LuxService::class.java))
+        } catch (e: Exception) {
+            Log.w(TAG, "usluga ($reason): $e")
+        }
+    }
+
+    fun stopService(ctx: Context) {
+        try { ctx.stopService(Intent(ctx, LuxService::class.java)) } catch (e: Exception) { Log.w(TAG, "zatrzymanie uslugi: $e") }
+    }
+
+    /** Z [LuxService.onCreate]: watek, czujnik i nasluch ekranu/trybu jasnosci. */
     @Synchronized
     fun start(ctx: Context) {
         if (started) return
@@ -116,6 +150,7 @@ internal object LuxKeepalive {
             sm = c.getSystemService(SensorManager::class.java)
             hp = sensor(c)
             val t = HandlerThread("FrankenLux").apply { start() }
+            thread = t
             val h = Handler(t.looper)
             handler = h
             dm = c.getSystemService(DisplayManager::class.java)
@@ -123,13 +158,38 @@ internal object LuxKeepalive {
             val f = IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) }
             if (Build.VERSION.SDK_INT >= 33) c.registerReceiver(receiver, f, null, h, Context.RECEIVER_NOT_EXPORTED)
             else c.registerReceiver(receiver, f, null, h)
-            c.contentResolver.registerContentObserver(Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS_MODE), false,
-                object : ContentObserver(h) { override fun onChange(selfChange: Boolean) { update() } })
+            val o = object : ContentObserver(h) { override fun onChange(selfChange: Boolean) { update() } }
+            c.contentResolver.registerContentObserver(Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS_MODE), false, o)
+            observer = o
             h.post { update() }
             Log.i(TAG, "start: $SENSOR, co $PERIOD_MS ms przy wlaczonym ekranie i automatycznej jasnosci")
         } catch (e: Exception) {
             Log.w(TAG, "start: $e")
         }
+    }
+
+    /** Z [LuxService.onDestroy]: wyrejestrowanie wszystkiego i koniec watku. */
+    @Synchronized
+    fun stop() {
+        if (!started) return
+        started = false
+        val c = app
+        try { dm?.unregisterDisplayListener(displayListener) } catch (_: Exception) {}
+        try { c?.unregisterReceiver(receiver) } catch (_: Exception) {}
+        try { observer?.let { c?.contentResolver?.unregisterContentObserver(it) } } catch (_: Exception) {}
+        val h = handler
+        if (h != null) h.post {
+            running = false
+            h.removeCallbacks(tick)
+            h.removeCallbacks(release)
+            release.run()
+        }
+        thread?.quitSafely()
+        handler = null
+        thread = null
+        observer = null
+        dm = null
+        Log.i(TAG, "stop - cykli $cycles, odczytow $events")
     }
 
     fun refresh() { handler?.post { update() } }
@@ -181,14 +241,68 @@ internal object LuxKeepalive {
     }
 
     /** Opis stanu do logu aplikacji. */
-    fun status(ctx: Context): String = "przelacznik ${if (isOn(ctx)) "wlaczony" else "wylaczony"}, cykli $cycles, odczytow $events" +
+    fun status(ctx: Context): String = "przelacznik ${if (isOn(ctx)) "wlaczony" else "wylaczony"}, " +
+        "usluga ${if (serviceRunning) "dziala" else "nie dziala"}, cykli $cycles, odczytow $events" +
         (if (paused) ", wstrzymane (test czujnika)" else "")
 }
 
-/** Proces aplikacji (staly w miksie Franken - android:persistent): start podtrzymania czujnika swiatla. */
-class FrankenApp : Application() {
+/**
+ * Usluga pierwszoplanowa (specialUse) z podtrzymaniem czujnika swiatla - utrzymuje proces aplikacji aktywny (UID nie
+ * jest "bezczynny", wiec SensorService nie odcina czujnika, a proces nie jest zamrazany). Aplikacja nie prosi o
+ * uprawnienie do powiadomien, wiec Android nie pokazuje powiadomienia uslugi (jest tylko na liscie aktywnych aplikacji
+ * w szybkich ustawieniach). START_STICKY: po zabiciu procesu system uruchamia ja ponownie.
+ */
+class LuxService : Service() {
     override fun onCreate() {
         super.onCreate()
-        try { LuxKeepalive.start(this) } catch (_: Throwable) {}
+        if (!foreground()) {
+            stopSelf()
+            return
+        }
+        LuxKeepalive.serviceRunning = true
+        LuxKeepalive.start(this)
+        Log.i(TAG, "usluga uruchomiona")
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!LuxKeepalive.available(this) || !LuxKeepalive.isOn(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        LuxKeepalive.stop()
+        LuxKeepalive.serviceRunning = false
+        Log.i(TAG, "usluga zatrzymana")
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun foreground(): Boolean = try {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm?.createNotificationChannel(NotificationChannel(CHANNEL, "Automatyczna jasnosc (Franken)", NotificationManager.IMPORTANCE_MIN)
+            .apply { setShowBadge(false) })
+        val n = Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_lux)
+            .setContentTitle("Automatyczna jasnosc")
+            .setContentText("Podtrzymanie czujnika swiatla co 1,5 s przy wlaczonym ekranie")
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setOngoing(true)
+            .build()
+        if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        else startForeground(NOTIF_ID, n)
+        true
+    } catch (e: Exception) {
+        Log.w(TAG, "startForeground: $e")
+        false
+    }
+
+    private companion object {
+        const val TAG = "FrankenLux"
+        const val CHANNEL = "franken_lux"
+        const val NOTIF_ID = 0x46D7
     }
 }

@@ -156,9 +156,14 @@ internal object Dt2w {
     }
 }
 
-/** Start systemu (takze przed odblokowaniem) i aktualizacja aplikacji: gest wedlug przelacznika + czuwanie nad zmianami. */
-class Dt2wBoot : BroadcastReceiver() {
+/**
+ * Start systemu (takze przed odblokowaniem) i aktualizacja aplikacji: gest wedlug przelacznika + czuwanie nad zmianami
+ * oraz usluga podtrzymania czujnika swiatla (LuxService). Te zdarzenia zwalniaja z zakazu uruchamiania uslug
+ * pierwszoplanowych z tla.
+ */
+class FrankenBoot : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
+        LuxKeepalive.ensureService(ctx, intent.action ?: "start")
         if (!Dt2w.enabled(ctx)) return
         Log.i("FrankenDT2W", "${intent.action}")
         Dt2w.apply(ctx)
