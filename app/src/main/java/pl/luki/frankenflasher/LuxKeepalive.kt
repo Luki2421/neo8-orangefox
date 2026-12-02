@@ -11,12 +11,14 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
+import android.view.Display
 import java.io.File
 
 /** /product/etc/franken.prop - ustawienia miksu Franken dla wbudowanego Franken Flashera (klucz=wartosc). */
@@ -49,7 +51,8 @@ internal object FrankenConf {
  *
  * Gdy ekran jest wlaczony i automatyczna jasnosc wlaczona: co [PERIOD_MS] krotka rejestracja ([BURST_MS], [FAST_US]).
  * Przy wylaczonym ekranie albo recznej jasnosci nic nie robi (system wtedy nie trzyma czujnika - samo nasze wlaczanie
- * tylko mierzyloby na prozno). Proces aplikacji jest staly (android:persistent - aplikacja systemowa w miksie),
+ * tylko mierzyloby na prozno). "Wlaczony ekran" = stan wyswietlacza ON (DisplayManager), nie tylko isInteractive:
+ * przy rozmowie ekran gasi czujnik zblizeniowy, a telefon zostaje interaktywny - wtedy tez nic nie robi. Proces aplikacji jest staly (android:persistent - aplikacja systemowa w miksie),
  * start w [FrankenApp]. Dziala tylko w miksie Franken z czujnikiem i lux_keepalive != 0 w franken.prop.
  */
 internal object LuxKeepalive {
@@ -71,7 +74,14 @@ internal object LuxKeepalive {
     private var sm: SensorManager? = null
     private var hp: Sensor? = null
     private var handler: Handler? = null
+    private var dm: DisplayManager? = null
     private var running = false   // tylko na watku handlera
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) { if (displayId == Display.DEFAULT_DISPLAY) update() }
+    }
 
     private val listener = object : SensorEventListener {
         override fun onSensorChanged(e: SensorEvent) { events++ }
@@ -108,6 +118,8 @@ internal object LuxKeepalive {
             val t = HandlerThread("FrankenLux").apply { start() }
             val h = Handler(t.looper)
             handler = h
+            dm = c.getSystemService(DisplayManager::class.java)
+            dm?.registerDisplayListener(displayListener, h)
             val f = IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) }
             if (Build.VERSION.SDK_INT >= 33) c.registerReceiver(receiver, f, null, h, Context.RECEIVER_NOT_EXPORTED)
             else c.registerReceiver(receiver, f, null, h)
@@ -130,7 +142,10 @@ internal object LuxKeepalive {
         val c = app ?: return
         val h = handler ?: return
         val want = try {
-            !paused && isOn(c) && c.getSystemService(PowerManager::class.java)?.isInteractive == true &&
+            val st = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.state
+            val screenOn = if (st != null) st == Display.STATE_ON || st == Display.STATE_VR
+                else c.getSystemService(PowerManager::class.java)?.isInteractive == true
+            !paused && isOn(c) && screenOn &&
                 Settings.System.getInt(c.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, 0) ==
                 Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
         } catch (_: Exception) { false }
@@ -138,11 +153,13 @@ internal object LuxKeepalive {
             running = true
             h.removeCallbacks(tick)
             h.post(tick)
+            Log.i(TAG, "wlaczone (ekran wlaczony, automatyczna jasnosc) - cykli $cycles, odczytow $events")
         } else if (!want && running) {
             running = false
             h.removeCallbacks(tick)
             h.removeCallbacks(release)
             release.run()
+            Log.i(TAG, "wstrzymane (ekran/jasnosc reczna/przelacznik/test) - cykli $cycles, odczytow $events")
         }
     }
 
