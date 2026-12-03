@@ -8,6 +8,8 @@ on:
       - "manifest/**"
       - "patches/**"
       - "scripts/**"
+      - "!scripts/gki_update.py"
+      - "!scripts/vendor_boot_cmdline.py"
       - "extra_vendor_modules.txt"
       - "stock_modules.txt"
       - "dt_fixups.txt"

@@ -1,0 +1,7 @@
+# Kernel params added to the stock vendor_boot cmdline by the stock GKI build
+# (scripts/gki_update.py --cmdline-extra). Same format as cmdline_extra.txt.
+#
+# Workqueues flagged WQ_POWER_EFFICIENT become unbound (WALT picks the CPU).
+workqueue.power_efficient=1
+# KFENCE keeps sampling, but its timer no longer wakes idle CPUs (default: every 500 ms).
+kfence.deferrable=1

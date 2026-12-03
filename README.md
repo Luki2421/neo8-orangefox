@@ -71,3 +71,14 @@ zostają bajt w bajt, a stopka AVB wraca z tym samym rozmiarem, solą i właści
     PARTIAL=1 scripts/make_recovery_zip.sh DIR_Z_VENDOR_BOOT out.zip "tytuł"
 
 Zip z recovery wgrywa tylko obrazy, które zawiera (tu: sam vendor_boot do aktywnego slotu).
+
+## Stock + oficjalny GKI od Google (`.github/workflows/gki-stock.yml`)
+
+Na stockowe obrazy (release `neo8-kernel-base`) trafia certyfikowany GKI z `gki_stock.env`
+(teraz `android16-6.12-2026-09_r6`, 6.12.92): nowy kernel w boot i podpisane moduły Google
+w system_dlkm. Wszystkie moduły OPLUS/Qualcomm zostają stockowe; vendor_boot dostaje tylko
+parametry z `stock_cmdline_extra.txt`, vendor_dlkm się nie zmienia. `scripts/gki_update.py`
+sprawdza CRC każdego modułu względem nowego kernela (bazą porównania jest stockowy kernel)
+i listę symboli dostępnych dla niepodpisanych modułów (`abi_symbollist.raw` z wydania).
+Boot zachowuje stockowe właściwości AVB (`security_patch`), więc KeyMint widzi ten sam poziom.
+Nowsze wydanie: zmień `gki_stock.env` i wypchnij.

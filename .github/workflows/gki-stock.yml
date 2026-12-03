@@ -1,0 +1,183 @@
+name: Stock + GKI update
+
+# Official Google GKI release (gki_stock.env) on top of the stock images: new kernel in
+# boot, Google's signed modules in system_dlkm; every OPLUS/Qualcomm module stays stock.
+on:
+  workflow_dispatch:
+  push:
+    branches: [lineage-kernel]
+    paths:
+      - "gki_stock.env"
+      - "stock_cmdline_extra.txt"
+      - "scripts/gki_update.py"
+      - "scripts/vendor_boot_cmdline.py"
+      - ".github/workflows/gki-stock.yml"
+
+permissions:
+  contents: write
+
+env:
+  BASE_TAG: neo8-kernel-base
+
+jobs:
+  gki:
+    name: Stock + GKI (boot, system_dlkm)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Release to use
+        run: |
+          grep -E '^[A-Z_]+=' gki_stock.env >> "$GITHUB_ENV"
+          grep -E '^[A-Z_]+=' gki_stock.env
+
+      - name: Base images (release ${{ env.BASE_TAG }})
+        run: |
+          mkdir -p base
+          gh release download "$BASE_TAG" --repo "$GITHUB_REPOSITORY" -D base
+          cd base
+          for f in *; do
+            case "$f" in
+              *.zip) unzip -o -q "$f" && rm "$f" ;;
+              *.zst) zstd -d -q --rm "$f" ;;
+              *.xz)  xz -d "$f" ;;
+              *.gz)  gzip -d "$f" ;;
+            esac
+          done
+          find . -mindepth 2 -name '*.img' -exec mv -f {} . \;
+          ls -la
+          for n in boot vendor_boot vendor_dlkm system_dlkm; do
+            test -f "$n.img" || { echo "::error::base/$n.img missing"; exit 1; }
+          done
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq erofs-utils lz4 cpio kmod android-sdk-libsparse-utils \
+            zstd attr zip python3-pyelftools >/dev/null
+          git clone -q --depth 1 -b lineage-23.0 https://github.com/LineageOS/android_system_tools_mkbootimg tools/mkbootimg
+          git clone -q --depth 1 -b lineage-24.0 https://github.com/LineageOS/android_external_avb tools/avb
+
+      - name: GKI release ${{ env.GKI_TAG }} (build ${{ env.GKI_BID }})
+        run: |
+          mkdir -p gki gki-old
+          fetch() { # build_id artifact dest
+            for u in "https://ci.android.com/builds/submitted/$1/kernel_aarch64/latest/raw/$2" \
+                     "https://androidbuildinternal.googleapis.com/android/internal/build/v3/builds/$1/kernel_aarch64/attempts/latest/artifacts/$2/url?redirect=true"; do
+              if curl -fsSL --retry 3 --retry-delay 5 -o "$3" "$u" && [ -s "$3" ] \
+                 && ! head -c 1024 "$3" | grep -qi '<html'; then
+                echo "  $2: $(stat -c %s "$3") B (${u%%/latest*})"; return 0
+              fi
+            done
+            rm -f "$3"; echo "  $2: not available"; return 1
+          }
+          fetch "$GKI_BID" Image gki/Image || true
+          fetch "$GKI_BID" System.map gki/System.map
+          fetch "$GKI_BID" system_dlkm_staging_archive.tar.gz gki/system_dlkm_staging_archive.tar.gz
+          fetch "$GKI_BID" abi_symbollist.raw gki/abi_symbollist.raw || true
+          # Google's certified boot image of the same release: its kernel must be ours
+          if curl -fsSL --retry 3 -o cert.zip "https://dl.google.com/android/gki/gki-certified-boot-$GKI_TAG.zip"; then
+            mkdir -p cert && unzip -o -q cert.zip -d cert && ls -la cert
+            CB=$(ls cert/boot-*.img cert/boot.img 2>/dev/null | grep -v -e '-gz' -e '-lz4' | head -n 1)
+            if [ -n "$CB" ]; then
+              python3 tools/mkbootimg/unpack_bootimg.py --boot_img "$CB" --out cert/unpacked >/dev/null
+              if [ ! -s gki/Image ]; then cp cert/unpacked/kernel gki/Image; echo "  Image: from $CB"; fi
+              if cmp -s cert/unpacked/kernel gki/Image; then
+                echo "::notice title=GKI::kernel identical to Google's certified $GKI_TAG boot image"
+              else
+                echo "::warning title=GKI::kernel differs from $CB (compressed variant?)"
+              fi
+            fi
+          else
+            echo "::warning title=GKI::certified boot zip not downloadable"
+          fi
+          test -s gki/Image && test -s gki/System.map && test -s gki/system_dlkm_staging_archive.tar.gz \
+            || { echo "::error::GKI artifacts missing"; exit 1; }
+          echo "kernel: $(grep -a -o -m1 'Linux version [^ ]*' gki/Image | cut -d ' ' -f 3)"
+          tar -tzf gki/system_dlkm_staging_archive.tar.gz | grep -c '\.ko$' | sed 's/^/GKI modules in archive: /'
+          # CRC baseline: System.map of the stock kernel build (repo copy as fallback)
+          fetch "$STOCK_BID" System.map gki-old/System.map \
+            || cp gki/stock-6.12.69-ab16372235.System.map gki-old/System.map
+
+      - name: Build
+        id: build
+        run: |
+          sudo -E python3 scripts/gki_update.py --base base --gki gki \
+            --old-system-map gki-old/System.map --out out --work work \
+            --mkbootimg-dir tools/mkbootimg --avbtool tools/avb/avbtool.py \
+            --avb-keys tools/avb/test/data --extract mount \
+            --cmdline-extra stock_cmdline_extra.txt
+          sudo chown -R "$USER" out
+
+      - name: Report as annotations
+        if: always()
+        env:
+          OUTCOME: ${{ steps.build.outcome }}
+        run: |
+          sudo cat out/report.md 2>/dev/null | python3 -c '
+          import os, sys
+          lines = [l.rstrip()[:900] for l in sys.stdin if l.startswith("- ")]
+          kind = "notice" if os.environ["OUTCOME"] == "success" else "error"
+          chunks, cur = [], ""
+          for l in lines:
+              if len(cur) + len(l) > 3500:
+                  chunks.append(cur); cur = ""
+              cur += l + "\n"
+          if cur:
+              chunks.append(cur)
+          for i, c in enumerate(chunks[:9]):
+              c = c.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+              print(f"::{kind} title=gki report {i + 1}/{len(chunks)}::{c}")
+          ' || true
+
+      - name: Verify SELinux labels in system_dlkm
+        run: |
+          for p in system_dlkm vendor_dlkm; do
+            [ -f out/$p.img ] || continue
+            sudo mkdir -p /tmp/new_$p && sudo mount -o loop,ro out/$p.img /tmp/new_$p
+            total=$(sudo find /tmp/new_$p | wc -l)
+            labeled=$(sudo getfattr -R -h -d -m security.selinux --absolute-names /tmp/new_$p 2>/dev/null \
+              | grep -c '^security.selinux=' || true)
+            echo "$p: $(sudo find /tmp/new_$p -name '*.ko' | wc -l) modules, $labeled/$total paths labeled"
+            sudo umount /tmp/new_$p
+            test "$labeled" = "$total"
+          done
+
+      - name: Recovery zips (install + restore)
+        run: |
+          N="$GITHUB_RUN_NUMBER"
+          KVER=$(grep -a -o -m1 'Linux version [^ ]*' gki/Image | cut -d ' ' -f 3)
+          mkdir -p restore
+          for p in boot vendor_boot vendor_dlkm system_dlkm; do
+            [ -f "out/$p.img" ] && cp "base/$p.img" "restore/$p.img"
+          done
+          PARTIAL=1 bash scripts/make_recovery_zip.sh out "out/neo8-stock-gki-$N-recovery.zip" \
+            "Stock + GKI $KVER ($GKI_TAG) - instalacja"
+          PARTIAL=1 bash scripts/make_recovery_zip.sh restore "out/neo8-stock-gki-$N-restore.zip" \
+            "Przywracanie stockowego kernela (boot, system_dlkm, vendor_boot)"
+
+      - name: Publish release
+        run: |
+          N="$GITHUB_RUN_NUMBER"; tag="neo8-stock-gki-$N"
+          KVER=$(grep -a -o -m1 'Linux version [^ ]*' gki/Image | cut -d ' ' -f 3)
+          imgs=$(cd out && ls boot.img vendor_boot.img vendor_dlkm.img system_dlkm.img 2>/dev/null | sed 's|^|out/|')
+          {
+            echo "Stock (RMX8899) + oficjalny GKI od Google: **$KVER** ($GKI_TAG, build $GKI_BID)."
+            echo "Wszystkie moduły OPLUS/Qualcomm zostają stockowe."
+            echo
+            echo "**Recovery (AERA / OrangeFox):** \`neo8-stock-gki-$N-recovery.zip\`, potem APatch/Magisk na nowo (boot)."
+            echo "**Powrót:** \`neo8-stock-gki-$N-restore.zip\`"
+            echo "**fastboot:** \`fastboot flash boot boot.img\` (+ \`vendor_boot\`), potem \`fastboot reboot fastboot\` i \`fastboot flash system_dlkm system_dlkm.img\`"
+            echo
+            cat out/report.md
+          } > out/notes.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --prerelease \
+            --title "Neo8 stock + GKI $KVER #$N (NIETESTOWANY)" \
+            --notes-file out/notes.md \
+            "out/neo8-stock-gki-$N-recovery.zip" "out/neo8-stock-gki-$N-restore.zip" \
+            $imgs out/SHA256SUMS out/report.md
+          echo "Release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag" >> "$GITHUB_STEP_SUMMARY"
+          cat out/report.md >> "$GITHUB_STEP_SUMMARY"

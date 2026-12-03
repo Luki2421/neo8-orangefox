@@ -1,0 +1,9 @@
+ffffffc080000000 T _text
+ffffffc0819f4a20 R __start___ksymtab
+ffffffc0819ff544 R __start___ksymtab_gpl
+ffffffc0819ff544 R __stop___ksymtab
+ffffffc081a11bbc R __start___kcrctab
+ffffffc081a11bbc R __stop___ksymtab_gpl
+ffffffc081a154c8 R __start___kcrctab_gpl
+ffffffc081a154c8 R __stop___kcrctab
+ffffffc081a1b6f0 R __stop___kcrctab_gpl
