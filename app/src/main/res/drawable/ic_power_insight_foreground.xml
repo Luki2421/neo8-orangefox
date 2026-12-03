@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ikona PowerInsight (warstwa przednia ikony adaptacyjnej 108 dp): tarcza 960 jednostek na srodku pola 1620 -
+     ok. 53 dp wysokosci, w bezpiecznym kole 66 dp. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1620"
+    android:viewportHeight="1620">
+    <group
+        android:translateX="330"
+        android:translateY="330">
+        <path
+            android:fillColor="#FF7DD69B"
+            android:pathData="M420,620L540,620L540,520L640,520L640,400L540,400L540,300L420,300L420,400L320,400L320,520L420,520L420,620ZM480,880Q341,845 250.5,720.5Q160,596 160,444L160,200L480,80L800,200L800,444Q800,596 709.5,720.5Q619,845 480,880ZM480,796Q584,763 652,664Q720,565 720,444L720,255L480,165L240,255L240,444Q240,565 308,664Q376,763 480,796ZM480,480Q480,480 480,480Q480,480 480,480L480,480L480,480L480,480L480,480Q480,480 480,480Q480,480 480,480Z" />
+    </group>
+</vector>

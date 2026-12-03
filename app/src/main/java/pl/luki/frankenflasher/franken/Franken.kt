@@ -1677,7 +1677,11 @@ ${auto ?: ""}</displayConfiguration>
     }
 
     /**
-     * product/priv-app/FrankenFlasher_<crc32 APK> (APK + lib/arm64) i privapp-permissions z REBOOT, RECOVERY i WRITE_SECURE_SETTINGS.
+     * product/priv-app/FrankenFlasher_<crc32 APK> (APK + lib/arm64) i privapp-permissions z REBOOT, RECOVERY, WRITE_SECURE_SETTINGS
+     * i BATTERY_STATS (PowerInsight: zuzycie aplikacji i stan zdrowia baterii). Plik musi wymieniac kazde uprawnienie
+     * uprzywilejowane z manifestu: przy ro.control_privapp_permissions=enforce (ColorOS) brak wpisu = system_server pada
+     * przy starcie. etc/sysconfig zawsze (miks stock tez): bez ograniczen oszczedzania baterii (usluga PowerInsight i start
+     * uslugi pierwszoplanowej z tla), niezatrzymana od pierwszego startu (zdarzenia startu systemu), ukryte API.
      * [dt2w] (dawca AOSP, panel Oplusa, reguly SELinux w polityce): "Dotknij dwukrotnie, by wybudzic" -
      * etc/franken.prop z dt2w=1 (aplikacja wlacza gest w panelu wedlug przelacznika, Dt2w.kt), usr/keylayout/touchpanel.kl
      * (KEY_F4 -> F4 z flaga WAKE; /product/usr jest przeszukiwane pierwsze) i etc/sysconfig: bez ograniczen oszczedzania
@@ -1722,6 +1726,7 @@ ${auto ?: ""}</displayConfiguration>
         <permission name="android.permission.REBOOT"/>
         <permission name="android.permission.RECOVERY"/>
         <permission name="android.permission.WRITE_SECURE_SETTINGS"/>
+        <permission name="android.permission.BATTERY_STATS"/>
     </privapp-permissions>
 </permissions>
 """
@@ -1766,18 +1771,20 @@ ${auto ?: ""}</displayConfiguration>
                     "# lux_keepalive=1 - automatyczna jasnosc: aplikacja co 1,5 s wymusza nowy odczyt czujnika swiatla (LuxKeepalive)\n" +
                     "dt2w=${if (dt2w) 1 else 0}\n" +
                     "lux_keepalive=${if (luxKeepalive) 1 else 0}\n").toByteArray(), xmlTpl)
-                ensureDir("etc/sysconfig")
-                p.putFile("etc/sysconfig/franken-flasher.xml", ("""<?xml version="1.0" encoding="utf-8"?>
-<!-- Franken: Franken Flasher reaguje na przelacznik "Dotknij dwukrotnie" (JobScheduler) i podtrzymuje czujnik swiatla
-     bez ograniczen oszczedzania baterii, dostaje zdarzenia startu systemu bez wczesniejszego otwierania i moze uzyc
-     android.os.ServiceManager (usluga dotyku Oplusa) -->
+            }
+            // zawsze (takze miks stock): usluga PowerInsight dziala caly czas
+            ensureDir("etc/sysconfig")
+            p.putFile("etc/sysconfig/franken-flasher.xml", ("""<?xml version="1.0" encoding="utf-8"?>
+<!-- Franken: Franken Flasher bez ograniczen oszczedzania baterii (usluga PowerInsight zbiera statystyki baterii caly
+     czas, przelacznik "Dotknij dwukrotnie" przez JobScheduler, podtrzymanie czujnika swiatla), dostaje zdarzenia startu
+     systemu bez wczesniejszego otwierania i moze uzyc ukrytego API (android.os.ServiceManager - usluga dotyku Oplusa,
+     PowerProfile - pojemnosc baterii) -->
 <config>
     <allow-in-power-save package="$pkg" />
     <initial-package-state package="$pkg" stopped="false" />
     <hidden-api-whitelisted-app package="$pkg" />
 </config>
 """).toByteArray(), xmlTpl)
-            }
             if (dt2w) {
                 ensureDir("usr/keylayout")
                 p.putFile("usr/keylayout/touchpanel.kl", DT2W_KL.toByteArray(), xmlTpl)
@@ -1820,9 +1827,12 @@ ${auto ?: ""}</displayConfiguration>
                 "only once, before the Oplus camera HAL reports the cameras, and does not retry for 30 s - without it the torch tile stays grey until the camera is opened",
             "фонарик: product/$TORCH_RC_PATH - перезапуск cameraserver через 35 с после загрузки. SystemUI ищет камеру со вспышкой " +
                 "только один раз, до того как HAL камеры Oplus сообщит о камерах, и 30 с не повторяет - без этого плитка фонарика серая до первого открытия камеры"))
-        log(tr("Franken Flasher wbudowany w product/priv-app (${apk.length() / 1024} KB, bibliotek: ${libs.size}) - restart do recovery/bootloader/fastbootd bez roota",
-            "Franken Flasher embedded in product/priv-app (${apk.length() / 1024} KB, libraries: ${libs.size}) - reboot to recovery/bootloader/fastbootd without root",
-            "Franken Flasher встроен в product/priv-app (${apk.length() / 1024} КБ, библиотек: ${libs.size}) - перезагрузка в recovery/bootloader/fastbootd без root"))
+        log(tr("Franken Flasher wbudowany w product/priv-app (${apk.length() / 1024} KB, bibliotek: ${libs.size}) - restart do recovery/bootloader/fastbootd bez roota; " +
+                "PowerInsight (bateria) z BATTERY_STATS - zuzycie aplikacji i kondycja baterii, usluga bez ograniczen oszczedzania (etc/sysconfig/franken-flasher.xml)",
+            "Franken Flasher embedded in product/priv-app (${apk.length() / 1024} KB, libraries: ${libs.size}) - reboot to recovery/bootloader/fastbootd without root; " +
+                "PowerInsight (battery) with BATTERY_STATS - per-app usage and battery health, service exempt from battery saving (etc/sysconfig/franken-flasher.xml)",
+            "Franken Flasher встроен в product/priv-app (${apk.length() / 1024} КБ, библиотек: ${libs.size}) - перезагрузка в recovery/bootloader/fastbootd без root; " +
+                "PowerInsight (батарея) с BATTERY_STATS - расход приложений и состояние батареи, служба без ограничений энергосбережения (etc/sysconfig/franken-flasher.xml)"))
         if (dt2w) log(tr("dotknij dwukrotnie: product/usr/keylayout/touchpanel.kl (KEY_F4 -> F4 + WAKE), etc/franken.prop (dt2w=1), etc/sysconfig/franken-flasher.xml - " +
                 "wbudowany Franken Flasher wlacza gest w panelu przy starcie i po kazdej zmianie przelacznika w Ustawieniach",
             "double tap to wake: product/usr/keylayout/touchpanel.kl (KEY_F4 -> F4 + WAKE), etc/franken.prop (dt2w=1), etc/sysconfig/franken-flasher.xml - " +

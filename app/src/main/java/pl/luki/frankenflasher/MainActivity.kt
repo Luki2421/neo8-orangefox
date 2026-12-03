@@ -130,6 +130,8 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(receiver, f)
         log("Franken Flasher ${BuildConfigCompat.version(this)} - fastboot + firmware + OTA + Franken")
+        // PowerInsight (statystyki baterii, z PenguinOS): usluga zbiera dane caly czas, ekran - osobna ikona
+        pl.luki.frankenflasher.powerinsight.PowerInsightService.ensure(this, "aplikacja")
         if (LuxKeepalive.available(this)) {
             // miks Franken z systemem AOSP: czujnik swiatla podtrzymywany przy wlaczonym ekranie (usluga LuxService)
             LuxKeepalive.ensureService(this, "aplikacja")
@@ -258,6 +260,10 @@ class MainActivity : Activity() {
         val cSelf = ui.card(p1, tr("Restart tego telefonu (root)", "Reboot this phone (root)", "Перезагрузить этот телефон (root)"))
         ui.row(cSelf, ui.button("recovery", G) { selfReboot("recovery") }, ui.button("bootloader", G) { selfReboot("bootloader") })
         ui.row(cSelf, ui.button("fastbootd", G) { selfReboot("fastboot") }, ui.button("system", G) { selfReboot("") })
+        val cBat = ui.card(p1, tr("Bateria tego telefonu", "This phone's battery", "Батарея этого телефона"))
+        ui.row(cBat, ui.button(tr("PowerInsight: prad, kondycja, zuzycie", "PowerInsight: current, health, usage", "PowerInsight: ток, состояние, расход"), G) {
+            startActivity(Intent(this, pl.luki.frankenflasher.powerinsight.PowerInsightActivity::class.java))
+        })
         if (FrankenConf.present(this)) {
             // miks Franken: przelaczniki takze tutaj - niektore systemy (PenguinOS) nie maja ich w Ustawieniach
             val cPhone = ui.card(p1, tr("Ten telefon (miks Franken)", "This phone (Franken mix)", "Этот телефон (сборка Franken)"))

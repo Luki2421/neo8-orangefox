@@ -3,6 +3,8 @@ import java.io.File
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    // PowerInsight (z PenguinOS) - ekran w Jetpack Compose
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
@@ -13,8 +15,8 @@ android {
         applicationId = "pl.luki.frankenflasher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 118
-        versionName = "2.8.8"
+        versionCode = 119
+        versionName = "2.9.0"
     }
     // Staly klucz podpisu - dzieki temu nowe wersje instaluja sie jako aktualizacja
     signingConfigs {
@@ -37,6 +39,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    buildFeatures { compose = true }
     packaging { jniLibs { useLegacyPackaging = true }; resources { excludes += setOf("META-INF/*.md", "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/DEPENDENCIES") } }
 }
 
@@ -44,6 +47,14 @@ dependencies {
     implementation("org.tukaani:xz:1.10")
     implementation("org.apache.commons:commons-compress:1.27.1")
     implementation("com.github.luben:zstd-jni:1.5.6-3@aar")
+    // PowerInsight: Compose + Material 3 (ikony wlasne w PiIcons - bez material-icons-extended)
+    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
 }
 
 // Nazwa pliku APK z numerem wersji, np. FrankenFlasher-0.4.5-debug.apk

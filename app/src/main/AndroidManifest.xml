@@ -20,6 +20,13 @@
     <!-- automatyczna jasnosc w miksie Franken: usluga pierwszoplanowa z podtrzymaniem czujnika swiatla (LuxService) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- PowerInsight (z PenguinOS, PowerInsightService.kt): BATTERY_STATS - zuzycie aplikacji (BatteryStatsManager) i stan
+         zdrowia baterii (BatteryManager); dostaje je aplikacja wbudowana przez miks Franken 2.9.0+ (privapp-permissions)
+         albo "pm grant" (poziom development); POST_NOTIFICATIONS - powiadomienie i alarmy baterii (Android 13+);
+         QUERY_ALL_PACKAGES - nazwy i ikony aplikacji na liscie zuzycia -->
+    <uses-permission android:name="android.permission.BATTERY_STATS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
 
@@ -48,8 +55,35 @@
                 android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
                 android:resource="@xml/device_filter" />
         </activity>
-        <!-- start systemu (takze przed odblokowaniem) i aktualizacja aplikacji: "Dotknij dwukrotnie, by wybudzic" (dt2w=1)
-             i usluga podtrzymania czujnika swiatla - tylko jako aplikacja systemowa z /product/etc/franken.prop -->
+        <!-- PowerInsight (bateria, z PenguinOS): osobna ikona w launcherze i osobne zadanie w ostatnich aplikacjach -->
+        <activity
+            android:name=".powerinsight.PowerInsightActivity"
+            android:exported="true"
+            android:label="@string/power_insight_title"
+            android:icon="@mipmap/ic_power_insight"
+            android:roundIcon="@mipmap/ic_power_insight"
+            android:taskAffinity="pl.luki.frankenflasher.powerinsight"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.PowerInsight"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- PowerInsight: statystyki baterii zbierane caly czas (w PenguinOS w system_server) -->
+        <service
+            android:name=".powerinsight.PowerInsightService"
+            android:exported="false"
+            android:directBootAware="true"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="PowerInsight battery statistics: screen-on/off time, deep sleep and drain are counted from screen and battery broadcasts, so the process has to stay alive (on PenguinOS this ran in system_server)" />
+        </service>
+        <!-- start systemu (takze przed odblokowaniem) i aktualizacja aplikacji: usluga PowerInsight (zawsze),
+             "Dotknij dwukrotnie, by wybudzic" (dt2w=1) i podtrzymanie czujnika swiatla - te dwa tylko jako aplikacja
+             systemowa z /product/etc/franken.prop -->
         <receiver
             android:name=".FrankenBoot"
             android:exported="false"

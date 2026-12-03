@@ -164,6 +164,8 @@ internal object Dt2w {
 class FrankenBoot : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         LuxKeepalive.ensureService(ctx, intent.action ?: "start")
+        // PowerInsight (bateria): na kazdym systemie, takze na miksie stock i bez wbudowania
+        pl.luki.frankenflasher.powerinsight.PowerInsightService.ensure(ctx, intent.action ?: "start")
         if (!Dt2w.enabled(ctx)) return
         Log.i("FrankenDT2W", "${intent.action}")
         Dt2w.apply(ctx)

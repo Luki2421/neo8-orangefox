@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- PowerInsight: tlo okna zgodne z trybem jasnym/ciemnym do czasu narysowania ekranu przez Compose -->
+    <style name="Theme.PowerInsight" parent="@android:style/Theme.Material.Light.NoActionBar" />
+</resources>
