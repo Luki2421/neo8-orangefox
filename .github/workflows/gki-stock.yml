@@ -34,10 +34,18 @@ jobs:
           grep -E '^[A-Z_]+=' gki_stock.env >> "$GITHUB_ENV"
           grep -E '^[A-Z_]+=' gki_stock.env
 
-      - name: Base images (release ${{ env.BASE_TAG }})
+      - name: Base images (stock RMX8899)
         run: |
           mkdir -p base
-          gh release download "$BASE_TAG" --repo "$GITHUB_REPOSITORY" -D base
+          if gh release download "$BASE_TAG" --repo "$GITHUB_REPOSITORY" -D base 2>/dev/null; then
+            echo "base images: release $BASE_TAG"
+          elif ls base-images/neo8-base.zip.part-* >/dev/null 2>&1; then
+            cat base-images/neo8-base.zip.part-* > base/neo8-base.zip
+            echo "$(cat base-images/neo8-base.zip.sha256)  base/neo8-base.zip" | sha256sum -c -
+            echo "base images: base-images/ in this branch"
+          else
+            echo "::error::no base images (release $BASE_TAG or base-images/)"; exit 1
+          fi
           cd base
           for f in *; do
             case "$f" in
@@ -52,6 +60,7 @@ jobs:
           for n in boot vendor_boot vendor_dlkm system_dlkm; do
             test -f "$n.img" || { echo "::error::base/$n.img missing"; exit 1; }
           done
+          sha256sum boot.img vendor_boot.img vendor_dlkm.img system_dlkm.img
 
       - name: Tools
         run: |
