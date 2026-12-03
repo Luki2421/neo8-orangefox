@@ -217,6 +217,16 @@ public final class PowerInsightEngine {
 
         detectHardwarePaths();
 
+        mLastScreenToggleTime = SystemClock.elapsedRealtime();
+        mBootDeepSleepAtLastCheck = getSystemDeepSleepTimeSafe();
+        mLastDiskSaveTime = System.currentTimeMillis();
+
+        // odbiornik rejestruje MSG_INIT po wczytaniu statystyk: przyklejone ACTION_BATTERY_CHANGED trafia wtedy na stan z
+        // pliku (np. trwajaca sesja ladowania), a nie zostaje nadpisane wczytaniem
+        mHandler.sendEmptyMessage(MSG_INIT);
+    }
+
+    private void registerReceivers() {
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_BATTERY_CHANGED);
         filter.addAction(Intent.ACTION_SCREEN_ON);
@@ -236,12 +246,6 @@ public final class PowerInsightEngine {
         } else {
             mContext.registerReceiver(receiver, filter, null, mHandler);
         }
-
-        mLastScreenToggleTime = SystemClock.elapsedRealtime();
-        mBootDeepSleepAtLastCheck = getSystemDeepSleepTimeSafe();
-        mLastDiskSaveTime = System.currentTimeMillis();
-
-        mHandler.sendEmptyMessage(MSG_INIT);
     }
 
     /** Usluga pierwszoplanowa dziala (jej powiadomienie ma ten sam numer co powiadomienie PowerInsight). */
@@ -545,7 +549,9 @@ public final class PowerInsightEngine {
             stats.healthPercent = (stats.capacityHealth * 0.7f) + (cycleHealth * 0.3f);
             stats.healthAvailable = true;
         } else {
-            int design = chargeDesign > 0 ? chargeDesign : getApiDesignCapacity();
+            // PenguinOS liczyl tu charge_counter / capacity_full - to stan naladowania, nie kondycja; zamiast tego stan
+            // zdrowia z BatteryManager (Android 14+, BATTERY_STATS), a gdy go nie ma - kondycja nieznana (NaN, w UI kreska)
+            int design = chargeDesign > 0 ? chargeDesign : getTotalCapacityMah();
             int soh = getStateOfHealth();
             stats.totalCapacity = design;
             if (soh > 0 && soh <= 100) {
@@ -1307,6 +1313,12 @@ public final class PowerInsightEngine {
                         mChargingScreenOffTime = parseLongAttr(parser, "soft", 0L);
                         mChargingScreenOffLevelCharged = parseIntAttr(parser, "soff_lvl", 0);
                         mChargingScreenOffMahCharged = parseIntAttr(parser, "soff_mah", 0);
+                        // Franken: proces aplikacji moze wstac ponownie w trakcie ladowania (aktualizacja, zabicie) -
+                        // bez tego kazdy restart przy ladowarce zaczynalby nowa sesje ladowania
+                        if ("1".equals(parser.getAttributeValue(null, "charging"))) {
+                            mIsCharging = true;
+                            mLastChargingScreenToggleTime = SystemClock.elapsedRealtime();
+                        }
                     } else if ("flow-sample".equals(tag) && !legacyFlow) {
                         addFlowSample(new PowerInsightFlowSample(
                                 parseLongAttr(parser, "t", 0L),
@@ -1389,6 +1401,7 @@ public final class PowerInsightEngine {
             s.attribute(null, "soft", String.valueOf(mChargingScreenOffTime));
             s.attribute(null, "soff_lvl", String.valueOf(mChargingScreenOffLevelCharged));
             s.attribute(null, "soff_mah", String.valueOf(mChargingScreenOffMahCharged));
+            s.attribute(null, "charging", mIsCharging ? "1" : "0");
             s.endTag(null, "charging-stats");
             synchronized (mFlowSamples) {
                 for (PowerInsightFlowSample f : mFlowSamples) {
@@ -1460,6 +1473,7 @@ public final class PowerInsightEngine {
                             resetStatsInternal("Reboot reset");
                         }
                     }
+                    registerReceivers();
                     if (isEnabled() && mPowerManager.isInteractive()) {
                         sendEmptyMessage(MSG_MONITOR);
                     }
