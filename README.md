@@ -59,3 +59,15 @@ powrót: `neo8-stock-kernel-restore.zip`. Fastboot i szczegóły: [FLASH.md](FLA
 - `cmdline_extra.txt`: parametry kernela dopisywane do cmdline w vendor_boot (parametr z tym
   samym kluczem jest podmieniany). Teraz: `workqueue.power_efficient=1`. Sprawdzenie na
   telefonie: `cat /sys/module/workqueue/parameters/power_efficient` → `Y`.
+
+## Stockowy kernel: tylko cmdline w vendor_boot
+
+`scripts/vendor_boot_cmdline.py` dopisuje parametry do cmdline stockowego `vendor_boot.img`
+bez zmiany kernela: zmienia się tylko pole cmdline w nagłówku, ramdysk, DTB i bootconfig
+zostają bajt w bajt, a stopka AVB wraca z tym samym rozmiarem, solą i właściwościami.
+
+    python3 scripts/vendor_boot_cmdline.py vendor_boot.img vendor_boot.smooth.img \
+      --avbtool avbtool.py workqueue.power_efficient=1 kfence.deferrable=1
+    PARTIAL=1 scripts/make_recovery_zip.sh DIR_Z_VENDOR_BOOT out.zip "tytuł"
+
+Zip z recovery wgrywa tylko obrazy, które zawiera (tu: sam vendor_boot do aktywnego slotu).

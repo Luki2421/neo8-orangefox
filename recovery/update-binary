@@ -26,7 +26,7 @@ abort() {
   ui_print "BLAD: $1"
   if [ -n "$WRITTEN" ]; then
     ui_print "Zapisane juz:$WRITTEN"
-    ui_print "Wgraj zip przywracajacy (neo8-stock-kernel-restore.zip)."
+    ui_print "Wgraj zip przywracajacy (restore) z tego samego wydania."
   else
     ui_print "Nic nie zostalo zapisane."
   fi
@@ -81,6 +81,10 @@ ui_print "=============================================="
 command -v unzip >/dev/null 2>&1 || abort "brak polecenia unzip w recovery"
 rm -rf "$TMPD"; mkdir -p "$TMPD" || abort "nie moge utworzyc $TMPD"
 unzip -o "$ZIPFILE" SHA256SUMS SIZES -d "$TMPD" >/dev/null 2>&1 || abort "nie moge rozpakowac SHA256SUMS/SIZES"
+# only the partitions this zip carries, always in the safe order (boot last)
+ORDER=$(for p in $ORDER; do grep -q "^$p " "$TMPD/SIZES" && printf '%s ' "$p"; done)
+[ -n "$ORDER" ] || abort "zip nie zawiera zadnego obrazu"
+ui_print "- Partycje w zipie: $ORDER"
 
 # --- device
 SOC=$(cat "$R/sys/devices/soc0/soc_id" 2>/dev/null)
@@ -92,7 +96,7 @@ esac
 PRJ=$(prop ro.boot.prjname)
 [ -z "$PRJ" ] && PRJ=$(bootarg prjname)
 [ -z "$PRJ" ] && PRJ=$(cat "$R/proc/oplusVersion/prjName" 2>/dev/null)
-MODEL=$(tr -d '\0' < "$R/proc/device-tree/model" 2>/dev/null)
+MODEL=$(tr -d '\0' 2>/dev/null < "$R/proc/device-tree/model")
 if [ -n "$PRJ" ]; then
   [ "$PRJ" = "25602" ] || abort "projekt $PRJ, a ten kernel jest dla 25602 (Neo 8 CN)"
   ui_print "- Projekt: $PRJ"
@@ -145,5 +149,5 @@ done
 rm -rf "$TMPD"
 ui_print " "
 ui_print "Gotowe. Uruchom ponownie system."
-ui_print "Root z APatch trzeba zalatac na nowo (boot.img)."
+case " $ORDER " in *" boot "*) ui_print "Root z APatch trzeba zalatac na nowo (boot.img)." ;; esac
 exit 0
