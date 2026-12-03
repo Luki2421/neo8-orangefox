@@ -32,7 +32,12 @@ class PowerInsightService : Service() {
         Log.i(TAG, "usluga uruchomiona")
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // kolejne starty (BOOT_COMPLETED po odblokowaniu, otwarcie aplikacji, zmiana jezyka): powiadomienie w jezyku
+        // Franken Flashera - przy starcie przed odblokowaniem jego ustawienia nie byly jeszcze dostepne
+        PowerInsightEngine.get(this).refreshNotification()
+        return START_STICKY
+    }
 
     override fun onDestroy() {
         val engine = PowerInsightEngine.get(this)

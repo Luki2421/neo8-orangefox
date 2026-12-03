@@ -146,4 +146,12 @@
     <string name="power_insight_alarm_low_title">Low battery alarm</string>
     <string name="power_insight_alarm_level_title">Battery level alert</string>
     <string name="power_insight_alarm_level_text">Battery reached %1$d%%</string>
+    <string name="power_insight_channel_insight">PowerInsight</string>
+    <string name="power_insight_channel_alarm">PowerInsight alarms</string>
+    <!-- stan baterii z ACTION_BATTERY_CHANGED (EXTRA_HEALTH) -->
+    <string name="power_insight_health_good">Good</string>
+    <string name="power_insight_health_overheat">Overheat</string>
+    <string name="power_insight_health_dead">Dead</string>
+    <string name="power_insight_health_over_voltage">Over voltage</string>
+    <string name="power_insight_health_cold">Cold</string>
 </resources>

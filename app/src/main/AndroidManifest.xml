@@ -55,7 +55,8 @@
                 android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
                 android:resource="@xml/device_filter" />
         </activity>
-        <!-- PowerInsight (bateria, z PenguinOS): osobna ikona w launcherze i osobne zadanie w ostatnich aplikacjach -->
+        <!-- PowerInsight (bateria, z PenguinOS): osobna ikona w launcherze i osobne zadanie w ostatnich aplikacjach;
+             bez configChanges - obrot odtwarza ekran, wiec jezyk PowerInsight (attachBaseContext) zostaje -->
         <activity
             android:name=".powerinsight.PowerInsightActivity"
             android:exported="true"
@@ -64,8 +65,7 @@
             android:roundIcon="@mipmap/ic_power_insight"
             android:taskAffinity="pl.luki.frankenflasher.powerinsight"
             android:launchMode="singleTask"
-            android:theme="@style/Theme.PowerInsight"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
+            android:theme="@style/Theme.PowerInsight">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

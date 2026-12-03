@@ -14,6 +14,7 @@ package pl.luki.frankenflasher.powerinsight
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.RingtoneManager
@@ -51,6 +52,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -73,12 +75,21 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import pl.luki.frankenflasher.R
+import java.util.Locale
 
 class PowerInsightActivity : ComponentActivity() {
+
+    // Franken: jezyk Franken Flashera (PL/EN) tylko dla tego ekranu - zasoby i formaty liczb, bez zmiany Locale procesu
+    override fun attachBaseContext(newBase: Context) {
+        val lang = PiLocale.lang(newBase)
+        PiLocale.locale = PiLocale.localeFor(lang, newBase)
+        super.attachBaseContext(PiLocale.wrap(newBase, lang))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        PiLocale.syncI18n(this)
         // usluga zbiera statystyki takze przy zamknietym ekranie PowerInsight (w PenguinOS robil to system_server)
         PowerInsightService.ensure(this, "ekran PowerInsight")
         setContent {
@@ -179,6 +190,18 @@ fun PowerInsightRoot(viewModel: PowerInsightViewModel = viewModel()) {
         topBar = {
             LargeTopAppBar(
                 title = { Text(stringResource(R.string.power_insight_title)) },
+                actions = {
+                    // Franken: PL/EN - wspolny jezyk z Franken Flasherem
+                    TextButton(
+                        onClick = {
+                            PiLocale.save(context, if (PiLocale.polish) "en" else "pl")
+                            PowerInsightService.ensure(context, "jezyk")   // powiadomienie w nowym jezyku
+                            (context as? Activity)?.recreate()
+                        },
+                    ) {
+                        Text(PiLocale.locale.language.uppercase(Locale.ROOT))
+                    }
+                },
                 scrollBehavior = scrollBehavior,
             )
         },

@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  PowerInsight - polskie teksty (tlumaczenie dla Franken Flashera). Oryginal angielski: PenguinOS,
+  SPDX-FileCopyrightText: 2026 kenway214, Lunaris AOSP; SPDX-License-Identifier: Apache-2.0.
+  Liczebniki w formie "cykli: 51" / "próbek: 60" - bez odmiany zaleznej od liczby.
+-->
+<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+
+    <string name="power_insight_title">PowerInsight</string>
+    <string name="power_insight_summary">Zaawansowana analiza baterii i monitorowanie na żywo</string>
+    <string name="power_insight_tab_live">Na żywo</string>
+    <string name="power_insight_tab_history">Historia</string>
+    <string name="power_insight_tab_apps">Aplikacje</string>
+    <string name="power_insight_tab_settings">Ustawienia</string>
+    <string name="power_insight_session_details">Szczegóły sesji</string>
+    <string name="power_insight_navigate_up">Wstecz</string>
+    <string name="power_insight_status_service_unavailable">Brak danych baterii</string>
+    <string name="power_insight_status_paused">Monitorowanie wstrzymane</string>
+    <string name="power_insight_status_charging">Ładowanie · monitorowanie</string>
+    <string name="power_insight_status_active">Monitorowanie aktywne</string>
+    <string name="power_insight_service_unavailable_title">Brak danych baterii</string>
+    <string name="power_insight_service_unavailable_body">Nie udało się odczytać baterii. Kolejna próba co 2 sekundy; szczegóły: adb logcat -s PowerInsight PowerInsightVM.</string>
+    <string name="power_insight_mode_charging">Ładowanie</string>
+    <string name="power_insight_mode_discharging">Rozładowanie</string>
+    <string name="power_insight_samples_none">brak próbek</string>
+    <string name="power_insight_samples_count">próbek: <xliff:g id="count" example="60">%1$d</xliff:g></string>
+    <string name="power_insight_chart_empty_charging">Brak próbek ładowania w tym okresie</string>
+    <string name="power_insight_chart_empty_discharging">Brak próbek rozładowania w tym okresie</string>
+    <string name="power_insight_stat_average">Średnio</string>
+    <string name="power_insight_stat_minimum">Minimum</string>
+    <string name="power_insight_stat_maximum">Maksimum</string>
+    <string name="power_insight_axis_oldest">najstarsze</string>
+    <string name="power_insight_axis_now">teraz</string>
+    <string name="power_insight_chart_a11y_charging">Przebieg prądu ładowania, próbek: <xliff:g id="samples" example="60">%1$d</xliff:g>. Średnio <xliff:g id="average" example="420">%2$d</xliff:g> mA, minimum <xliff:g id="minimum" example="80">%3$d</xliff:g>, maksimum <xliff:g id="maximum" example="1200">%4$d</xliff:g>.</string>
+    <string name="power_insight_chart_a11y_discharging">Przebieg prądu rozładowania, próbek: <xliff:g id="samples" example="60">%1$d</xliff:g>. Średnio <xliff:g id="average" example="420">%2$d</xliff:g> mA, minimum <xliff:g id="minimum" example="80">%3$d</xliff:g>, maksimum <xliff:g id="maximum" example="1200">%4$d</xliff:g>.</string>
+    <string name="power_insight_battery_health">Kondycja baterii</string>
+    <string name="power_insight_cycles">cykli: <xliff:g id="count" example="412">%1$d</xliff:g></string>
+    <string name="power_insight_session">Sesja</string>
+    <string name="power_insight_session_value">Szczegóły</string>
+    <string name="power_insight_session_sub">Ładowanie i rozładowanie</string>
+    <string name="power_insight_active_drain">Zużycie aktywne</string>
+    <string name="power_insight_idle_drain">Zużycie w spoczynku</string>
+    <string name="power_insight_screen_on_lower">ekran włączony</string>
+    <string name="power_insight_screen_off_lower">ekran wyłączony</string>
+    <string name="power_insight_screen_on">Ekran włączony</string>
+    <string name="power_insight_screen_off">Ekran wyłączony</string>
+    <string name="power_insight_deep_sleep">Głęboki sen</string>
+    <string name="power_insight_held_awake">Wybudzony w tle</string>
+    <string name="power_insight_total_time">Łączny czas</string>
+    <string name="power_insight_history_empty_title">Brak historii</string>
+    <string name="power_insight_history_empty_body">Zestawienie godzinowe pojawi się po pełnej godzinie monitorowania.</string>
+    <string name="power_insight_drain_by_hour">Zużycie godzinowe</string>
+    <string name="power_insight_screen_on_duration">Ekran włączony <xliff:g id="duration" example="42 min 10 s">%1$s</xliff:g></string>
+    <string name="power_insight_drain_percent">−<xliff:g id="percent" example="4">%1$d</xliff:g>%%</string>
+    <string name="power_insight_peak_percent">szczyt <xliff:g id="percent" example="9">%1$d</xliff:g>%%</string>
+    <string name="power_insight_hourly_a11y">Godzinowe zużycie baterii, godzin: <xliff:g id="hours" example="24">%1$d</xliff:g>. Szczyt <xliff:g id="percent" example="9">%2$d</xliff:g>%% o <xliff:g id="hour" example="14:00">%3$s</xliff:g>.</string>
+    <string name="power_insight_apps_empty_title">Brak danych o aplikacjach</string>
+    <string name="power_insight_apps_empty_body">Zużycie poszczególnych aplikacji zbiera się, gdy telefon pracuje na baterii po naładowaniu.</string>
+    <string name="power_insight_since_last_charge">Od ostatniego ładowania</string>
+    <string name="power_insight_apps_summary">aplikacji: <xliff:g id="count" example="18">%1$d</xliff:g> · łącznie <xliff:g id="total" example="840,5 mAh">%2$s</xliff:g></string>
+    <string name="power_insight_app_row_detail"><xliff:g id="share" example="12">%1$d</xliff:g>%% · aktywna <xliff:g id="foreground" example="12 min 04 s">%2$s</xliff:g> · w tle <xliff:g id="background" example="3 h 20 min">%3$s</xliff:g></string>
+    <string name="power_insight_unknown_app">Nieznana</string>
+    <string name="power_insight_session_window"><xliff:g id="start" example="9:14, 3 gru">%1$s</xliff:g>  →  <xliff:g id="end" example="10:02, 3 gru">%2$s</xliff:g></string>
+    <string name="power_insight_ongoing">trwa</string>
+    <string name="power_insight_charged">Naładowano</string>
+    <string name="power_insight_used">Zużyto</string>
+    <string name="power_insight_charging_rate">Tempo ładowania</string>
+    <string name="power_insight_discharge_rate">Tempo rozładowania</string>
+    <string name="power_insight_approx">≈ <xliff:g id="value" example="480 mA">%1$s</xliff:g></string>
+    <string name="power_insight_mah_percent"><xliff:g id="mah" example="120 mAh">%1$s</xliff:g> · <xliff:g id="percent" example="2,4%">%2$s</xliff:g></string>
+    <string name="power_insight_split_estimate_note">Zużycie przy wyłączonym ekranie jest dzielone między głęboki sen a wybudzenie w proporcji 1:5, więc to szacunek, a nie zmierzony podział.</string>
+    <string name="power_insight_design_capacity">Pojemność projektowa</string>
+    <string name="power_insight_full_charge_capacity">Pojemność przy pełnym naładowaniu</string>
+    <string name="power_insight_reported_status">Stan zgłaszany przez system</string>
+    <string name="power_insight_unknown">Nieznany</string>
+    <string name="power_insight_capacity_health">Kondycja pojemności</string>
+    <string name="power_insight_cycle_count">Liczba cykli</string>
+    <string name="power_insight_cycle_health">Kondycja wg cykli</string>
+    <string name="power_insight_health_weighting_note" formatted="false">Wynik ważony: 70% pojemność + 30% cykle.</string>
+    <string name="power_insight_overall">Ogółem</string>
+    <string name="power_insight_health_a11y">Ogólna kondycja baterii: <xliff:g id="percent" example="87">%1$d</xliff:g>%%</string>
+    <string name="power_insight_group_general">Ogólne</string>
+    <string name="power_insight_group_auto_reset">Automatyczne zerowanie</string>
+    <string name="power_insight_group_alarms">Alarmy</string>
+    <string name="power_insight_notif_interval">Częstotliwość odświeżania</string>
+    <string name="power_insight_notif_interval_summary">Co <xliff:g id="seconds" example="10">%1$d</xliff:g> s</string>
+    <string name="power_insight_notif_toggle">Pokaż powiadomienie</string>
+    <string name="power_insight_notif_toggle_summary">Pobór prądu i poziom baterii na pasku stanu</string>
+    <string name="power_insight_interval_5s">5 sekund</string>
+    <string name="power_insight_interval_10s">10 sekund</string>
+    <string name="power_insight_interval_15s">15 sekund</string>
+    <string name="power_insight_interval_30s">30 sekund</string>
+    <string name="power_insight_interval_60s">60 sekund</string>
+    <string name="power_insight_auto_reset_level_title">Zeruj przy poziomie baterii</string>
+    <string name="power_insight_auto_reset_level_summary">Czyść statystyki, gdy ładowanie osiągnie poniższy poziom</string>
+    <string name="power_insight_auto_reset_level_percent">Poziom zerowania</string>
+    <string name="power_insight_reset_plugged">Zeruj po podłączeniu ładowarki</string>
+    <string name="power_insight_reset_plugged_summary">Nowa sesja przy każdym podłączeniu ładowarki</string>
+    <string name="power_insight_reset_reboot">Zeruj po restarcie</string>
+    <string name="power_insight_reset_reboot_summary">Usuwaj statystyki przy ponownym uruchomieniu telefonu</string>
+    <string name="power_insight_battery_alarm_title">Alarm poziomu baterii</string>
+    <string name="power_insight_battery_alarm_summary">Powiadom, gdy bateria przekroczy poniższe progi</string>
+    <string name="power_insight_alarm_frequency">Powtarzanie</string>
+    <string name="power_insight_alarm_sound">Dźwięk alarmu</string>
+    <string name="power_insight_alarm_vibrate">Wibracje</string>
+    <string name="power_insight_alarm_vibrate_summary">Wibruj razem z dźwiękiem alarmu</string>
+    <string name="power_insight_full_charge_alarm">Alarm pełnego naładowania</string>
+    <string name="power_insight_full_charge_alarm_summary" formatted="false">Powiadom, gdy bateria osiągnie 100%</string>
+    <string name="power_insight_manual_reset">Zeruj statystyki</string>
+    <string name="power_insight_manual_reset_summary">Usuń wszystkie dane o zużyciu, aplikacjach i historii</string>
+    <string name="power_insight_alarm_freq_once">Tylko raz</string>
+    <string name="power_insight_alarm_freq_1" formatted="false">Co 1% zmiany</string>
+    <string name="power_insight_alarm_freq_5" formatted="false">Co 5% zmiany</string>
+    <string name="power_insight_alarm_freq_10" formatted="false">Co 10% zmiany</string>
+    <string name="power_insight_alarm_freq_5min">Co 5 minut</string>
+    <string name="power_insight_threshold_low">Niski <xliff:g id="percent" example="20">%1$d</xliff:g>%%</string>
+    <string name="power_insight_threshold_high">Wysoki <xliff:g id="percent" example="80">%1$d</xliff:g>%%</string>
+    <string name="power_insight_reset_confirm_title">Wyzerować statystyki?</string>
+    <string name="power_insight_reset_confirm_body">Usuwa całe zebrane zużycie baterii, podział na aplikacje i historię przebiegu prądu. Tego nie da się cofnąć.</string>
+    <string name="power_insight_reset">Zeruj</string>
+    <string name="power_insight_cancel">Anuluj</string>
+    <string name="power_insight_confirm">Potwierdź</string>
+    <string name="power_insight_close">Zamknij</string>
+    <string name="power_insight_none">Brak</string>
+    <string name="power_insight_percent_value"><xliff:g id="percent" example="80">%1$d</xliff:g>%%</string>
+    <string name="power_insight_placeholder_dash">—</string>
+
+    <!-- powiadomienie PowerInsight -->
+    <string name="power_insight_notif_active">Aktywne: %1$s%%/h</string>
+    <string name="power_insight_notif_idle">Spoczynek: %1$s%%/h</string>
+    <string name="power_insight_notif_screen_on">Ekran wł.: %1$s • %2$s%%</string>
+    <string name="power_insight_notif_screen_off">Ekran wył.: %1$s • %2$s%%</string>
+    <string name="power_insight_notif_awake">Wybudzony: %1$s (%2$s%%)</string>
+    <string name="power_insight_notif_deep_sleep">Głęboki sen: %1$s (%2$s%%)</string>
+    <string name="power_insight_notif_charging">Ładowanie</string>
+    <string name="power_insight_notif_discharging">Rozładowanie</string>
+
+    <!-- Franken -->
+    <string name="power_insight_apps_permission_title">Zużycie aplikacji wymaga dostępu systemowego</string>
+    <string name="power_insight_apps_permission_body">Zużycie baterii przez aplikacje wymaga uprawnienia BATTERY_STATS. Miks Franken zbudowany Franken Flasherem 2.9.0 lub nowszym nadaje je wbudowanej aplikacji; w innym wypadku nadaj je raz przez roota albo z komputera: adb shell pm grant pl.luki.frankenflasher android.permission.BATTERY_STATS</string>
+    <string name="power_insight_apps_permission_root">Nadaj przez roota</string>
+    <string name="power_insight_service_channel">PowerInsight – monitorowanie w tle</string>
+    <string name="power_insight_service_running">Zbieranie statystyk baterii</string>
+    <string name="power_insight_alarm_full_title">Bateria naładowana</string>
+    <string name="power_insight_alarm_full_text" formatted="false">Telefon jest naładowany w 100%</string>
+    <string name="power_insight_alarm_low_title">Niski poziom baterii</string>
+    <string name="power_insight_alarm_level_title">Alarm poziomu baterii</string>
+    <string name="power_insight_alarm_level_text">Bateria osiągnęła %1$d%%</string>
+    <string name="power_insight_channel_insight">PowerInsight</string>
+    <string name="power_insight_channel_alarm">Alarmy PowerInsight</string>
+    <string name="power_insight_health_good">Dobra</string>
+    <string name="power_insight_health_overheat">Przegrzana</string>
+    <string name="power_insight_health_dead">Uszkodzona</string>
+    <string name="power_insight_health_over_voltage">Za wysokie napięcie</string>
+    <string name="power_insight_health_cold">Za zimna</string>
+</resources>

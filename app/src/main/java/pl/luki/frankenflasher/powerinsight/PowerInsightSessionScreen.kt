@@ -477,7 +477,17 @@ fun BatteryHealthDialog(
                 )
                 HealthLine(
                     label = stringResource(R.string.power_insight_reported_status),
-                    value = stats.health ?: stringResource(R.string.power_insight_unknown),
+                    // Franken: silnik podaje stan po angielsku (jak PenguinOS) - tu tlumaczenie
+                    value = stringResource(
+                        when (stats.health) {
+                            "Good" -> R.string.power_insight_health_good
+                            "Overheat" -> R.string.power_insight_health_overheat
+                            "Dead" -> R.string.power_insight_health_dead
+                            "Over voltage" -> R.string.power_insight_health_over_voltage
+                            "Cold" -> R.string.power_insight_health_cold
+                            else -> R.string.power_insight_unknown
+                        },
+                    ),
                 )
                 HorizontalDivider()
                 HealthLine(

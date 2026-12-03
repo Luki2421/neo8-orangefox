@@ -164,14 +164,17 @@ object PowerInsightShapes {
     val groupRow = RoundedCornerShape(GroupInnerCorner)
 }
 
+// Franken: formaty w jezyku PowerInsight (PiLocale) - po polsku "11 h 05 min", przecinek dziesietny, 24-godzinny zegar
+
 fun formatDuration(ms: Long): String {
     val totalSeconds = (ms / 1000).coerceAtLeast(0)
     val minutes = totalSeconds / 60
     val hours = minutes / 60
+    val pl = PiLocale.polish
     return if (hours > 0) {
-        String.format(Locale.getDefault(), "%dh %02dm", hours, minutes % 60)
+        String.format(PiLocale.locale, if (pl) "%d h %02d min" else "%dh %02dm", hours, minutes % 60)
     } else {
-        String.format(Locale.getDefault(), "%dm %02ds", minutes, totalSeconds % 60)
+        String.format(PiLocale.locale, if (pl) "%d min %02d s" else "%dm %02ds", minutes, totalSeconds % 60)
     }
 }
 
@@ -181,39 +184,40 @@ fun formatDurationPrecise(ms: Long): String {
     val totalMinutes = totalSeconds / 60
     val minutes = totalMinutes % 60
     val hours = totalMinutes / 60
+    val pl = PiLocale.polish
     return when {
-        hours > 0 -> String.format(Locale.getDefault(), "%dh %dm %ds", hours, minutes, seconds)
-        minutes > 0 -> String.format(Locale.getDefault(), "%dm %ds", minutes, seconds)
-        else -> String.format(Locale.getDefault(), "%ds", seconds)
+        hours > 0 -> String.format(PiLocale.locale, if (pl) "%d h %d min %d s" else "%dh %dm %ds", hours, minutes, seconds)
+        minutes > 0 -> String.format(PiLocale.locale, if (pl) "%d min %d s" else "%dm %ds", minutes, seconds)
+        else -> String.format(PiLocale.locale, if (pl) "%d s" else "%ds", seconds)
     }
 }
 
 fun formatDateTime(timestamp: Long): String {
     if (timestamp <= 0L) return "—"
-    val format = java.text.SimpleDateFormat("h:mm a, d MMM", Locale.getDefault())
+    val format = java.text.SimpleDateFormat(if (PiLocale.polish) "HH:mm, d MMM" else "h:mm a, d MMM", PiLocale.locale)
     return format.format(java.util.Date(timestamp))
 }
 
 fun formatHourLabel(hour: Int): String =
-    String.format(Locale.getDefault(), "%02d:00", hour)
+    String.format(PiLocale.locale, "%02d:00", hour)
 
 fun formatPercent(value: Float, decimals: Int = 1): String =
-    String.format(Locale.getDefault(), "%.${decimals}f%%", value)
+    String.format(PiLocale.locale, "%.${decimals}f%%", value)
 
 fun formatRate(percentPerHour: Float): String =
-    String.format(Locale.getDefault(), "%.1f%%/h", percentPerHour)
+    String.format(PiLocale.locale, "%.1f%%/h", percentPerHour)
 
 fun formatMah(mah: Int): String =
-    String.format(Locale.getDefault(), "%d mAh", mah)
+    String.format(PiLocale.locale, "%d mAh", mah)
 
 fun formatMahPrecise(mah: Double): String =
-    String.format(Locale.getDefault(), "%.1f mAh", mah)
+    String.format(PiLocale.locale, "%.1f mAh", mah)
 
 fun formatMilliamps(ma: Int): String =
-    String.format(Locale.getDefault(), "%d mA", ma)
+    String.format(PiLocale.locale, "%d mA", ma)
 
 fun formatWatts(watts: Float): String =
-    String.format(Locale.getDefault(), "%.2f W", watts)
+    String.format(PiLocale.locale, "%.2f W", watts)
 
 private const val CYCLE_BUDGET = 800f
 private const val CYCLE_MAX_PENALTY = 35f

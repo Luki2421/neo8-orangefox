@@ -134,6 +134,9 @@ public final class PowerInsightEngine {
     private final AtomicFile mAtomicFile;
     private final Object mLock = new Object();
     private boolean mChannelsCreated;
+    /** Franken: kontekst z tekstami w jezyku PowerInsight (jezyk Franken Flashera, PiLocale) i jego jezyk. */
+    private volatile Context mLocContext;
+    private volatile String mLocLang;
     private volatile boolean mServiceRunning;
     /** Pokazane pelne powiadomienie PowerInsight (a nie male powiadomienie uslugi). */
     private volatile boolean mRichPosted;
@@ -717,6 +720,31 @@ public final class PowerInsightEngine {
 
     // ------------------------------------------------------------------ powiadomienia
 
+    /** Teksty powiadomien w jezyku PowerInsight; zmiana jezyka odswieza tez nazwy kanalow. */
+    private Context loc() {
+        String lang = PiLocale.lang(mContext);
+        Context c = mLocContext;
+        if (c == null || !lang.equals(mLocLang)) {
+            try {
+                c = PiLocale.wrap(mContext, lang);
+            } catch (Throwable t) {
+                c = mContext;
+            }
+            mLocContext = c;
+            mLocLang = lang;
+            mChannelsCreated = false;
+        }
+        return c;
+    }
+
+    private Locale locLocale() {
+        try {
+            return loc().getResources().getConfiguration().getLocales().get(0);
+        } catch (Throwable t) {
+            return Locale.US;
+        }
+    }
+
     private NotificationManager getNotificationManager() {
         try {
             return mContext.getSystemService(NotificationManager.class);
@@ -727,14 +755,17 @@ public final class PowerInsightEngine {
     }
 
     private boolean ensureChannels(NotificationManager nm) {
+        Context res = loc();   // przy zmianie jezyka kasuje mChannelsCreated - kanaly dostaja nowe nazwy
         if (mChannelsCreated) return true;
         try {
-            NotificationChannel insight = new NotificationChannel(CHANNEL_INSIGHT, "Power Insight", NotificationManager.IMPORTANCE_LOW);
+            NotificationChannel insight = new NotificationChannel(CHANNEL_INSIGHT,
+                    res.getString(R.string.power_insight_channel_insight), NotificationManager.IMPORTANCE_LOW);
             insight.setShowBadge(false);
             NotificationChannel service = new NotificationChannel(CHANNEL_SERVICE,
-                    mContext.getString(R.string.power_insight_service_channel), NotificationManager.IMPORTANCE_MIN);
+                    res.getString(R.string.power_insight_service_channel), NotificationManager.IMPORTANCE_MIN);
             service.setShowBadge(false);
-            NotificationChannel alarm = new NotificationChannel(CHANNEL_ALARM, "Power Insight alarms", NotificationManager.IMPORTANCE_HIGH);
+            NotificationChannel alarm = new NotificationChannel(CHANNEL_ALARM,
+                    res.getString(R.string.power_insight_channel_alarm), NotificationManager.IMPORTANCE_HIGH);
             alarm.setSound(null, null);   // dzwiek i wibracje alarmu odtwarza silnik (wybrany dzwiek z ustawien)
             alarm.enableVibration(false);
             nm.createNotificationChannel(insight);
@@ -763,8 +794,8 @@ public final class PowerInsightEngine {
         }
         return new Notification.Builder(mContext, CHANNEL_SERVICE)
                 .setSmallIcon(R.drawable.ic_power_insight_notify)
-                .setContentTitle(mContext.getString(R.string.power_insight_title))
-                .setContentText(mContext.getString(R.string.power_insight_service_running))
+                .setContentTitle(loc().getString(R.string.power_insight_title))
+                .setContentText(loc().getString(R.string.power_insight_service_running))
                 .setContentIntent(openScreenIntent())
                 .setShowWhen(false)
                 .setOngoing(true)
@@ -781,21 +812,22 @@ public final class PowerInsightEngine {
         }
 
         String currentStr = (s.currentNow > 0 ? "+" : s.currentNow < 0 ? "-" : "") + Math.abs(s.currentNow) + " mA";
-        String statusStr = s.isCharging ? mContext.getString(R.string.power_insight_notif_charging)
-                                     : mContext.getString(R.string.power_insight_notif_discharging);
+        String statusStr = s.isCharging ? loc().getString(R.string.power_insight_notif_charging)
+                                     : loc().getString(R.string.power_insight_notif_discharging);
 
-        String title = s.level + "% • " + statusStr + " • " + currentStr + " • " + String.format(Locale.US, "%.1f", s.temp / 10f) + "°C";
+        Locale lc = locLocale();
+        String title = s.level + "% • " + statusStr + " • " + currentStr + " • " + String.format(lc, "%.1f", s.temp / 10f) + "°C";
 
         StringBuilder content = new StringBuilder();
-        content.append(mContext.getString(R.string.power_insight_notif_active, String.format(Locale.US, "%.1f", s.activeDrainRate))).append(" • ");
-        content.append(mContext.getString(R.string.power_insight_notif_idle, String.format(Locale.US, "%.1f", s.idleDrainRate))).append("\n");
+        content.append(loc().getString(R.string.power_insight_notif_active, String.format(lc, "%.1f", s.activeDrainRate))).append(" • ");
+        content.append(loc().getString(R.string.power_insight_notif_idle, String.format(lc, "%.1f", s.idleDrainRate))).append("\n");
 
-        content.append(mContext.getString(R.string.power_insight_notif_screen_on, formatDuration(s.screenOnTime), String.valueOf(s.batteryDrainScreenOn))).append("\n");
-        content.append(mContext.getString(R.string.power_insight_notif_screen_off, formatDuration(s.screenOffTime), String.valueOf(s.batteryDrainScreenOff))).append("\n");
+        content.append(loc().getString(R.string.power_insight_notif_screen_on, formatDuration(s.screenOnTime), String.valueOf(s.batteryDrainScreenOn))).append("\n");
+        content.append(loc().getString(R.string.power_insight_notif_screen_off, formatDuration(s.screenOffTime), String.valueOf(s.batteryDrainScreenOff))).append("\n");
 
         float totalOff = Math.max(1, s.screenOffTime);
-        content.append(mContext.getString(R.string.power_insight_notif_awake, formatDuration(s.awakeTime), String.format(Locale.US, "%.1f", s.awakeTime * 100f / totalOff))).append("\n");
-        content.append(mContext.getString(R.string.power_insight_notif_deep_sleep, formatDuration(s.deepSleepTime), String.format(Locale.US, "%.1f", s.deepSleepTime * 100f / totalOff)));
+        content.append(loc().getString(R.string.power_insight_notif_awake, formatDuration(s.awakeTime), String.format(lc, "%.1f", s.awakeTime * 100f / totalOff))).append("\n");
+        content.append(loc().getString(R.string.power_insight_notif_deep_sleep, formatDuration(s.deepSleepTime), String.format(lc, "%.1f", s.deepSleepTime * 100f / totalOff)));
 
         return new Notification.Builder(mContext, CHANNEL_INSIGHT)
             .setContentTitle(title)
@@ -827,11 +859,35 @@ public final class PowerInsightEngine {
         }
     }
 
+    /**
+     * Ponowne wystawienie powiadomienia: po starcie uslugi przed odblokowaniem (jezyk z ustawien Franken Flashera
+     * dostepny dopiero po odblokowaniu) i po zmianie jezyka na ekranie PowerInsight.
+     */
+    public void refreshNotification() {
+        mHandler.post(() -> {
+            NotificationManager nm = getNotificationManager();
+            if (nm == null || !ensureChannels(nm)) return;
+            try {
+                if (isEnabled() && isNotificationEnabled()) {
+                    nm.notify(NOTIF_ID, buildInsightNotification());
+                    mRichPosted = true;
+                } else if (mServiceRunning) {
+                    nm.notify(NOTIF_ID, buildNotification());
+                    mRichPosted = false;
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "notification refresh failed", t);
+            }
+        });
+    }
+
     private String formatDuration(long ms) {
         long s = ms / 1000;
         long m = s / 60;
         long h = m / 60;
-        return h > 0 ? String.format(Locale.US, "%dh %dm", h, m % 60) : String.format(Locale.US, "%dm %ds", m, s % 60);
+        boolean pl = "pl".equals(mLocLang);
+        return h > 0 ? String.format(Locale.US, pl ? "%d h %d min" : "%dh %dm", h, m % 60)
+                : String.format(Locale.US, pl ? "%d min %d s" : "%dm %ds", m, s % 60);
     }
 
     // ------------------------------------------------------------------ odczyty
@@ -908,8 +964,8 @@ public final class PowerInsightEngine {
 
     private void checkBatteryAlarms(int level) {
         if (level == 100 && isFullChargeAlarmEnabled() && !mFullChargeAlarmTriggered) {
-            sendAlarmNotification(mContext.getString(R.string.power_insight_alarm_full_title),
-                    mContext.getString(R.string.power_insight_alarm_full_text));
+            sendAlarmNotification(loc().getString(R.string.power_insight_alarm_full_title),
+                    loc().getString(R.string.power_insight_alarm_full_text));
             mFullChargeAlarmTriggered = true;
             return;
         } else if (level < 100) {
@@ -950,9 +1006,9 @@ public final class PowerInsightEngine {
         }
 
         if (shouldNotify) {
-            String title = level <= low ? mContext.getString(R.string.power_insight_alarm_low_title)
-                    : mContext.getString(R.string.power_insight_alarm_level_title);
-            String text = mContext.getString(R.string.power_insight_alarm_level_text, level);
+            String title = level <= low ? loc().getString(R.string.power_insight_alarm_low_title)
+                    : loc().getString(R.string.power_insight_alarm_level_title);
+            String text = loc().getString(R.string.power_insight_alarm_level_text, level);
             sendAlarmNotification(title, text);
             mLastAlarmNotifiedLevel = level;
             mLastAlarmNotifiedTime = now;
