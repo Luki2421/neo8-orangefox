@@ -99,6 +99,7 @@ public final class PowerInsightEngine {
     private static final String KEY_FULL_CHARGE_ALARM_ENABLED = "power_insight_full_charge_alarm_enabled";
     private static final String KEY_BATTERY_ALARM_SOUND = "power_insight_battery_alarm_sound";
     private static final String KEY_BATTERY_ALARM_VIBRATE = "power_insight_battery_alarm_vibrate";
+    private static final String KEY_UNIT_WATTS = "power_insight_unit_watts";
     private static final String KEY_BOOT_COUNT = "power_insight_boot_count";
     private static final int DEFAULT_MONITOR_INTERVAL = 10000;
     private static final int STATS_VERSION = 2;
@@ -187,6 +188,11 @@ public final class PowerInsightEngine {
     private int mMaxCurrent = Integer.MIN_VALUE;
     private long mTotalCurrent = 0;
     private int mSampleCount = 0;
+    // Franken: moc [mW] liczona jak prad
+    private int mMinPowerMw = Integer.MAX_VALUE;
+    private int mMaxPowerMw = Integer.MIN_VALUE;
+    private long mTotalPowerMw = 0;
+    private int mPowerCount = 0;
 
     private int mLastAlarmNotifiedLevel = -1;
     private long mLastAlarmNotifiedTime = 0;
@@ -635,6 +641,19 @@ public final class PowerInsightEngine {
         stats.maxCurrent = mMaxCurrent == Integer.MIN_VALUE ? 0 : mMaxCurrent;
         stats.avgCurrent = mSampleCount > 0 ? (int) (mTotalCurrent / mSampleCount) : 0;
         stats.powerWatts = (Math.abs(stats.currentNow) * stats.voltage) / 1000000f;
+
+        // Franken: moc z tej samej chwili co prad (napiecie spada przy obciazeniu, wiec nie prad x srednie napiecie)
+        if (current != 0 && stats.voltage > 0) {
+            int mw = Math.round(current * (float) stats.voltage / 1000f);
+            if (mw < mMinPowerMw) mMinPowerMw = mw;
+            if (mw > mMaxPowerMw) mMaxPowerMw = mw;
+            mTotalPowerMw += mw;
+            mPowerCount++;
+        }
+        stats.minPowerMw = mMinPowerMw == Integer.MAX_VALUE ? 0 : mMinPowerMw;
+        stats.maxPowerMw = mMaxPowerMw == Integer.MIN_VALUE ? 0 : mMaxPowerMw;
+        stats.avgPowerMw = mPowerCount > 0 ? (int) (mTotalPowerMw / mPowerCount) : 0;
+        stats.isUnitWatts = isUnitWatts();
     }
 
     private void updateRealtimeMetrics(Intent batteryIntent) {
@@ -653,7 +672,7 @@ public final class PowerInsightEngine {
             long wallNow = System.currentTimeMillis();
             if (wallNow - mLastFlowSampleTime >= FLOW_SAMPLE_INTERVAL_MS) {
                 fillStats(mCurrentStats);
-                addFlowSample(new PowerInsightFlowSample(wallNow, mCurrentStats.currentNow, mIsCharging));
+                addFlowSample(new PowerInsightFlowSample(wallNow, mCurrentStats.currentNow, mIsCharging, mCurrentStats.voltage));
                 mLastFlowSampleTime = wallNow;
                 updateHistoryBuckets(wallNow);
 
@@ -816,7 +835,9 @@ public final class PowerInsightEngine {
                                      : loc().getString(R.string.power_insight_notif_discharging);
 
         Locale lc = locLocale();
-        String title = s.level + "% • " + statusStr + " • " + currentStr + " • " + String.format(lc, "%.1f", s.temp / 10f) + "°C";
+        // Franken: moc obok pradu; w tytule jednostka wybrana na ekranie PowerInsight
+        String powerStr = String.format(lc, "%.2f W", s.powerWatts);
+        String title = s.level + "% • " + statusStr + " • " + (isUnitWatts() ? powerStr : currentStr) + " • " + String.format(lc, "%.1f", s.temp / 10f) + "°C";
 
         StringBuilder content = new StringBuilder();
         content.append(loc().getString(R.string.power_insight_notif_active, String.format(lc, "%.1f", s.activeDrainRate))).append(" • ");
@@ -831,7 +852,7 @@ public final class PowerInsightEngine {
 
         return new Notification.Builder(mContext, CHANNEL_INSIGHT)
             .setContentTitle(title)
-            .setContentText(s.level + "% • " + currentStr)
+            .setContentText(s.level + "% • " + currentStr + " • " + powerStr)
             .setStyle(new Notification.BigTextStyle().bigText(content.toString()))
             .setSmallIcon(R.drawable.ic_power_insight_notify)
             .setContentIntent(openScreenIntent())
@@ -1085,6 +1106,13 @@ public final class PowerInsightEngine {
     public void setResetOnReboot(boolean enabled) { mPrefs.edit().putBoolean(KEY_RESET_ON_REBOOT, enabled).apply(); }
 
     public int getMonitorInterval() { return mPrefs.getInt(KEY_MONITOR_INTERVAL, DEFAULT_MONITOR_INTERVAL); }
+
+    /** Franken: moc w watach zamiast pradu w miliamperach (wykres, srednia, minimum, maksimum, tytul powiadomienia). */
+    public boolean isUnitWatts() { return mPrefs.getBoolean(KEY_UNIT_WATTS, false); }
+    public void setUnitWatts(boolean watts) {
+        mPrefs.edit().putBoolean(KEY_UNIT_WATTS, watts).apply();
+        mHandler.post(this::updateNotification);
+    }
     public void setMonitorInterval(int intervalMs) {
         mPrefs.edit().putInt(KEY_MONITOR_INTERVAL, intervalMs).apply();
         mHandler.removeMessages(MSG_MONITOR);
@@ -1275,6 +1303,10 @@ public final class PowerInsightEngine {
         mMaxCurrent = Integer.MIN_VALUE;
         mTotalCurrent = 0;
         mSampleCount = 0;
+        mMinPowerMw = Integer.MAX_VALUE;
+        mMaxPowerMw = Integer.MIN_VALUE;
+        mTotalPowerMw = 0;
+        mPowerCount = 0;
         mLastDiskSaveTime = System.currentTimeMillis();
         saveStats();
         if (isNotificationEnabled()) updateNotification();
@@ -1379,7 +1411,8 @@ public final class PowerInsightEngine {
                         addFlowSample(new PowerInsightFlowSample(
                                 parseLongAttr(parser, "t", 0L),
                                 parseIntAttr(parser, "c", 0),
-                                "1".equals(parser.getAttributeValue(null, "ch"))));
+                                "1".equals(parser.getAttributeValue(null, "ch")),
+                                parseIntAttr(parser, "mv", 0)));
                     } else if ("history-bucket".equals(tag)) {
                         PowerInsightHistoryBucket b = new PowerInsightHistoryBucket(
                                 parseIntAttr(parser, "h", 0));
@@ -1465,6 +1498,7 @@ public final class PowerInsightEngine {
                     s.attribute(null, "t", String.valueOf(f.timestamp));
                     s.attribute(null, "c", String.valueOf(f.current));
                     s.attribute(null, "ch", f.isCharging ? "1" : "0");
+                    if (f.voltage > 0) s.attribute(null, "mv", String.valueOf(f.voltage));
                     s.endTag(null, "flow-sample");
                 }
             }

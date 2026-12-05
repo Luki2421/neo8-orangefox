@@ -12,8 +12,15 @@ public class PowerInsightFlowSample implements Cloneable {
     public long timestamp;
     public int current;
     public boolean isCharging;
+    /** Franken: napiecie przy probce [mV] - wykres w watach; 0 = probka sprzed 2.9.3. */
+    public int voltage;
 
     public PowerInsightFlowSample() {}
+
+    public PowerInsightFlowSample(long timestamp, int current, boolean isCharging, int voltage) {
+        this(timestamp, current, isCharging);
+        this.voltage = voltage;
+    }
 
     public PowerInsightFlowSample(long timestamp, int current, boolean isCharging) {
         this.timestamp = timestamp;

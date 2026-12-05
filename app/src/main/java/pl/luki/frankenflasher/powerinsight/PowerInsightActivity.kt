@@ -262,6 +262,7 @@ fun PowerInsightRoot(viewModel: PowerInsightViewModel = viewModel()) {
                             state = state,
                             onOpenHealth = { showHealthDialog = true },
                             onOpenSession = { showSessionDetails = true },
+                            onToggleUnit = { viewModel.setUnitWatts(!state.config.unitWatts) },
                         )
                         PowerInsightTab.History -> HistoryScreen(state.history)
                         PowerInsightTab.Apps -> AppsScreen(

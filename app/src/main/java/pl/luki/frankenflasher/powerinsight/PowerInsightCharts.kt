@@ -17,6 +17,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,6 +66,12 @@ fun PowerFlowChart(
     maxCurrent: Int,
     live: Boolean,
     modifier: Modifier = Modifier,
+    // Franken: moc w watach (przelacznik w Ustawieniach albo dotkniecie duzej wartosci)
+    unitWatts: Boolean = false,
+    avgPowerMw: Int = 0,
+    minPowerMw: Int = 0,
+    maxPowerMw: Int = 0,
+    onToggleUnit: () -> Unit = {},
 ) {
     val accent = if (charging) accents.charge else accents.drain
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
@@ -76,14 +83,18 @@ fun PowerFlowChart(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.Top,
         ) {
-            Column(Modifier.weight(1f)) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .clickable(onClick = onToggleUnit),
+            ) {
                 Text(
-                    text = formatMilliamps(abs(currentNow)),
+                    text = if (unitWatts) formatWatts(powerWatts) else formatMilliamps(abs(currentNow)),
                     style = PowerInsightType.displayMetric,
                     color = accent,
                 )
                 Text(
-                    text = "${formatWatts(powerWatts)} · ${voltage} mV",
+                    text = "${if (unitWatts) formatMilliamps(abs(currentNow)) else formatWatts(powerWatts)} · ${voltage} mV",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -122,6 +133,8 @@ fun PowerFlowChart(
                 avgCurrent = avgCurrent,
                 minCurrent = minCurrent,
                 maxCurrent = maxCurrent,
+                unitWatts = unitWatts,
+                voltageNow = voltage,
             )
         }
 
@@ -134,19 +147,19 @@ fun PowerFlowChart(
         ) {
             MiniStat(
                 label = stringResource(R.string.power_insight_stat_average),
-                value = formatMilliamps(abs(avgCurrent)),
+                value = if (unitWatts) formatWatts(avgPowerMw / 1000f) else formatMilliamps(abs(avgCurrent)),
                 modifier = Modifier.weight(1f),
             )
             VerticalDivider(Modifier.height(28.dp), color = dividerColor)
             MiniStat(
                 label = stringResource(R.string.power_insight_stat_minimum),
-                value = formatMilliamps(abs(minCurrent)),
+                value = if (unitWatts) formatWatts(minPowerMw / 1000f) else formatMilliamps(abs(minCurrent)),
                 modifier = Modifier.weight(1f),
             )
             VerticalDivider(Modifier.height(28.dp), color = dividerColor)
             MiniStat(
                 label = stringResource(R.string.power_insight_stat_maximum),
-                value = formatMilliamps(abs(maxCurrent)),
+                value = if (unitWatts) formatWatts(maxPowerMw / 1000f) else formatMilliamps(abs(maxCurrent)),
                 modifier = Modifier.weight(1f),
             )
         }
@@ -163,10 +176,17 @@ private fun FlowTrace(
     avgCurrent: Int,
     minCurrent: Int,
     maxCurrent: Int,
+    unitWatts: Boolean = false,
+    voltageNow: Int = 0,
 ) {
-    val magnitudes = remember(samples) { samples.map { abs(it.current).toFloat() } }
+    // Franken: w watach |prad| x napiecie probki (probki sprzed 2.9.3 bez napiecia - biezace napiecie) [mW]
+    val magnitudes = remember(samples, unitWatts) {
+        samples.map { s ->
+            if (unitWatts) abs(s.current) * (if (s.voltage > 0) s.voltage else voltageNow) / 1000f else abs(s.current).toFloat()
+        }
+    }
     val peak = remember(magnitudes) {
-        (magnitudes.maxOrNull() ?: 0f).coerceAtLeast(100f) * 1.12f
+        (magnitudes.maxOrNull() ?: 0f).coerceAtLeast(if (unitWatts) 500f else 100f) * 1.12f
     }
 
     val reveal = remember(charging) { Animatable(0f) }
@@ -285,7 +305,7 @@ private fun FlowTrace(
             }
 
             Text(
-                text = formatMilliamps(peak.roundToInt()),
+                text = if (unitWatts) formatWatts(peak / 1000f) else formatMilliamps(peak.roundToInt()),
                 modifier = Modifier.align(Alignment.TopEnd),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

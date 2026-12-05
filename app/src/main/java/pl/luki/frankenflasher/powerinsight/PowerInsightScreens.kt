@@ -53,6 +53,7 @@ fun RealtimeScreen(
     onOpenHealth: () -> Unit,
     onOpenSession: () -> Unit,
     modifier: Modifier = Modifier,
+    onToggleUnit: () -> Unit = {},
 ) {
     val stats = state.stats
     val charging = stats.isCharging
@@ -104,6 +105,11 @@ fun RealtimeScreen(
                         minCurrent = stats.minCurrent,
                         maxCurrent = stats.maxCurrent,
                         live = live && showCharging == charging,
+                        unitWatts = state.config.unitWatts,
+                        avgPowerMw = stats.avgPowerMw,
+                        minPowerMw = stats.minPowerMw,
+                        maxPowerMw = stats.maxPowerMw,
+                        onToggleUnit = onToggleUnit,
                     )
                 }
             }

@@ -47,6 +47,8 @@ data class PowerInsightConfig(
     val alarmSound: String? = null,
     val alarmVibrate: Boolean = false,
     val fullChargeAlarmEnabled: Boolean = false,
+    /** Franken: moc w watach zamiast pradu w mA. */
+    val unitWatts: Boolean = false,
 )
 
 @Immutable
@@ -157,6 +159,7 @@ class PowerInsightViewModel(app: Application) : AndroidViewModel(app) {
         alarmSound = batteryAlarmSound,
         alarmVibrate = isBatteryAlarmVibrate,
         fullChargeAlarmEnabled = isFullChargeAlarmEnabled,
+        unitWatts = isUnitWatts,
     )
 
     private fun commit(
@@ -193,6 +196,11 @@ class PowerInsightViewModel(app: Application) : AndroidViewModel(app) {
     fun setNotificationEnabled(value: Boolean) = commit(
         { it.copy(notificationEnabled = value) },
         { it.setNotificationEnabled(value) },
+    )
+
+    fun setUnitWatts(value: Boolean) = commit(
+        { it.copy(unitWatts = value) },
+        { it.setUnitWatts(value) },
     )
 
     fun setMonitorInterval(value: Int) = commit(

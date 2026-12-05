@@ -35,6 +35,12 @@ public class PowerInsightStats implements Cloneable {
     public int maxCurrent;
     public int avgCurrent;
     public float powerWatts;
+    /** Franken: moc jak prad - minimum, maksimum i srednia [mW] (|prad| x napiecie z tej samej chwili). */
+    public int minPowerMw;
+    public int maxPowerMw;
+    public int avgPowerMw;
+    /** Franken: ekran i powiadomienie w watach zamiast miliamperow. */
+    public boolean isUnitWatts;
     
     // Settings state
     public boolean isNotificationEnabled;

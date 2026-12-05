@@ -146,6 +146,8 @@
     <string name="power_insight_alarm_low_title">Niski poziom baterii</string>
     <string name="power_insight_alarm_level_title">Alarm poziomu baterii</string>
     <string name="power_insight_alarm_level_text">Bateria osiągnęła %1$d%%</string>
+    <string name="power_insight_unit_watts">Moc w watach</string>
+    <string name="power_insight_unit_watts_summary">Wykres, średnia, minimum i maksimum w W zamiast mA (albo dotknij dużej wartości)</string>
     <string name="power_insight_channel_insight">PowerInsight</string>
     <string name="power_insight_channel_alarm">Alarmy PowerInsight</string>
     <string name="power_insight_health_good">Dobra</string>

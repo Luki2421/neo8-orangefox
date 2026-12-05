@@ -84,6 +84,12 @@ fun PowerInsightConfigScreen(
     ) {
         item(key = "general") {
             SettingsGroup(title = stringResource(R.string.power_insight_group_general)) {
+                toggle(
+                    title = stringResource(R.string.power_insight_unit_watts),
+                    summary = stringResource(R.string.power_insight_unit_watts_summary),
+                    checked = config.unitWatts,
+                    onToggle = viewModel::setUnitWatts,
+                )
                 action(
                     title = stringResource(R.string.power_insight_notif_interval),
                     summary = stringResource(

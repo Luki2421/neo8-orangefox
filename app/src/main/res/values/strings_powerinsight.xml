@@ -146,6 +146,8 @@
     <string name="power_insight_alarm_low_title">Low battery alarm</string>
     <string name="power_insight_alarm_level_title">Battery level alert</string>
     <string name="power_insight_alarm_level_text">Battery reached %1$d%%</string>
+    <string name="power_insight_unit_watts">Power in watts</string>
+    <string name="power_insight_unit_watts_summary">Chart, average, minimum and maximum in W instead of mA (or tap the big value)</string>
     <string name="power_insight_channel_insight">PowerInsight</string>
     <string name="power_insight_channel_alarm">PowerInsight alarms</string>
     <!-- stan baterii z ACTION_BATTERY_CHANGED (EXTRA_HEALTH) -->
