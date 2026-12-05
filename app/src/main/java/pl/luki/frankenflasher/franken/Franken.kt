@@ -178,8 +178,13 @@ class Franken(
                     "double tap to wake: Oplus touch panel (IOplusTouch) - the gesture is enabled by the embedded Franken Flasher, which is off - skipped (double tap will not wake the screen)",
                     "двойное касание для пробуждения: сенсорная панель Oplus (IOplusTouch) - жест включает встроенный Franken Flasher, а эта опция выключена - пропускаю (двойное касание не будет будить экран)"))
             }
-            checkSepolicy(chosen, outSys, donorImgs, features)
+            // Dolby dawcy (vendor/sony/dolby w Evolution X): usluga i efekt w vendorze dawcy, ktorego miks nie bierze
+            val port = try { planDonorDolby(chosen, donorImgs) } catch (e: Exception) {
+                log(tr("Dolby: nie sprawdzono vendora dawcy (${e.message}) - pomijam", "Dolby: donor vendor not checked (${e.message}) - skipped", "Dolby: vendor донора не проверен (${e.message}) - пропущено")); null
+            }
+            checkSepolicy(chosen, outSys, donorImgs, features, port)
             checkContexts(chosen, outSys)
+            if (port != null) portDonorHal(chosen, outSys, port)
             fixAudioVolumes(chosen, outSys)
             addDonorVendorProps(chosen, donorImgs, outSys)
             fixPrivappPermissions(chosen, donorImgs, outSys)
@@ -484,7 +489,8 @@ class Franken(
      *  - inny blad rozwiazywania nazw -> przerwanie (system by nie wstal)
      * Gdy secilc nie da sie uruchomic - sprawdzenie przyblizone (tylko wersjonowane nazwy).
      */
-    private fun checkSepolicy(chosen: MutableMap<String, File>, outSys: File, donorImgs: Map<String, File> = emptyMap(), features: Set<String> = emptySet()) {
+    private fun checkSepolicy(chosen: MutableMap<String, File>, outSys: File, donorImgs: Map<String, File> = emptyMap(), features: Set<String> = emptySet(),
+                              port: HalPort? = null) {
         step(tr("SELinux: kompilacja polityki (dawca + vendor bazy)", "SELinux: compiling policy (donor + base vendor)", "SELinux: компиляция политики (донор + vendor базы)"))
         val tSel = System.currentTimeMillis()
         fun cat(n: String, vararg paths: String): ByteArray? {
@@ -583,19 +589,55 @@ class Franken(
             halRules += ok; halSets += h; halAll[h] = all
         }
         val halDoms = halSets.map { it.domain }
+        // usluga HAL przenoszona z vendora dawcy (Dolby) - jej typy i reguly z vendor_sepolicy.cil dawcy
+        val portRes = port?.let { pt ->
+            try {
+                val dCil = listOfNotNull(donorImgs["vendor"], donorImgs["odm"]).mapNotNull { img ->
+                    val n = if (img == donorImgs["vendor"]) "vendor" else "odm"
+                    try { imgCat(img, "etc/selinux/${n}_sepolicy.cil")?.let { String(it) } } catch (_: Exception) { null }
+                }.joinToString("\n")
+                val dVer = donorImgs["vendor"]?.let { try { imgCat(it, "etc/selinux/plat_sepolicy_vers.txt")?.let { b -> String(b).trim() } } catch (_: Exception) { null } }
+                if (dCil.isBlank()) null
+                else CilHal.build(dCil, dVer, pt.seeds, declared + extra, texts.values.flatMapTo(HashSet()) { t -> CIL_TYPE.groups(t) },
+                    CilApps.classPerms(texts.getValue("plat_sepolicy.cil")))
+            } catch (e: Exception) {
+                log(tr("SELinux: ${pt.name} - nie odczytano regul dawcy (${e.message})", "SELinux: ${pt.name} - donor rules not read (${e.message})", "SELinux: ${pt.name} - правила донора не прочитаны (${e.message})")); null
+            }
+        }
+        val portRules = portRes?.rules.orEmpty().toMutableList()
+        var portFallback: String? = null
         if (halSets.any { s -> s.rules.any { PRIV_APP in it } })
             log(tr("SELinux: domeny aplikacji uprzywilejowanych dawcy (seapp_contexts): ${privApps.joinToString()} - reguly dla wbudowanego Franken Flashera dla kazdej",
                 "SELinux: donor privileged app domains (seapp_contexts): ${privApps.joinToString()} - rules for the embedded Franken Flasher for each",
                 "SELinux: домены привилегированных приложений донора (seapp_contexts): ${privApps.joinToString()} - правила для встроенного Franken Flasher для каждого"))
         val prepT = mmss(System.currentTimeMillis() - tSel)
-        log(tr("SELinux: reguly przygotowane (aplikacje dawcy: ${appRules.size}, HAL-e bazy: ${halRules.size}) - $prepT",
-            "SELinux: rules prepared (donor apps: ${appRules.size}, base HALs: ${halRules.size}) - $prepT",
-            "SELinux: правила подготовлены (приложения донора: ${appRules.size}, HAL базы: ${halRules.size}) - $prepT"))
+        log(tr("SELinux: reguly przygotowane (aplikacje dawcy: ${appRules.size}, HAL-e bazy: ${halRules.size}${if (port != null) ", ${port.name} z dawcy: ${portRules.size}" else ""}) - $prepT",
+            "SELinux: rules prepared (donor apps: ${appRules.size}, base HALs: ${halRules.size}${if (port != null) ", ${port.name} from donor: ${portRules.size}" else ""}) - $prepT",
+            "SELinux: правила подготовлены (приложения донора: ${appRules.size}, HAL базы: ${halRules.size}${if (port != null) ", ${port.name} от донора: ${portRules.size}" else ""}) - $prepT"))
         val vendBase = String(vend).trimEnd() + "\n"
         val vendLines = vendBase.count { it == '\n' }
-        fun vendWithApp(): ByteArray = if (appRules.isEmpty() && halRules.isEmpty()) vend else (vendBase +
-            (if (halRules.isEmpty()) "" else "; Franken: HAL-e bazy pod systemem AOSP (${halDoms.joinToString()})\n" + halRules.joinToString("\n") + "\n") +
-            (if (appRules.isEmpty()) "" else "; Franken: reguly vendora dla aplikacji dawcy (${app?.domains?.keys?.joinToString()})\n" + appRules.joinToString("\n") + "\n")).toByteArray()
+        // numer (od 1) pierwszej reguly kazdego dopisanego bloku w ostatnio zapisanym pliku (-1 = brak bloku)
+        var halFirst = -1
+        var appFirst = -1
+        var portFirst = -1
+        fun vendWithApp(): ByteArray {
+            halFirst = -1; appFirst = -1; portFirst = -1
+            if (appRules.isEmpty() && halRules.isEmpty() && portRules.isEmpty()) return vend
+            val sb = StringBuilder(vendBase)
+            var next = vendLines + 1
+            fun block(header: String, rules: List<String>): Int {
+                if (rules.isEmpty()) return -1
+                sb.append(header).append('\n'); next++
+                val first = next
+                rules.forEach { sb.append(it).append('\n') }
+                next += rules.size
+                return first
+            }
+            halFirst = block("; Franken: HAL-e bazy pod systemem AOSP (${halDoms.joinToString()})", halRules)
+            appFirst = block("; Franken: reguly vendora dla aplikacji dawcy (${app?.domains?.keys?.joinToString()})", appRules)
+            portFirst = block("; Franken: ${port?.name} z vendora dawcy (${portRes?.domain})", portRules)
+            return sb.toString().toByteArray()
+        }
         var appDropped = 0
         var appFallback: String? = null
         var halDropped = 0
@@ -617,14 +659,16 @@ class Franken(
                 log(tr("SELinux: secilc runda $n: ${if (err == null) "OK" else "blad"} - $rT", "SELinux: secilc round $n: ${if (err == null) "OK" else "error"} - $rT", "SELinux: secilc проход $n: ${if (err == null) "OK" else "ошибка"} - $rT"))
                 if (err == null) { verdict = null; break }
                 rounds++
-                if (appRules.isNotEmpty() || halRules.isNotEmpty()) {
-                    // blad w dopisanych regulach (HAL-e bazy, potem aplikacje) -> ta regula wylatuje
-                    val h = halRules.size
-                    val halFirst = vendLines + 2
-                    val appFirst = vendLines + 2 + (if (h > 0) h + 1 else 0)
+                if (appRules.isNotEmpty() || halRules.isNotEmpty() || portRules.isNotEmpty()) {
+                    // blad w dopisanych regulach (HAL-e bazy, aplikacje) -> ta regula wylatuje; w przenoszonej usludze -> cala
                     val lines = Regex("""vendor_sepolicy\.cil:(\d+)""").groups(err).map { it.toInt() }
-                    val badHal = lines.map { it - halFirst }.filter { it in 0 until h }.toSortedSet()
-                    val bad = lines.map { it - appFirst }.filter { it in appRules.indices }.toSortedSet()
+                    if (portFirst > 0 && lines.any { it - portFirst in portRules.indices } && rounds <= 60) {
+                        portFallback = err.lines().firstOrNull { it.isNotBlank() }
+                        portRules.clear()
+                        continue
+                    }
+                    val badHal = if (halFirst < 0) sortedSetOf<Int>() else lines.map { it - halFirst }.filter { it in halRules.indices }.toSortedSet()
+                    val bad = if (appFirst < 0) sortedSetOf<Int>() else lines.map { it - appFirst }.filter { it in appRules.indices }.toSortedSet()
                     if ((bad.isNotEmpty() || badHal.isNotEmpty()) && appDropped + halDropped < 25 && rounds <= 60) {
                         bad.reversed().forEach { appRules.removeAt(it); appDropped++ }
                         badHal.reversed().forEach { halRules.removeAt(it); halDropped++ }
@@ -636,6 +680,12 @@ class Franken(
                 val stmt = src?.useLines { s -> s.drop(m!!.groupValues[2].toInt() - 1).firstOrNull() }?.trim()
                 val cand = stmt?.let { s -> Regex("""[A-Za-z0-9_]+""").values(s).filter { it.endsWith(suffix) }.toSet() + typeTokens(s) }.orEmpty()
                 val missing = cand.filter { it !in declared && it !in extra }.toSet()
+                if ((missing.isEmpty() || rounds > 40) && portRules.isNotEmpty() && rounds <= 62) {
+                    // nie wiadomo, ktora regula - najpierw wylatuje przenoszona usluga (najnowsze reguly)
+                    portFallback = err.lines().firstOrNull { it.isNotBlank() }
+                    portRules.clear()
+                    continue
+                }
                 if ((missing.isEmpty() || rounds > 40) && appRules.isNotEmpty() && rounds <= 62) {
                     // nie wiadomo, ktora regula - najpierw zostaja tylko podstawowe, potem zadne
                     appFallback = err.lines().firstOrNull { it.isNotBlank() }
@@ -714,20 +764,34 @@ class Franken(
                 "SELinux: HAL базы под системой AOSP: ${halDoms.joinToString()} - правила НЕ добавлены (${if (!compiled) "нет secilc - проверить нельзя" else "не компилируются${halFallback?.let { ": $it" } ?: ""}"}) - " +
                     halSets.joinToString { it.nameEn } + " не будут работать без режима permissive"))
         }
-        if (extra.isNotEmpty() || appOk || halOk) {
+        val portOk = compiled && verdict == null && portRules.isNotEmpty()
+        if (port != null) {
+            port.policyOk = portOk
+            if (portOk) log(tr("SELinux: ${port.name} z vendora dawcy - dopisano ${portRules.size} regul do vendor_sepolicy.cil (domena ${portRes?.domain}, " +
+                    "nowe typy i atrybuty: ${portRes?.own?.filter { it !in declared }?.joinToString()}; z dawcy: ${portRes?.fromDonor}, odrzucone: ${portRes?.rejected})",
+                "SELinux: ${port.name} from donor vendor - added ${portRules.size} rules to vendor_sepolicy.cil (domain ${portRes?.domain}, " +
+                    "new types and attributes: ${portRes?.own?.filter { it !in declared }?.joinToString()}; from donor: ${portRes?.fromDonor}, rejected: ${portRes?.rejected})",
+                "SELinux: ${port.name} из vendor донора - добавлено ${portRules.size} правил в vendor_sepolicy.cil (домен ${portRes?.domain}, " +
+                    "новые типы и атрибуты: ${portRes?.own?.filter { it !in declared }?.joinToString()}; от донора: ${portRes?.fromDonor}, отклонено: ${portRes?.rejected})"))
+            else log(tr("SELinux: ${port.name} z vendora dawcy - reguly NIE dopisane (${when { portRes == null -> "brak domeny uslugi w polityce dawcy"; !compiled -> "brak secilc - nie da sie sprawdzic"; else -> "nie kompiluja sie${portFallback?.let { ": $it" } ?: ""}" }}) - ${port.name} nie zostanie przeniesiony",
+                "SELinux: ${port.name} from donor vendor - rules NOT added (${when { portRes == null -> "service domain not found in donor policy"; !compiled -> "no secilc - cannot verify"; else -> "they do not compile${portFallback?.let { ": $it" } ?: ""}" }}) - ${port.name} will not be ported",
+                "SELinux: ${port.name} из vendor донора - правила НЕ добавлены (${when { portRes == null -> "домен службы не найден в политике донора"; !compiled -> "нет secilc - проверить нельзя"; else -> "не компилируются${portFallback?.let { ": $it" } ?: ""}" }}) - ${port.name} не будет перенесён"))
+        }
+        if (extra.isNotEmpty() || appOk || halOk || portOk) {
             val v = chosen.getValue("vendor")
             if (fsType(v) != "erofs") {
                 if (extra.isNotEmpty()) throw IOException(tr("SELinux: vendor bazy wymaga ${extra.size} atrybutow (${short(extra)}), ale nie jest EROFS - nie moge go poprawic. Przerywam.",
                     "SELinux: base vendor needs ${extra.size} attributes (${short(extra)}) but is not EROFS - cannot patch it. Stopping.",
                     "SELinux: vendor базы нужны атрибуты (${extra.size}: ${short(extra)}), но он не EROFS - исправить нельзя. Останавливаюсь."))
                 log(tr("SELinux: vendor bazy nie jest EROFS - reguly aplikacji dawcy i HAL-i bazy pominiete", "SELinux: base vendor is not EROFS - donor app and base HAL rules skipped", "SELinux: vendor базы не EROFS - правила для приложений донора и HAL базы пропущены"))
+                port?.policyOk = false
             } else {
                 phase(tr("SELinux: zapis vendor.img", "SELinux: writing vendor.img", "SELinux: запись vendor.img"))
                 val out = File(outSys, "vendor.img")
                 if (v.canonicalPath != out.canonicalPath) copyImage(v, out)
                 ErofsPatcher(out).use { p ->
                     if (extra.isNotEmpty()) p.putFile("etc/selinux/$PUB_CIL", pubWithExtra())
-                    if (appOk || halOk) p.putFile("etc/selinux/vendor_sepolicy.cil", vendWithApp())
+                    if (appOk || halOk || portOk) p.putFile("etc/selinux/vendor_sepolicy.cil", vendWithApp())
                     p.commit()
                 }
                 checkImage(out)
@@ -739,9 +803,9 @@ class Franken(
                     "SELinux: vendor - добавлено ${extra.size} пустых атрибутов в etc/selinux/$PUB_CIL: ${short(extra)} (имена из системы ColorOS, которых нет у донора - правила vendor для них ничего не делают)"))
             }
         }
-        if (compiled && verdict == null) log(tr("SELinux: OK - polityka kompiluje sie jak przy starcie ($secilcUsed, ${inputs.size} plikow${if (extra.isEmpty() && !appOk && !halOk) "" else ", z poprawka vendora"})",
-            "SELinux: OK - the policy compiles as at boot ($secilcUsed, ${inputs.size} files${if (extra.isEmpty() && !appOk && !halOk) "" else ", with the vendor fix"})",
-            "SELinux: OK - политика компилируется как при загрузке ($secilcUsed, ${inputs.size} файлов${if (extra.isEmpty() && !appOk && !halOk) "" else ", с исправлением vendor"})"))
+        if (compiled && verdict == null) log(tr("SELinux: OK - polityka kompiluje sie jak przy starcie ($secilcUsed, ${inputs.size} plikow${if (extra.isEmpty() && !appOk && !halOk && !portOk) "" else ", z poprawka vendora"})",
+            "SELinux: OK - the policy compiles as at boot ($secilcUsed, ${inputs.size} files${if (extra.isEmpty() && !appOk && !halOk && !portOk) "" else ", with the vendor fix"})",
+            "SELinux: OK - политика компилируется как при загрузке ($secilcUsed, ${inputs.size} файлов${if (extra.isEmpty() && !appOk && !halOk && !portOk) "" else ", с исправлением vendor"})"))
         if (!compiled) log(tr("SELinux: przyblizone - bez kompilacji nie da sie wykluczyc bootloopa", "SELinux: approximate - without compiling a bootloop cannot be ruled out", "SELinux: приблизительно - без компиляции бутлуп нельзя исключить"))
     }
 
@@ -1493,6 +1557,222 @@ ${auto ?: ""}</displayConfiguration>
         }
     }
 
+    // =====================================================================================
+    // Dolby z vendora dawcy AOSP
+    // =====================================================================================
+
+    /**
+     * Usluga HAL z vendora dawcy AOSP, ktorej vendor bazy nie ma. Dolby w Evolution X (vendor/sony/dolby): aplikacja
+     * org.lunaris.dolby jest w system_ext dawcy, ale usluga vendor.dolby.dms.service, efekty soundfx (DAP,
+     * poziomowanie glosnosci, gry), dax-default.xml, init, VINTF i reguly SELinux - w vendorze dawcy, ktorego miks nie
+     * bierze. Vendor ColorOS nie ma efektu o tym UUID: "EffectsFactoryHalAidl: UUID not found 9d4921da-..." ->
+     * AudioEffect -3 -> aplikacja (persistent, UID system) pada w kolko (RMX8899, Evolution X 12.4, 2026-12-05).
+     */
+    private class HalPort(
+        val name: String,
+        val files: LinkedHashMap<String, ByteArray>,   // sciezka w vendor -> zawartosc
+        val exec: String,
+        val execCtx: String,
+        val seeds: Set<String>,                        // typy z kontekstow dawcy
+        val fileCtx: List<String>,
+        val svcCtx: List<String>,
+        val effLibs: List<String>,                     // <library .../> z konfiguracji efektow dawcy
+        val effects: List<String>,                     // <effect .../>
+        val fromSystem: List<String>,                  // zaleznosci spoza vendora (system/LLNDK)
+        val vintfMade: Boolean,
+    ) { var policyOk = false }
+
+    private fun ctxLines(t: String) = t.lines().map { it.substringBefore('#').trim() }.filter { it.isNotEmpty() }
+
+    /** Plan przeniesienia Dolby (null = nie dotyczy albo sie nie da - powod w logu). */
+    private fun planDonorDolby(chosen: Map<String, File>, donorImgs: Map<String, File>): HalPort? {
+        val dv = donorImgs["vendor"] ?: return null
+        val bv = chosen["vendor"] ?: return null
+        val exec = "bin/hw/vendor.dolby.dms.service"
+        val execData = (try { imgCat(dv, exec) } catch (_: Exception) { null }) ?: return null
+        step(tr("Dolby z vendora dawcy", "Dolby from the donor vendor", "Dolby из vendor донора"))
+        fun skip(pl: String, en: String, ru: String): HalPort? { log(tr("Dolby: $pl - pomijam", "Dolby: $en - skipped", "Dolby: $ru - пропущено")); return null }
+        if (fsType(bv) != "erofs") return skip("vendor bazy nie jest EROFS", "base vendor is not EROFS", "vendor базы не EROFS")
+        if (imgList(bv, "bin/hw")?.contains("vendor.dolby.dms.service") == true) return skip("vendor bazy ma juz usluge Dolby", "base vendor already has the Dolby service", "в vendor базы уже есть служба Dolby")
+        val baseCfg = listOfNotNull(bv, chosen["odm"]).flatMap { img -> try { catAll(img, "audio_effects_config.xml").values } catch (_: Exception) { emptyList() } }
+        if (baseCfg.any { String(it).contains(DOLBY_DAP_UUID) }) return skip("baza ma juz efekt Dolby ($DOLBY_DAP_UUID)", "base already has the Dolby effect ($DOLBY_DAP_UUID)", "в базе уже есть эффект Dolby ($DOLBY_DAP_UUID)")
+
+        // konfiguracja efektow dawcy z Dolby
+        val cfgPaths = listOf("etc/audio_effects_config.xml", "etc/audio/audio_effects_config.xml") +
+            imgList(dv, "etc/audio").orEmpty().filter { it.startsWith("sku_") }.map { "etc/audio/$it/audio_effects_config.xml" }
+        val dCfg = cfgPaths.firstNotNullOfOrNull { pth -> (try { imgCat(dv, pth) } catch (_: Exception) { null })?.let { String(it) }?.takeIf { DOLBY_DAP_UUID in it } }
+            ?: return skip("brak efektu $DOLBY_DAP_UUID w konfiguracji efektow dawcy", "no $DOLBY_DAP_UUID effect in the donor effects config", "нет эффекта $DOLBY_DAP_UUID в конфигурации эффектов донора")
+        val cfg = dCfg.replace(Regex("""<!--[\s\S]*?-->"""), "")
+        val libs = Regex("""<library\s+name="([^"]+)"\s+path="([^"]+)"\s*/>""").findAll(cfg).map { it.groupValues[1] to it.groupValues[2] }.toList()
+        val effs = Regex("""<effect\s[^>]*/>""").findAll(cfg).map { it.value.replace(Regex("""\s+"""), " ") }.toList()
+        fun attr(tag: String, a: String) = Regex("""\b$a="([^"]+)"""").find(tag)?.groupValues?.get(1)
+        val baseFx = (imgList(bv, "lib64/soundfx").orEmpty() + chosen["odm"]?.let { imgList(it, "lib64/soundfx") }.orEmpty()).toSet()
+        val donorFx = imgList(dv, "lib64/soundfx").orEmpty().toSet()
+        val newLibs = libs.filter { (_, pth) -> pth in donorFx && pth !in baseFx }
+        val newNames = newLibs.map { it.first }.toSet()
+        val dapLib = effs.firstOrNull { attr(it, "uuid") == DOLBY_DAP_UUID }?.let { attr(it, "library") }
+        if (dapLib == null || dapLib !in newNames) return skip("efekt Dolby dawcy nie ma wlasnej biblioteki w soundfx", "the donor Dolby effect has no own soundfx library", "у эффекта Dolby донора нет своей библиотеки в soundfx")
+        val effects = effs.filter { attr(it, "library") in newNames }
+        val effLibs = newLibs.map { (n, pth) -> "<library name=\"$n\" path=\"$pth\"/>" }
+
+        val files = LinkedHashMap<String, ByteArray>()
+        files[exec] = execData
+        for ((_, pth) in newLibs) files["lib64/soundfx/$pth"] = (try { imgCat(dv, "lib64/soundfx/$pth") } catch (_: Exception) { null })
+            ?: return skip("nie odczytano lib64/soundfx/$pth z dawcy", "could not read lib64/soundfx/$pth from the donor", "не прочитан lib64/soundfx/$pth из донора")
+        // init: plik .rc z usluga
+        val baseRc = imgList(bv, "etc/init").orEmpty().toSet()
+        val rcs = imgList(dv, "etc/init").orEmpty().filter { it.endsWith(".rc") }.mapNotNull { n ->
+            (try { imgCat(dv, "etc/init/$n") } catch (_: Exception) { null })?.takeIf { String(it).contains("vendor.dolby.dms.service") }?.let { n to it }
+        }
+        if (rcs.isEmpty()) return skip("brak pliku init z vendor.dolby.dms.service w dawcy", "no init file with vendor.dolby.dms.service in the donor", "нет init-файла с vendor.dolby.dms.service у донора")
+        rcs.forEach { (n, d) -> files["etc/init/" + (if (n in baseRc) "franken_dolby_$n" else n)] = d }
+        // VINTF: fragment z vendor.dolby.dms albo blok <hal> wyciety z manifest.xml dawcy
+        var vintfMade = false
+        val frags = imgList(dv, "etc/vintf/manifest").orEmpty().filter { it.endsWith(".xml") }.mapNotNull { n ->
+            (try { imgCat(dv, "etc/vintf/manifest/$n") } catch (_: Exception) { null })?.takeIf { String(it).contains("vendor.dolby.dms") }?.let { n to it }
+        }
+        if (frags.isNotEmpty()) frags.forEach { (n, d) -> files["etc/vintf/manifest/$n"] = d }
+        else {
+            val man = (try { imgCat(dv, "etc/vintf/manifest.xml") } catch (_: Exception) { null })?.let { String(it) }
+            val at = man?.indexOf("vendor.dolby.dms") ?: -1
+            val st = if (at < 0) -1 else man!!.lastIndexOf("<hal", at)
+            val en = if (at < 0) -1 else man!!.indexOf("</hal>", at)
+            if (st < 0 || en < 0) return skip("brak vendor.dolby.dms w VINTF dawcy", "no vendor.dolby.dms in the donor VINTF", "нет vendor.dolby.dms в VINTF донора")
+            files["etc/vintf/manifest/franken-dolby-dms.xml"] = ("<manifest version=\"1.0\" type=\"device\">\n    " + man!!.substring(st, en + 6) + "\n</manifest>\n").toByteArray()
+            vintfMade = true
+        }
+        // etc/dolby (dax-default.xml)
+        for (n in imgList(dv, "etc/dolby").orEmpty()) {
+            (try { imgCat(dv, "etc/dolby/$n") } catch (_: Exception) { null })?.let { files["etc/dolby/$n"] = it }
+        }
+        // biblioteki, ktorych vendor/odm bazy nie maja - z vendora dawcy (z ich zaleznosciami)
+        val baseLibs = (imgList(bv, "lib64").orEmpty() + chosen["odm"]?.let { imgList(it, "lib64") }.orEmpty()).toHashSet()
+        val donorLibs = imgList(dv, "lib64").orEmpty().toHashSet()
+        val fromSystem = java.util.TreeSet<String>()
+        val queue = ArrayDeque(files.filterKeys { it == exec || it.startsWith("lib64/soundfx/") }.values)
+        val seen = HashSet<String>()
+        while (queue.isNotEmpty()) {
+            for (n in ElfDeps.needed(queue.removeFirst())) {
+                if (!seen.add(n) || n in baseLibs) continue
+                if (n in donorLibs) {
+                    val d = (try { imgCat(dv, "lib64/$n") } catch (_: Exception) { null }) ?: return skip("nie odczytano lib64/$n z dawcy", "could not read lib64/$n from the donor", "не прочитан lib64/$n из донора")
+                    files["lib64/$n"] = d; queue += d
+                } else fromSystem += n
+            }
+        }
+        // konteksty SELinux dawcy: plik wykonywalny, dane (/data/vendor/dolby), usluga
+        val dFc = (try { imgCat(dv, "etc/selinux/vendor_file_contexts") } catch (_: Exception) { null })?.let { String(it) }
+            ?: return skip("brak vendor_file_contexts dawcy", "no donor vendor_file_contexts", "нет vendor_file_contexts донора")
+        val dSc = (try { imgCat(dv, "etc/selinux/vendor_service_contexts") } catch (_: Exception) { null })?.let { String(it) }.orEmpty()
+        val ws = Regex("""\s+""")
+        val execLine = ctxLines(dFc).lastOrNull { l -> try { Regex(l.split(ws).first()).matches("/vendor/$exec") } catch (_: Exception) { false } }
+        val execCtx = execLine?.split(ws)?.last()
+        val execType = execCtx?.split(':')?.getOrNull(2)
+        if (execLine == null || execCtx == null || execType == null || execType == "vendor_file")
+            return skip("plik wykonywalny uslugi bez wlasnej etykiety w kontekstach dawcy", "the service binary has no own label in the donor contexts", "у исполняемого файла службы нет своей метки в контекстах донора")
+        val dataLines = ctxLines(dFc).filter { it.startsWith("/data/vendor/dolby") }
+        val svcLines = ctxLines(dSc).filter { it.startsWith("vendor.dolby.dms.") }
+        val seeds = (listOf(execType) + (dataLines + svcLines).mapNotNull { it.split(ws).last().split(':').getOrNull(2) }).toSet()
+        val size = files.values.sumOf { it.size } / 1024
+        log(tr("Dolby: vendor dawcy ma usluge i efekt Dolby, vendor bazy nie - plan: ${files.size} plikow ($size KB): ${files.keys.joinToString { it.substringAfterLast('/') }}; " +
+                "efekty: ${effects.mapNotNull { attr(it, "name") }.joinToString()}; z systemu: ${fromSystem.joinToString()}",
+            "Dolby: the donor vendor has the Dolby service and effect, the base vendor does not - plan: ${files.size} files ($size KB): ${files.keys.joinToString { it.substringAfterLast('/') }}; " +
+                "effects: ${effects.mapNotNull { attr(it, "name") }.joinToString()}; from system: ${fromSystem.joinToString()}",
+            "Dolby: в vendor донора есть служба и эффект Dolby, в vendor базы нет - план: ${files.size} файлов ($size КБ): ${files.keys.joinToString { it.substringAfterLast('/') }}; " +
+                "эффекты: ${effects.mapNotNull { attr(it, "name") }.joinToString()}; из system: ${fromSystem.joinToString()}"))
+        return HalPort("Dolby", files, exec, execCtx, seeds, listOf(execLine) + dataLines, svcLines, effLibs, effects, fromSystem.toList(), vintfMade)
+    }
+
+    /** Konfiguracja efektow z dopisanymi bibliotekami i efektami Dolby (null = bez zmian). */
+    private fun addDolbyEffects(xml: String, port: HalPort): String? {
+        if (DOLBY_DAP_UUID in xml) return null
+        val ei = xml.lastIndexOf("</effects>")
+        val li = xml.lastIndexOf("</libraries>")
+        if (ei < 0 || li < 0 || li > ei) return null
+        fun lineStart(i: Int) = xml.lastIndexOf('\n', i) + 1
+        val e0 = lineStart(ei); val l0 = lineStart(li)
+        return xml.substring(0, l0) + "        <!-- Franken: Dolby z vendora dawcy -->\n" + port.effLibs.joinToString("") { "        $it\n" } +
+            xml.substring(l0, e0) + "        <!-- Franken: Dolby z vendora dawcy -->\n" + port.effects.joinToString("") { "        $it\n" } + xml.substring(e0)
+    }
+
+    /** Pliki Dolby do vendora bazy, konteksty SELinux, efekty w konfiguracji vendora i odm (po regulach w checkSepolicy). */
+    private fun portDonorHal(chosen: MutableMap<String, File>, outSys: File, port: HalPort) {
+        if (!port.policyOk) {
+            log(tr("${port.name}: NIE przeniesiony (reguly SELinux sie nie kompiluja) - aplikacja ${port.name} dawcy bedzie sie wylaczac; mozna ja wylaczyc: pm disable-user org.lunaris.dolby",
+                "${port.name}: NOT ported (SELinux rules do not compile) - the donor ${port.name} app will keep crashing; it can be disabled: pm disable-user org.lunaris.dolby",
+                "${port.name}: НЕ перенесён (правила SELinux не компилируются) - приложение ${port.name} донора будет падать; его можно отключить: pm disable-user org.lunaris.dolby"))
+            return
+        }
+        step(tr("${port.name}: pliki do vendora bazy", "${port.name}: files into the base vendor", "${port.name}: файлы в vendor базы"))
+        val v = chosen.getValue("vendor")
+        val out = File(outSys, "vendor.img")
+        if (v.canonicalPath != out.canonicalPath) copyImage(v, out)
+        val fc = imgCat(out, "etc/selinux/vendor_file_contexts")?.let { String(it) }
+        val sc = imgCat(out, "etc/selinux/vendor_service_contexts")?.let { String(it) }
+        val vCfg = try { catAll(out, "audio_effects_config.xml") } catch (_: Exception) { emptyMap() }
+        val cfgDone = ArrayList<String>()
+        ErofsPatcher(out).use { p ->
+            fun regTemplate(dir: String): ErofsPatcher.Node? = p.list(dir)?.firstNotNullOfOrNull { d ->
+                if (d.type != ErofsPatcher.FT_REG) null else p.templateOf("$dir/${d.name}")
+            }
+            fun ensureDir(path: String) {
+                if (path.isEmpty() || p.exists(path)) return
+                val parent = path.substringBeforeLast('/', "")
+                ensureDir(parent)
+                var a = parent
+                var tpl = if (a.isEmpty()) null else p.templateOf(a)
+                while (tpl == null && a.isNotEmpty()) { a = a.substringBeforeLast('/', ""); tpl = if (a.isEmpty()) null else p.templateOf(a) }
+                p.mkdir(path, tpl ?: p.templateOf("etc") ?: throw IOException("brak wzoru katalogu dla $path"))
+            }
+            for ((path, data) in port.files) {
+                val dir = path.substringBeforeLast('/')
+                ensureDir(dir)
+                val ctx = when {
+                    path == port.exec -> port.execCtx
+                    path.startsWith("lib64/") -> "u:object_r:vendor_file:s0"
+                    else -> null
+                }
+                val base = regTemplate(dir) ?: regTemplate(if (path.startsWith("lib64/")) "lib64" else if (path.startsWith("bin/")) "bin/hw" else "etc/init")
+                val t = base?.let { if (ctx == null) it else ErofsPatcher.NewFile(it.mode, it.uid, it.gid, labelLike(it.xattrs, ctx), ByteArray(0)) }
+                p.putFile(path, data, t)
+            }
+            fun append(path: String, old: String?, lines: List<String>) {
+                if (old == null || lines.isEmpty()) return
+                val have = ctxLines(old).toSet()
+                val add = lines.filter { it !in have }
+                if (add.isEmpty()) return
+                p.putFile(path, (old.trimEnd() + "\n# Franken: ${port.name} z vendora dawcy\n" + add.joinToString("\n") + "\n").toByteArray())
+            }
+            append("etc/selinux/vendor_file_contexts", fc, port.fileCtx)
+            append("etc/selinux/vendor_service_contexts", sc, port.svcCtx)
+            for ((path, data) in vCfg) addDolbyEffects(String(data), port)?.let { p.putFile(path, it.toByteArray()); cfgDone += "vendor/$path" }
+            p.commit()
+        }
+        checkImage(out)
+        chosen["vendor"] = out
+        // odm: konfiguracja efektow (pierwsza w kolejnosci wyszukiwania: /odm/etc, /vendor/etc/audio/sku_*, /vendor/etc)
+        chosen["odm"]?.takeIf { fsType(it) == "erofs" }?.let { odm ->
+            val oCfg = try { catAll(odm, "audio_effects_config.xml") } catch (_: Exception) { emptyMap() }
+            val edits = oCfg.mapNotNull { (path, data) -> addDolbyEffects(String(data), port)?.let { path to it } }
+            if (edits.isNotEmpty()) {
+                val o = File(outSys, "odm.img")
+                if (odm.canonicalPath != o.canonicalPath) copyImage(odm, o)
+                ErofsPatcher(o).use { p -> edits.forEach { (path, x) -> p.putFile(path, x.toByteArray()); cfgDone += "odm/$path" }; p.commit() }
+                checkImage(o)
+                chosen["odm"] = o
+            }
+        }
+        log(tr("${port.name}: vendor + ${port.files.size} plikow z dawcy (usluga ${port.exec.substringAfterLast('/')}, efekty ${port.effLibs.size} bibliotek, " +
+                "${if (port.vintfMade) "VINTF wyciety z manifest.xml dawcy" else "VINTF"}, konteksty: ${port.fileCtx.size + port.svcCtx.size}); efekty dopisane do: ${cfgDone.joinToString().ifEmpty { "-" }}" +
+                (if (cfgDone.isEmpty()) " - UWAGA: zadna konfiguracja efektow bazy nie zostala zmieniona, ${port.name} nie zadziala" else ""),
+            "${port.name}: vendor + ${port.files.size} files from the donor (service ${port.exec.substringAfterLast('/')}, effects ${port.effLibs.size} libraries, " +
+                "${if (port.vintfMade) "VINTF cut from the donor manifest.xml" else "VINTF"}, contexts: ${port.fileCtx.size + port.svcCtx.size}); effects added to: ${cfgDone.joinToString().ifEmpty { "-" }}" +
+                (if (cfgDone.isEmpty()) " - WARNING: no base effects config was changed, ${port.name} will not work" else ""),
+            "${port.name}: vendor + ${port.files.size} файлов от донора (служба ${port.exec.substringAfterLast('/')}, эффекты ${port.effLibs.size} библиотек, " +
+                "${if (port.vintfMade) "VINTF вырезан из manifest.xml донора" else "VINTF"}, контексты: ${port.fileCtx.size + port.svcCtx.size}); эффекты добавлены в: ${cfgDone.joinToString().ifEmpty { "-" }}" +
+                (if (cfgDone.isEmpty()) " - ВНИМАНИЕ: ни одна конфигурация эффектов базы не изменена, ${port.name} не заработает" else "")))
+    }
+
     /** Plik z partycji: osobny obraz albo (system_ext/product) wewnatrz system; system jako root ("system/...") albo nie. */
     private fun partFile(chosen: Map<String, File>, n: String, p: String): ByteArray? {
         fun cat(img: File?, path: String) = img?.let { try { imgCat(it, path) } catch (_: Exception) { null } }
@@ -2128,6 +2408,8 @@ ${auto ?: ""}</displayConfiguration>
         const val DIAG_FIRST_MS = 120_000L
         const val DIAG_EVERY_MS = 120_000L
         const val PUB_CIL = "plat_pub_versioned.cil"
+        /** Efekt Dolby DAP (vendor/sony/dolby, DAX3) - jego brak w HAL-u audio = awaria aplikacji Dolby dawcy. */
+        const val DOLBY_DAP_UUID = "9d4921da-8225-4f29-aefa-39537a04bcaa"
         /** Deklaracje nazw, ktore moga stac w miejscu typu (i kilka innych, zeby nie dublowac). */
         val CIL_DECL = Regex("""\((?:type|typeattribute|typealias|role|roleattribute|boolean|tunable)\s+([A-Za-z0-9_.]+)[\s)]""")
         val CIL_TYPE = Regex("""\(type\s+([A-Za-z0-9_.]+)\)""")

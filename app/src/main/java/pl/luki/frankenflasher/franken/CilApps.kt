@@ -121,11 +121,11 @@ internal object CilApps {
         }
     }
 
-    private val KINDS = setOf("allow", "auditallow", "dontaudit", "allowx", "auditallowx", "dontauditx",
+    internal val KINDS = setOf("allow", "auditallow", "dontaudit", "allowx", "auditallowx", "dontauditx",
         "typetransition", "typechange", "typemember", "typeattributeset")
-    private val OPS = setOf("and", "or", "not", "xor", "all", "self")
+    internal val OPS = setOf("and", "or", "not", "xor", "all", "self")
     private val XOPS = setOf("range", "and", "or", "not", "xor", "all")
-    private val NUM = Regex("""0x[0-9a-fA-F]+|\d+""")
+    internal val NUM = Regex("""0x[0-9a-fA-F]+|\d+""")
     private val CIL_NAME = Regex("""[A-Za-z0-9_.]+""")
     private val TOKEN = Regex("""\(|\)|"[^"]*"|[^\s()"]+""")
     private val TYPE_DECL = Regex("""\((?:type|typealias)\s+([A-Za-z0-9_.]+)\)""")
@@ -178,13 +178,13 @@ internal object CilApps {
 
     fun write(x: Any): String = if (x is List<*>) x.joinToString(" ", "(", ")") { write(it!!) } else x.toString()
 
-    private fun atoms(x: Any?): List<String> = when (x) {
+    internal fun atoms(x: Any?): List<String> = when (x) {
         is String -> listOf(x)
         is List<*> -> x.flatMap { atoms(it) }
         else -> emptyList()
     }
 
-    private fun mapAtoms(x: Any, f: (String) -> String): Any = when (x) {
+    internal fun mapAtoms(x: Any, f: (String) -> String): Any = when (x) {
         is String -> if (x.startsWith("\"")) x else f(x)
         is List<*> -> x.map { mapAtoms(it!!, f) }
         else -> x
@@ -208,7 +208,7 @@ internal object CilApps {
         return own.mapValues { (c, p) -> (p + (cc[c]?.let { commons[it] } ?: emptyList())).toSet() }
     }
 
-    private class Checker(val known: Set<String>, val types: Set<String>, val classes: Map<String, Set<String>>) {
+    internal class Checker(val known: Set<String>, val types: Set<String>, val classes: Map<String, Set<String>>) {
         fun names(x: Any?) = atoms(x).all { it in OPS || it in known }
         fun valid(e: List<Any>): Boolean {
             val head = e.getOrNull(0) as? String ?: return false
