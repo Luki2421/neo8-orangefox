@@ -294,9 +294,18 @@ private fun KernelScreen(avail: Boolean) {
         val e = p.edit()
         c.forEach { k -> if (!p.contains("def_gov${k.policy}") && k.gov.isNotEmpty()) e.putString("def_gov${k.policy}", k.gov) }
         e.apply()
+        // suwaki: zapisane limity albo pelny zakres - nie obecne wartosci systemu (ColorOS obniza maksimum np. przy niskiej
+        // baterii; "Zastosuj" utrwalaloby to ograniczenie, RMX8899 2026-12-06: 2265/1651 MHz przy 16 %)
         lim.clear()
-        c.forEach { k -> lim[k.policy] = Lim(idx(k.freqs, k.min), idx(k.freqs, k.max), k.gov) }
-        if (g != null) { gMin = idx(g.freqs, g.min); gMax = idx(g.freqs, g.max) }
+        c.forEach { k ->
+            lim[k.policy] = Lim(idx(k.freqs, p.getString("p${k.policy}_min", null)?.toIntOrNull() ?: k.freqs.first()),
+                idx(k.freqs, p.getString("p${k.policy}_max", null)?.toIntOrNull() ?: k.freqs.last()),
+                p.getString("p${k.policy}_gov", null) ?: k.gov)
+        }
+        if (g != null) {
+            gMin = idx(g.freqs, p.getString("gpu_min", null)?.toIntOrNull() ?: g.freqs.first())
+            gMax = idx(g.freqs, p.getString("gpu_max", null)?.toIntOrNull() ?: g.freqs.last())
+        }
         clusters = c; gpu = g
     }
     LaunchedEffect(Unit) {
@@ -319,6 +328,7 @@ private fun KernelScreen(avail: Boolean) {
             items(cl, key = { it.policy }) { k ->
                 val l = lim[k.policy] ?: return@items
                 Group(t("Rdzenie ${k.cpus}", "Cores ${k.cpus}"), t("teraz ${(cur[k.policy] ?: k.cur) / 1000} MHz", "now ${(cur[k.policy] ?: k.cur) / 1000} MHz")) {
+                    SysLine(k.min / 1000, k.max / 1000, k.freqs.first() / 1000, k.freqs.last() / 1000)
                     FreqSlider("min", k.freqs.map { it / 1000 }, l.min) { v -> lim[k.policy] = Lim(v, maxOf(v, l.max), l.gov) }
                     FreqSlider("max", k.freqs.map { it / 1000 }, l.max) { v -> lim[k.policy] = Lim(minOf(v, l.min), v, l.gov) }
                     if (k.govs.isNotEmpty()) GovRow(l.gov, k.govs) { g -> lim[k.policy] = Lim(l.min, l.max, g) }
@@ -327,6 +337,7 @@ private fun KernelScreen(avail: Boolean) {
             gpu?.let { g ->
                 item {
                     Group("GPU", t("teraz $gCur MHz", "now $gCur MHz")) {
+                        SysLine(g.min, g.max, g.freqs.first(), g.freqs.last())
                         FreqSlider("min", g.freqs, gMin) { v -> gMin = v; if (gMax < v) gMax = v }
                         FreqSlider("max", g.freqs, gMax) { v -> gMax = v; if (gMin > v) gMin = v }
                     }
@@ -371,6 +382,7 @@ private fun KernelScreen(avail: Boolean) {
                             e.commit()
                             val r = withContext(Dispatchers.IO) { Perf.applyLimits(ctx).also { Thread.sleep(700) } }
                             val now = withContext(Dispatchers.IO) { Perf.clusters() to Perf.gpu() }
+                            clusters = now.first; now.second?.let { gpu = it }
                             val held = cl.all { k -> val l = lim[k.policy]; l == null || now.first.firstOrNull { it.policy == k.policy }?.max == k.freqs[l.max] }
                             msg = if (!r.ok) t("Błąd: ${r.msg}", "Error: ${r.msg}") to false
                             else now.first.joinToString(" · ") { "${it.cpus}: ${it.min / 1000}-${it.max / 1000} MHz ${it.gov}" } +
@@ -383,6 +395,14 @@ private fun KernelScreen(avail: Boolean) {
             }
         }
     }
+}
+
+/** Zakres ustawiony teraz w systemie (moze byc obnizony przez ColorOS), gdy rozny od pelnego. */
+@Composable
+private fun SysLine(min: Int, max: Int, hwMin: Int, hwMax: Int) {
+    if (min == hwMin && max == hwMax) return
+    Text(t("teraz w systemie: $min-$max MHz (pełny zakres $hwMin-$hwMax)", "system now: $min-$max MHz (full range $hwMin-$hwMax)"),
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable

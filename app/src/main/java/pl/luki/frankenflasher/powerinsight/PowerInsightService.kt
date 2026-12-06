@@ -33,6 +33,7 @@ class PowerInsightService : Service() {
         pl.luki.frankenflasher.AodLight.start(this)
         // miks Franken: zamrazanie aplikacji w tle (ekran Wydajnosc)
         pl.luki.frankenflasher.perf.Perf.Freezer.start(this)
+        pl.luki.frankenflasher.perf.Perf.syncLauncher(this)
         Log.i(TAG, "usluga uruchomiona")
     }
 

@@ -83,12 +83,30 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- Wydajnosc: optymalizacja aplikacji, limity CPU/GPU, aplikacje w tle (miks Franken 2.9.8+) -->
+        <!-- Wydajnosc: optymalizacja aplikacji, limity CPU/GPU, aplikacje w tle (miks Franken 2.9.8+); osobne zadanie jak
+             PowerInsight, ikona w launcherze przez PerfLauncher - wlaczana przez aplikacje tylko w miksie z perf=1 -->
         <activity
             android:name=".perf.PerfActivity"
-            android:exported="false"
-            android:label="@string/app_name"
+            android:exported="true"
+            android:label="@string/perf_title"
+            android:icon="@mipmap/ic_perf"
+            android:roundIcon="@mipmap/ic_perf"
+            android:taskAffinity="pl.luki.frankenflasher.perf"
+            android:launchMode="singleTask"
             android:theme="@style/Theme.PowerInsight" />
+        <activity-alias
+            android:name=".perf.PerfLauncher"
+            android:targetActivity=".perf.PerfActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="@string/perf_title"
+            android:icon="@mipmap/ic_perf"
+            android:roundIcon="@mipmap/ic_perf">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
         <!-- PowerInsight: statystyki baterii zbierane caly czas (w PenguinOS w system_server) -->
         <service
             android:name=".powerinsight.PowerInsightService"

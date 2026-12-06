@@ -44,6 +44,16 @@ internal object Perf {
 
     fun available(ctx: Context): Boolean = FrankenConf.present(ctx) && FrankenConf.read()["perf"] == "1"
 
+    /** Ikona "Wydajnosc" w launcherze (PerfLauncher) tylko tam, gdzie ekrany dzialaja. */
+    fun syncLauncher(ctx: Context) {
+        try {
+            val c = ComponentName(ctx.packageName, "pl.luki.frankenflasher.perf.PerfLauncher")
+            val pm = ctx.packageManager
+            val want = if (available(ctx)) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            if (pm.getComponentEnabledSetting(c) != want) pm.setComponentEnabledSetting(c, want, PackageManager.DONT_KILL_APP)
+        } catch (e: Exception) { Log.w(TAG, "ikona: $e") }
+    }
+
     fun prefs(ctx: Context): SharedPreferences = (ctx.applicationContext ?: ctx).getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     // ---------------------------------------------------------------- wlasciwosci i polecenia przez init
