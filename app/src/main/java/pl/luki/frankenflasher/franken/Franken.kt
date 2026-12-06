@@ -736,10 +736,13 @@ class Franken(
             false
         } finally { dir.deleteRecursively() }
 
-        if (minimal && (!compiled || verdict != null || extra.isNotEmpty() || halRules.isEmpty())) {
-            log(tr("SELinux (Wydajnosc, dawca ColorOS): reguly NIE dopisane (${when { !compiled -> "brak secilc - nie da sie sprawdzic"; verdict != null -> "polityka sie nie kompiluje: $verdict"; extra.isNotEmpty() -> "polityka wymaga zmian vendora (${short(extra)})"; else -> "nie kompiluja sie${halFallback?.let { ": $it" } ?: ""}" }}) - vendor bez zmian, ekrany Wydajnosc pominiete",
-                "SELinux (Performance, ColorOS donor): rules NOT added (${when { !compiled -> "no secilc - cannot verify"; verdict != null -> "the policy does not compile: $verdict"; extra.isNotEmpty() -> "the policy needs vendor changes (${short(extra)})"; else -> "they do not compile${halFallback?.let { ": $it" } ?: ""}" }}) - vendor unchanged, Performance screens skipped",
-                "SELinux (Производительность, донор ColorOS): правила НЕ добавлены (${when { !compiled -> "нет secilc - проверить нельзя"; verdict != null -> "политика не компилируется: $verdict"; extra.isNotEmpty() -> "политике нужны изменения vendor (${short(extra)})"; else -> "не компилируются${halFallback?.let { ": $it" } ?: ""}" }}) - vendor без изменений, экраны Производительность пропущены"))
+        // puste atrybuty dla nazw z systemu ColorOS bazy (server_202504, sh_202504...) sa bezpieczne - init kompiluje z -m,
+        // a miksy AOSP na tym samym vendorze wstaja z nimi (RMX8899 GT 8 Pro EX01 na bazie CN01, 2026-12-06: tylko przez nie
+        // Wydajnosc byla pomijana); zmieniamy vendor tylko wtedy, gdy cala polityka z nimi sie skompilowala
+        if (minimal && (!compiled || verdict != null || halRules.isEmpty())) {
+            log(tr("SELinux (Wydajnosc, dawca ColorOS): reguly NIE dopisane (${when { !compiled -> "brak secilc - nie da sie sprawdzic"; verdict != null -> "polityka sie nie kompiluje: $verdict"; else -> "nie kompiluja sie${halFallback?.let { ": $it" } ?: ""}" }}) - vendor bez zmian, ekrany Wydajnosc pominiete",
+                "SELinux (Performance, ColorOS donor): rules NOT added (${when { !compiled -> "no secilc - cannot verify"; verdict != null -> "the policy does not compile: $verdict"; else -> "they do not compile${halFallback?.let { ": $it" } ?: ""}" }}) - vendor unchanged, Performance screens skipped",
+                "SELinux (Производительность, донор ColorOS): правила НЕ добавлены (${when { !compiled -> "нет secilc - проверить нельзя"; verdict != null -> "политика не компилируется: $verdict"; else -> "не компилируются${halFallback?.let { ": $it" } ?: ""}" }}) - vendor без изменений, экраны Производительность пропущены"))
             return
         }
         if (dup.isNotEmpty()) log(tr("SELinux: te same typy w dawcy i vendorze (${dup.size}): ${short(dup.sorted())} - dozwolone (init kompiluje z -m)",
