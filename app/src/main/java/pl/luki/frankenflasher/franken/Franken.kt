@@ -256,7 +256,7 @@ class Franken(
         }
         // --- odm (baza, tozsamosc dawcy) ---
         if (opt.patchOdmIdentity && !aosp) {
-            val b = baseImgs["odm"]; val d = donorImgs["odm"]
+            val b = chosen["odm"] ?: baseImgs["odm"]; val d = donorImgs["odm"]
             if (b != null && d != null) patchOdmIdentity(b, d, File(outSys, "odm.img"))?.let { chosen["odm"] = it }
         }
         // --- app_v2 ---
@@ -829,6 +829,7 @@ class Franken(
                 }
                 checkImage(out)
                 chosen["vendor"] = out
+                if (appOk || halOk || portOk || extra.isNotEmpty()) disablePrecompiled(chosen, outSys, sys("etc/selinux/plat_sepolicy_and_mapping.sha256"))
                 // funkcje, ktore potrzebuja swoich regul w calosci (np. dotknij dwukrotnie -> wbudowana aplikacja)
                 if (halOk) halSets.filter { s -> s.feature != null && halAll.getValue(s).all { it in halRules } }.forEach { featuresReady += it.feature!! }
                 if (extra.isNotEmpty()) log(tr("SELinux: vendor - dopisano ${extra.size} pustych atrybutow do etc/selinux/$PUB_CIL: ${short(extra)} (nazwy z systemu ColorOS, ktorych nie ma dawca - reguly vendora dla nich nic nie robia)",
@@ -881,6 +882,35 @@ class Franken(
             "(allow $PRIV_APP $sysfs (file (read getattr open)))",
             "(allow init $sysfs (file (write open getattr)))",
         ), feature = FEATURE_AOD)
+    }
+
+    /**
+     * precompiled_sepolicy w odm/vendor: init laduje go zamiast kompilowac polityke, gdy jego sumy (plat, system_ext,
+     * product) zgadzaja sie z systemem - wtedy zmiany w vendor_sepolicy.cil nic nie daja. Miks GT 8 Pro EX01 na bazie
+     * RMX8899 CN01 (2026-12-06): ta sama polityka systemu, sumy zgodne - reguly Wydajnosc nie dzialaly ("Permission denied"
+     * przy ustawianiu vendor.franken.*). Inna suma plat = init kompiluje polityke przy starcie (sprawdzona przez secilc).
+     */
+    private fun disablePrecompiled(chosen: MutableMap<String, File>, outSys: File, systemSha: ByteArray?) {
+        val f = "etc/selinux/precompiled_sepolicy.plat_sepolicy_and_mapping.sha256"
+        val sys = systemSha?.let { String(it).trim() }
+        val marker = "franken: polityka kompilowana przy starcie (zmieniony vendor_sepolicy.cil)\n".toByteArray()
+        for (part in listOf("odm", "vendor")) {
+            val img = chosen[part] ?: continue
+            if (fsType(img) != "erofs") continue
+            val old = try { imgCat(img, f)?.let { String(it).trim() } } catch (_: Exception) { null } ?: continue
+            val out = File(outSys, "$part.img")
+            if (img.canonicalPath != out.canonicalPath) copyImage(img, out)
+            ErofsPatcher(out).use { p -> p.putFile(f, marker); p.commit() }
+            checkImage(out)
+            chosen[part] = out
+            val same = sys != null && old == sys
+            log(tr("SELinux: $part/etc/selinux/precompiled_sepolicy ${if (same) "pasowal do systemu dawcy - init ladowal go i pomijal zmiany vendora" else "nie pasowal do systemu dawcy"}; " +
+                    "suma zmieniona - init skompiluje polityke przy starcie (z regulami Frankena)",
+                "SELinux: $part/etc/selinux/precompiled_sepolicy ${if (same) "matched the donor system - init loaded it and ignored the vendor changes" else "did not match the donor system"}; " +
+                    "hash changed - init compiles the policy at boot (with Franken rules)",
+                "SELinux: $part/etc/selinux/precompiled_sepolicy ${if (same) "совпадал с системой донора - init загружал его и пропускал изменения vendor" else "не совпадал с системой донора"}; " +
+                    "сумма изменена - init скомпилирует политику при загрузке (с правилами Franken)"))
+        }
     }
 
     /** Typ SELinux wlasciwosci [name] wedlug property_contexts (najdluzszy pasujacy wpis; bez wpisu default_prop). */
@@ -2389,7 +2419,7 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
             if (changed) edits[rel] = lines.joinToString("\n") + "\n"
         }
         if (edits.isEmpty()) return null
-        copyImage(baseImg, out)
+        if (baseImg.canonicalPath != out.canonicalPath) copyImage(baseImg, out)
         ErofsPatcher(out).use { p -> edits.forEach { (rel, txt) -> p.putFile(rel, txt.toByteArray()) }; p.commit() }
         checkImage(out)
         return out
