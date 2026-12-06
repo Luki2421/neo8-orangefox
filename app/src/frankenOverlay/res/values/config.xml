@@ -5,9 +5,11 @@
          reagowac na swiatlo (na RMX8899 85% od 0 do 40+ lx przez ponad godzine). -->
     <fraction name="config_autoBrightnessAdjustmentMaxGamma">300%</fraction>
 
-    <!-- Jasnosc AOD przez pierwsze 4 s (SystemUI: ENTER_DOZE_DELAY - ekran jeszcze w stanie ON na animacje, potem DOZE).
-         SystemUI Evolution X bierze ja z tej liczby (int 1..255, (n-1)/254); domyslne 1 = 0.0 = podswietlenie 8 = 0,65 nita,
-         a po 4 s panel Oplusa wchodzi w tryb AOD (LP1) z wlasna jasnoscia 50 nitow (aod_light_mode 0) - ciemno, potem jasno.
-         36 = 0.1378 = ok. 51 nitow wedlug mapy panelu RMX8899 (displayconfig ColorOS), czyli tyle co panel w AOD. -->
-    <integer name="config_screenBrightnessDoze">36</integer>
+    <!-- Jasnosc AOD przez pierwsze 4 s (SystemUI: ENTER_DOZE_DELAY - ekran jeszcze w stanie ON na animacje, potem DOZE),
+         zanim czujnik lux_aod poda pierwszy odczyt. SystemUI Evolution X bierze ja z tej liczby (int 1..255, (n-1)/254);
+         domyslne 1 = 0.0 = podswietlenie 8 = 0,65 nita, a panel Oplusa w trybie AOD (LP1) swieci 10 albo 50 nitow
+         (aod_light_mode 1/0) - bylo ciemno, potem jasno. 14 = 0.0512 = ok. 10 nitow wedlug mapy panelu RMX8899 (displayconfig
+         ColorOS): w ciemnosci od razu wlasciwie, w jasnym otoczeniu czujnik w ulamku sekundy podnosi do 50 nitow
+         (dozeBrightnessSensorValueToBrightness w displayconfig Frankena). -->
+    <integer name="config_screenBrightnessDoze">14</integer>
 </resources>

@@ -177,6 +177,8 @@ class Franken(
                 else log(tr("dotknij dwukrotnie: panel dotyku Oplusa (IOplusTouch) - gest wlacza wbudowany Franken Flasher, a ta opcja jest wylaczona - pomijam (dwukrotne stukniecie nie obudzi ekranu)",
                     "double tap to wake: Oplus touch panel (IOplusTouch) - the gesture is enabled by the embedded Franken Flasher, which is off - skipped (double tap will not wake the screen)",
                     "двойное касание для пробуждения: сенсорная панель Oplus (IOplusTouch) - жест включает встроенный Franken Flasher, а эта опция выключена - пропускаю (двойное касание не будет будить экран)"))
+                // jasnosc AOD panelu Oplusa (50/10 nitow wedlug swiatla) - przelacza wbudowana aplikacja przez init
+                if (opt.appApk?.isFile == true) features += FEATURE_AOD
             }
             // Dolby dawcy (vendor/sony/dolby w Evolution X): usluga i efekt w vendorze dawcy, ktorego miks nie bierze
             val port = try { planDonorDolby(chosen, donorImgs) } catch (e: Exception) {
@@ -226,7 +228,8 @@ class Franken(
                 "Franken Flasher не будет встроен: product донора - ${fsType(prod) ?: "неизвестная файловая система"}, не EROFS" +
                     (if (FEATURE_DT2W in featuresReady) " - значит, не будет и «двойного касания для пробуждения»" else "")))
             else if (prod != null) embedApp(prod, apk, File(outSys, "product.img"), dt2w = FEATURE_DT2W in featuresReady,
-                overlay = if (aosp) frameworkOverlay(apk) else null, torchFix = aosp, luxKeepalive = aosp && luxSensorDdc)?.let { chosen["product"] = it }
+                overlay = if (aosp) frameworkOverlay(apk) else null, torchFix = aosp, luxKeepalive = aosp && luxSensorDdc,
+                aodLight = aosp && FEATURE_AOD in featuresReady)?.let { chosen["product"] = it }
         }
         if (aosp && hasOplusTouch(chosen) && opt.appApk?.isFile == true && FEATURE_DT2W !in featuresReady)
             log(tr("dotknij dwukrotnie: reguly SELinux dla aplikacji nie weszly do polityki (patrz SELinux wyzej) - pomijam",
@@ -580,7 +583,10 @@ class Franken(
         val halRules = ArrayList<String>()
         val halSets = ArrayList<HalRules>()
         val halAll = HashMap<HalRules, List<String>>()
-        for (h in BASE_HAL_RULES) {
+        val aodSet = if (FEATURE_AOD !in features) null else aodRules(vendorSide,
+            listOfNotNull(sys("etc/selinux/plat_property_contexts"), cat("vendor", "etc/selinux/vendor_property_contexts"),
+                cat("odm", "etc/selinux/odm_property_contexts")).joinToString("\n") { String(it) })
+        for (h in BASE_HAL_RULES + listOfNotNull(aodSet)) {
             if (h.feature != null && h.feature !in features) continue
             if (h.domain !in declared) continue
             val all = h.rules.flatMap(::expand)
@@ -813,6 +819,44 @@ class Franken(
      * Nazwy w miejscu typu/atrybutu w regule CIL: zrodlo i cel allow/typetransition, atrybut i wyrazenie
      * typeattributeset. Wynik typetransition (musi byc typem) - nie, tego nie da sie zastapic pustym atrybutem.
      */
+    /**
+     * Reguly dla jasnosci AOD ([FEATURE_AOD]): wbudowany Franken Flasher ustawia wlasciwosc [AOD_PROP], a init (skrypt
+     * [AOD_RC_PATH] w product) zapisuje ja do [AOD_NODE]. Typ wlasciwosci i typ pliku sysfs z polityki bazy: najdluzszy
+     * pasujacy wpis property_contexts i genfscon sysfs (bez wpisu - "sysfs").
+     */
+    private fun aodRules(vendorSide: List<String>, propContexts: String): HalRules {
+        var best = -1
+        var prop: String? = null
+        for (l in propContexts.lines()) {
+            val c = l.substringBefore('#').trim().split(WS)
+            if (c.size < 2) continue
+            val exact = c.getOrNull(2) == "exact"
+            val ok = if (exact) c[0] == AOD_PROP else c[0] == "*" || AOD_PROP.startsWith(c[0])
+            val len = if (c[0] == "*") 0 else c[0].length
+            if (ok && len > best) { best = len; prop = c[1].split(':').getOrNull(2) }
+        }
+        // bez pasujacego wpisu property_service nadaje kontekst domyslny
+        if (prop == null) prop = "default_prop"
+        val rel = AOD_NODE.removePrefix("/sys")
+        var sysfs = "sysfs"
+        var bestPath = -1
+        val genfs = Regex("""\(genfscon\s+sysfs\s+"?([^"\s()]+)"?\s+\(\s*\S+\s+\S+\s+([A-Za-z0-9_]+)""")
+        for (t in vendorSide) for (m in genfs.findAll(t)) {
+            val path = m.groupValues[1]
+            if ((rel == path || rel.startsWith(path.trimEnd('/') + "/")) && path.length > bestPath) { bestPath = path.length; sysfs = m.groupValues[2] }
+        }
+        return HalRules("init", "jasnosc AOD", "AOD brightness",
+            "wbudowany Franken Flasher ustawia $AOD_PROP ($prop), init zapisuje $AOD_NODE ($sysfs)",
+            "the embedded Franken Flasher sets $AOD_PROP ($prop), init writes $AOD_NODE ($sysfs)", listOf(
+            "(allow $PRIV_APP $prop (property_service (set)))",
+            "(allow $PRIV_APP $prop (file (read getattr map open)))",
+            "(allow $PRIV_APP property_socket (sock_file (write)))",
+            "(allow $PRIV_APP init (unix_stream_socket (connectto)))",
+            "(allow $PRIV_APP $sysfs (file (read getattr open)))",
+            "(allow init $sysfs (file (write open getattr)))",
+        ), feature = FEATURE_AOD)
+    }
+
     private fun typeTokens(stmt: String): Set<String> {
         val tok = CIL_TOKEN.values(stmt)
         var i = 0
@@ -1271,7 +1315,7 @@ class Franken(
   <lightSensor>
     <type>$LIGHT_SENSOR_TYPE</type>
   </lightSensor>
-${auto ?: ""}</displayConfiguration>
+${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
 """
         val out = File(outSys, "vendor.img")
         if (vendor.canonicalPath != out.canonicalPath) copyImage(vendor, out)
@@ -1988,7 +2032,7 @@ ${auto ?: ""}</displayConfiguration>
      * (LuxKeepalive.kt; czujnik z pliku displayconfig daje pod AOSP odczyt tylko przy wlaczeniu).
      */
     private fun embedApp(productImg: File, apk: File, out: File, dt2w: Boolean = false, overlay: ByteArray? = null,
-                         torchFix: Boolean = false, luxKeepalive: Boolean = false): File? {
+                         torchFix: Boolean = false, luxKeepalive: Boolean = false, aodLight: Boolean = false): File? {
         step(tr("Franken Flasher -> aplikacja systemowa", "Franken Flasher -> system app", "Franken Flasher -> системное приложение"))
         val pkg = "pl.luki.frankenflasher"
         // Plik konfiguracji nakladek w product: wtedy liczy sie tylko to, co w nim wpisane - dopisujemy swoja
@@ -2045,12 +2089,14 @@ ${auto ?: ""}</displayConfiguration>
             ensureDir("etc/permissions")
             val xmlTpl = firstFile("etc/permissions", 0)?.let { p.templateOf(it) } ?: apkTpl
             p.putFile("etc/permissions/privapp-permissions-$pkg.xml", xml.toByteArray(), xmlTpl)
-            if (dt2w || luxKeepalive) {
+            if (dt2w || luxKeepalive || aodLight) {
                 p.putFile("etc/franken.prop", ("# Franken: ustawienia miksu dla wbudowanego Franken Flashera\n" +
                     "# dt2w=1 - \"Dotknij dwukrotnie, by wybudzic\": aplikacja wlacza gest w panelu dotyku (IOplusTouch) wedlug przelacznika\n" +
                     "# lux_keepalive=1 - automatyczna jasnosc: aplikacja co 1,5 s wymusza nowy odczyt czujnika swiatla (LuxKeepalive)\n" +
+                    "# aod_light=1 - jasnosc AOD panelu: aplikacja wedlug czujnika lux_aod ustawia $AOD_PROP (AodLight), init zapisuje panel\n" +
                     "dt2w=${if (dt2w) 1 else 0}\n" +
-                    "lux_keepalive=${if (luxKeepalive) 1 else 0}\n").toByteArray(), xmlTpl)
+                    "lux_keepalive=${if (luxKeepalive) 1 else 0}\n" +
+                    "aod_light=${if (aodLight) 1 else 0}\n").toByteArray(), xmlTpl)
             }
             // zawsze (takze miks stock): usluga PowerInsight dziala caly czas
             ensureDir("etc/sysconfig")
@@ -2084,19 +2130,23 @@ ${auto ?: ""}</displayConfiguration>
                 ensureDir("etc/init")
                 p.putFile(TORCH_RC_PATH, TORCH_RC.toByteArray(), firstFile("etc/init", 0)?.let { p.templateOf(it) } ?: xmlTpl)
             }
+            if (aodLight) {
+                ensureDir("etc/init")
+                p.putFile(AOD_RC_PATH, AOD_RC.toByteArray(), firstFile("etc/init", 0)?.let { p.templateOf(it) } ?: xmlTpl)
+            }
             p.commit()
         }
         if (overlay != null) log(tr("nakladka frameworka: product/$OVERLAY_PATH (${overlay.size / 1024 + 1} KB) - suwak jasnosci przy automatycznej " +
                 "jasnosci przesuwa krzywa zamiast ja splaszczac (config_autoBrightnessAdjustmentMaxGamma 300%, jak AOSP); " +
-                "AOD od razu z jasnoscia panelu, ok. 50 nitow (config_screenBrightnessDoze 36 zamiast 1 = 0,65 nita przez pierwsze 4 s)" +
+                "AOD od pierwszej chwili z jasnoscia panelu (config_screenBrightnessDoze 14 = ok. 10 nitow zamiast 1 = 0,65 nita przez pierwsze 4 s)" +
                 (if (ovConfig != null) "; wpis w product/$OVERLAY_CONFIG" else ""),
             "framework overlay: product/$OVERLAY_PATH (${overlay.size / 1024 + 1} KB) - the brightness slider with auto brightness " +
                 "shifts the curve instead of flattening it (config_autoBrightnessAdjustmentMaxGamma 300%, as in AOSP); " +
-                "AOD starts at the panel's own brightness, about 50 nits (config_screenBrightnessDoze 36 instead of 1 = 0.65 nits for the first 4 s)" +
+                "AOD matches the panel from the first moment (config_screenBrightnessDoze 14 = about 10 nits instead of 1 = 0.65 nits for the first 4 s)" +
                 (if (ovConfig != null) "; entry in product/$OVERLAY_CONFIG" else ""),
             "наложение фреймворка: product/$OVERLAY_PATH (${overlay.size / 1024 + 1} КБ) - ползунок яркости при автояркости " +
                 "сдвигает кривую, а не выравнивает её (config_autoBrightnessAdjustmentMaxGamma 300%, как в AOSP); " +
-                "AOD сразу с яркостью панели, около 50 нит (config_screenBrightnessDoze 36 вместо 1 = 0,65 нит первые 4 с)" +
+                "AOD с первой секунды с яркостью панели (config_screenBrightnessDoze 14 = около 10 нит вместо 1 = 0,65 нит первые 4 с)" +
                 (if (ovConfig != null) "; запись в product/$OVERLAY_CONFIG" else "")))
         if (luxKeepalive) log(tr("automatyczna jasnosc: etc/franken.prop lux_keepalive=1 - wbudowany Franken Flasher (usluga pierwszoplanowa) przy wlaczonym ekranie " +
                 "co 1,5 s wymusza nowy odczyt $LIGHT_SENSOR_TYPE (pod AOSP czujnik mierzy tylko przy wlaczeniu, wiec jasnosc stala w miejscu)",
@@ -2104,6 +2154,12 @@ ${auto ?: ""}</displayConfiguration>
                 "every 1.5 s while the screen is on (under AOSP the sensor only measures when enabled, so brightness stayed put)",
             "автояркость: etc/franken.prop lux_keepalive=1 - встроенный Franken Flasher (служба переднего плана) при включённом экране каждые 1,5 с " +
                 "запрашивает новое значение $LIGHT_SENSOR_TYPE (под AOSP датчик измеряет только при включении, яркость стояла на месте)"))
+        if (aodLight) log(tr("jasnosc AOD: product/$AOD_RC_PATH i etc/franken.prop aod_light=1 - wbudowany Franken Flasher przy wylaczonym ekranie " +
+                "czyta czujnik qti.sensor.lux_aod i ustawia panel na ${AOD_NITS_HIGH.toInt()} nitow (jasno) albo ${AOD_NITS_LOW.toInt()} nitow (ciemno), jak ColorOS; bez tego AOD zawsze ${AOD_NITS_HIGH.toInt()} nitow",
+            "AOD brightness: product/$AOD_RC_PATH and etc/franken.prop aod_light=1 - with the screen off the embedded Franken Flasher " +
+                "reads qti.sensor.lux_aod and sets the panel to ${AOD_NITS_HIGH.toInt()} nits (bright) or ${AOD_NITS_LOW.toInt()} nits (dark), like ColorOS; without it AOD is always ${AOD_NITS_HIGH.toInt()} nits",
+            "яркость AOD: product/$AOD_RC_PATH и etc/franken.prop aod_light=1 - при выключенном экране встроенный Franken Flasher " +
+                "читает qti.sensor.lux_aod и ставит панель на ${AOD_NITS_HIGH.toInt()} нит (светло) или ${AOD_NITS_LOW.toInt()} нит (темно), как ColorOS; без этого AOD всегда ${AOD_NITS_HIGH.toInt()} нит"))
         if (torchFix) log(tr("latarka: product/$TORCH_RC_PATH - restart cameraserver 35 s po starcie systemu. SystemUI szuka aparatu z lampa " +
                 "tylko raz, zanim HAL aparatu Oplusa zglosi aparaty, i przez 30 s nie ponawia - bez tego kafelek latarki jest szary do pierwszego otwarcia aparatu",
             "torch: product/$TORCH_RC_PATH - cameraserver restart 35 s after boot. SystemUI looks for the flash camera " +
@@ -2475,6 +2531,29 @@ ${auto ?: ""}</displayConfiguration>
                        val rules: List<String>, val feature: String? = null)
 
         const val FEATURE_DT2W = "dt2w"
+        const val FEATURE_AOD = "aod"
+
+        /**
+         * Jasnosc AOD panelu Oplusa pod systemem AOSP. W AOD (LP1) panel swieci wlasna jasnoscia: aod_light_mode 0 = 50 nitow,
+         * 1 = 10 nitow; kernel pomija wtedy jasnosc od systemu ("aod state is true, filter backlight"). ColorOS i Evolution X
+         * na Ace 6T (sterownik czujnikow) przelaczaja tryb wedlug czujnika qti.sensor.lux_aod (0 = ciemno, 1 = jasno); w miksie
+         * vendor jest z ColorOS i nikt tego nie robil - AOD zawsze 50 nitow (RMX8899 2026-12-06). Teraz: wbudowany Franken
+         * Flasher czyta lux_aod przy wylaczonym ekranie i ustawia [AOD_PROP], init zapisuje go do [AOD_NODE]. Pierwsze 4 s AOD
+         * (ekran jeszcze ON) ustawia SystemUI z tego samego czujnika - tabela dozeBrightnessSensorValueToBrightness w displayconfig.
+         */
+        const val AOD_PROP = "vendor.franken.aod_light"
+        const val AOD_NODE = "/sys/kernel/oplus_display/aod_light_mode_set"
+        const val AOD_RC_PATH = "etc/init/franken-aod.rc"
+        const val AOD_NITS_LOW = 10f
+        const val AOD_NITS_HIGH = 50f
+        val AOD_RC = """# Franken: jasnosc AOD panelu Oplusa - tryb ustawia wbudowany Franken Flasher wedlug czujnika lux_aod
+# 0 = 50 nitow (jasno), 1 = 10 nitow (ciemno)
+on property:$AOD_PROP=0
+    write $AOD_NODE 0
+
+on property:$AOD_PROP=1
+    write $AOD_NODE 1
+"""
 
         /**
          * Reguly SELinux dla HAL-i vendora/odm bazy pod systemem AOSP: reguly CIL dopisywane do vendor_sepolicy.cil
@@ -2614,6 +2693,20 @@ ${auto ?: ""}</displayConfiguration>
          * config_autoBrightnessLevels/DisplayValuesNits, wtedy SimpleMappingStrategy) i progi zmiany swiatla otoczenia
          * (zwykle i w trybie bezczynnosci). Null, gdy mapa panelu jest nieczytelna albo nie rosnie.
          */
+        /**
+         * Jasnosc pierwszych 4 s AOD (ekran jeszcze ON) wedlug czujnika lux_aod SystemUI: 0 (ciemno) -> [AOD_NITS_LOW],
+         * 1 (jasno) -> [AOD_NITS_HIGH] - tyle co panel w trybie AOD. Wartosci w skali podswietlenia mapy panelu.
+         */
+        fun dozeXml(map: String): String? {
+            val pts = brightnessMapPoints(map)
+            if (pts.size < 2) return null
+            fun f(v: Float) = String.format(java.util.Locale.ROOT, "%.5f", v)
+            val lo = backlightForNits(pts, AOD_NITS_LOW)
+            val hi = backlightForNits(pts, AOD_NITS_HIGH)
+            return "  <dozeBrightnessSensorValueToBrightness>\n    <item>${f(lo)}</item>\n    <item>${f(hi)}</item>\n" +
+                "  </dozeBrightnessSensorValueToBrightness>\n  <defaultDozeBrightness>${f(lo)}</defaultDozeBrightness>\n"
+        }
+
         fun autoBrightnessXml(map: String): String? {
             val pts = brightnessMapPoints(map)
             if (pts.size < 2 || pts.zipWithNext().any { (a, b) -> b.second < a.second || b.first <= a.first }) return null

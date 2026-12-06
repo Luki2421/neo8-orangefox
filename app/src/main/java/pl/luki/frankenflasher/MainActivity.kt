@@ -139,6 +139,11 @@ class MainActivity : Activity() {
                 "Auto brightness (this phone): ${LuxKeepalive.SENSOR} keepalive every ${LuxKeepalive.PERIOD_MS} ms - ${LuxKeepalive.status(this)}",
                 "Автояркость (этот телефон): поддержка ${LuxKeepalive.SENSOR} каждые ${LuxKeepalive.PERIOD_MS} мс - ${LuxKeepalive.status(this)}"))
         }
+        if (AodLight.available(this)) {
+            // miks Franken z systemem AOSP: jasnosc AOD panelu Oplusa (50/10 nitow) wedlug czujnika lux_aod - w procesie uslugi PowerInsight
+            AodLight.start(this)
+            log(tr("Jasnosc AOD (ten telefon): ${AodLight.status()}", "AOD brightness (this phone): ${AodLight.status()}", "Яркость AOD (этот телефон): ${AodLight.status()}"))
+        }
         if (Dt2w.enabled(this)) {
             // miks Franken z systemem AOSP: gest w panelu Oplusa wedlug przelacznika (gdyby zadanie zniknelo, np. po wymuszonym zatrzymaniu)
             val r = Dt2w.apply(this)

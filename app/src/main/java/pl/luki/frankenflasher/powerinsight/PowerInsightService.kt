@@ -29,6 +29,8 @@ class PowerInsightService : Service() {
             return
         }
         engine.setServiceRunning(true)
+        // miks Franken: jasnosc AOD panelu Oplusa wedlug czujnika lux_aod (proces tej uslugi dziala zawsze)
+        pl.luki.frankenflasher.AodLight.start(this)
         Log.i(TAG, "usluga uruchomiona")
     }
 
@@ -40,6 +42,7 @@ class PowerInsightService : Service() {
     }
 
     override fun onDestroy() {
+        pl.luki.frankenflasher.AodLight.stop()
         val engine = PowerInsightEngine.get(this)
         engine.setServiceRunning(false)
         engine.save()
@@ -50,7 +53,7 @@ class PowerInsightService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun dump(fd: FileDescriptor?, writer: PrintWriter?, args: Array<out String>?) {
-        writer?.let { PowerInsightEngine.get(this).dump(it) }
+        writer?.let { PowerInsightEngine.get(this).dump(it); pl.luki.frankenflasher.AodLight.dumpState(it) }
     }
 
     private fun foreground(engine: PowerInsightEngine): Boolean = try {

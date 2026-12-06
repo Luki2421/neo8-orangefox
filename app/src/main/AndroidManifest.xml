@@ -16,6 +16,8 @@
     <!-- test czujnika swiatla (LightProbe): wibracje jako wskazowki; WRITE_SETTINGS (preinstalled) - chwilowe wylaczenie
          automatycznej jasnosci, zeby sprawdzic wlaczanie czujnika od nowa -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- jasnosc AOD w miksie Franken (AodLight.kt): czujnik lux_aod jest czujnikiem budzacym -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <!-- automatyczna jasnosc w miksie Franken: usluga pierwszoplanowa z podtrzymaniem czujnika swiatla (LuxService) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
