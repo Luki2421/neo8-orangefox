@@ -327,6 +327,9 @@ class Ext4Reader(file: File) : Closeable {
         return if ((ino.mode and 0xF000) == 0xA000) String(data(ino), Charsets.UTF_8) else null
     }
 
+    /** Rozmiar zwyklego pliku [path] (symlinki rozwiazywane) albo null. */
+    fun fileSize(path: String): Long? = resolve(path)?.size
+
     /** Nazwy w katalogu [path] (null gdy brak). */
     fun list(path: String): List<String>? {
         var cur = inode(2)

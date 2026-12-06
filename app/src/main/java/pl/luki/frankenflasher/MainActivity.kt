@@ -1570,7 +1570,18 @@ class MainActivity : Activity() {
 
     private fun debloatWork() = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/debloat")
 
-    private fun debloatTool() = pl.luki.frankenflasher.franken.Debloat(::log) { f -> pl.luki.frankenflasher.franken.erofsTools(this, ::log).check(f) }
+    private fun debloatTool(): pl.luki.frankenflasher.franken.Debloat {
+        val t by lazy { pl.luki.frankenflasher.franken.erofsTools(this, ::log) }
+        // obrazy ext4 dawcy AOSP (system, system_ext): usuwanie po przepisaniu na EROFS, gdy fstab bazy na to pozwala
+        return pl.luki.frankenflasher.franken.Debloat(::log, { f -> t.check(f) },
+            { src, out -> pl.luki.frankenflasher.franken.Ext4ToErofs.convert(src, out, t.mkfs) }, { img, path -> t.cat(img, path) })
+    }
+
+    /** Nazwa pakietu APK z obrazu EROFS (dump.erofs) albo ext4 (Ext4Reader, APK do 96 MB). */
+    private fun apkPackageOf(tools: pl.luki.frankenflasher.franken.ErofsTools, img: File, apk: String): String? =
+        if (pl.luki.frankenflasher.franken.Ext4Reader.isExt4(img)) pl.luki.frankenflasher.franken.Ext4Reader(img).use { r ->
+            r.fileSize(apk)?.takeIf { it < (96L shl 20) }?.let { r.cat(apk) }?.let { pl.luki.frankenflasher.franken.ApkPackage.fromApkStream(it.inputStream()) }
+        } else tools.apkPackage(img, apk)
 
     /** Obrazy SYSTEM folderu super flashera (rozpakowane OTA). */
     private fun superImages(): Map<String, File>? {
@@ -1594,7 +1605,7 @@ class MainActivity : Activity() {
         exec.execute {
             setStep(tr("Szukanie aplikacji w obrazach i odczyt nazw pakietow...", "Scanning images for apps and reading package names...", "Сканирование образов на приложения и чтение имён пакетов..."))
             val tools = pl.luki.frankenflasher.franken.erofsTools(this, ::log)
-            val apps = debloatTool().scan(images) { img, apk -> tools.apkPackage(img, apk) }
+            val apps = debloatTool().scan(images) { img, apk -> apkPackageOf(tools, img, apk) }
             if (apps.isEmpty()) { setStep(tr("Gotowe", "Done", "Готово")); log(tr("debloat: nie znaleziono aplikacji", "debloat: no apps found", "debloat: приложения не найдены")); return@execute }
             setStep(tr("Lista UAD-ng...", "UAD-ng list...", "Список UAD-ng..."))
             val uad = pl.luki.frankenflasher.franken.UadList(File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/uad_lists.json"), ::log).load()
