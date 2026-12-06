@@ -54,6 +54,7 @@ class MainActivity : Activity() {
         private const val REQ_FR_BASE = 16
         private const val REQ_FR_DONOR = 17
         private const val REQ_SUPER_OTA = 18
+        private const val REQ_APK_IMG = 19
     }
 
     private val usb by lazy { getSystemService(Context.USB_SERVICE) as UsbManager }
@@ -418,6 +419,13 @@ class MainActivity : Activity() {
         ui.toggle(cFr, tr("pomin my_preload", "skip my_preload", "пропустить my_preload"), { frOpt.skipMyPreload }, { frOpt.skipMyPreload = it })
         ui.toggle(cFr, tr("diagnoza startu: adb od startu, klucz komputera z FrankenFlasher/adbkey.pub (tylko do testow)", "boot diagnosis: adb from boot, PC key from FrankenFlasher/adbkey.pub (testing only)", "диагностика загрузки: adb с начала загрузки, ключ ПК из FrankenFlasher/adbkey.pub (только для тестов)"), { frOpt.bootDebug }, { frOpt.bootDebug = it })
         val cTools = ui.card(p4, tr("Narzedzia / testy", "Tools / tests", "Инструменты / тесты"))
+        ui.row(cTools, ui.button(tr("Wyciagnij APK z obrazu (system.img, product.img...)", "Extract APKs from an image (system.img, product.img...)", "Извлечь APK из образа (system.img, product.img...)"), G) {
+            if (!hasAllFiles()) requestAllFiles()
+            else {
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_APK_IMG)
+            }
+        })
         ui.row(cTools, ui.button(tr("Dostep do plikow", "File access", "Доступ к файлам"), G, ::requestAllFiles), ui.button(tr("Test narzedzi EROFS", "Test EROFS tools", "Тест утилит EROFS"), G, ::testErofsTools))
         ui.row(cTools, ui.button(tr("Test: wypakuj obraz EROFS", "Test: extract EROFS image", "Тест: распаковать образ EROFS"), G) {
             erofsWriteTest = false
@@ -1667,6 +1675,110 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Plik wybrany w selektorze jako zwykla sciezka (do odczytu w dowolnym miejscu) albo null. */
+    private fun uriPath(uri: Uri): File? = try {
+        val id = android.provider.DocumentsContract.getDocumentId(uri)
+        val f = if (id.startsWith("raw:")) File(id.removePrefix("raw:")) else docIdToFile(id)
+        f?.takeIf { it.isFile && it.canRead() }
+    } catch (_: Exception) { null }
+
+    /**
+     * Wyciaganie aplikacji z pobranego obrazu partycji (system/system_ext/product/my_*.img; ext4, EROFS, takze sparse).
+     * Lista jak przy debloacie (katalogi app/priv-app...), zaznaczone APK (z podzielonymi) do FrankenFlasher/apk/<obraz>/.
+     */
+    private fun apkFromImage(uri: Uri) {
+        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
+        val src = uriSource(uri) ?: run { log(tr("Nie mozna odczytac pliku", "Cannot read file", "Не удаётся прочитать файл")); return }
+        val label = src.name.substringBeforeLast('.').ifEmpty { "obraz" }.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val root = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/apk")
+        val tmp = File(root, ".tmp")
+        busy = true
+        exec.execute {
+            try {
+                tmp.deleteRecursively(); tmp.mkdirs()
+                var img = uriPath(uri)
+                if (img == null) {
+                    if (tmp.usableSpace < src.size + (256L shl 20)) throw java.io.IOException(tr("za malo miejsca na kopie obrazu", "not enough space to copy the image", "недостаточно места для копии образа"))
+                    setStep(tr("Kopiowanie obrazu", "Copying image", "Копирование образа"))
+                    val c = File(tmp, "in.img")
+                    contentResolver.openInputStream(uri)!!.use { i -> c.outputStream().use { o -> i.copyTo(o, 1 shl 20) } }
+                    img = c
+                }
+                if (pl.luki.frankenflasher.franken.SparseRaw.isSparse(img)) {
+                    val raw = File(tmp, "raw.img")
+                    val need = pl.luki.frankenflasher.franken.SparseRaw.rawSize(img)
+                    if (tmp.usableSpace < need + (256L shl 20)) throw java.io.IOException(tr("za malo miejsca na rozpakowanie sparse (${need shr 20} MB)", "not enough space to unpack sparse (${need shr 20} MB)", "недостаточно места для распаковки sparse (${need shr 20} МБ)"))
+                    setStep(tr("Obraz sparse -> zwykly", "Sparse image -> raw", "Образ sparse -> обычный"))
+                    pl.luki.frankenflasher.franken.SparseRaw.toRaw(img, raw) { d, t -> setProgress(d, t) }
+                    log(tr("${src.name}: sparse -> zwykly obraz (${raw.length() shr 20} MB)", "${src.name}: sparse -> raw image (${raw.length() shr 20} MB)", "${src.name}: sparse -> обычный образ (${raw.length() shr 20} МБ)"))
+                    img = raw
+                }
+                val ext4 = pl.luki.frankenflasher.franken.Ext4Reader.isExt4(img)
+                val erofs = !ext4 && try { pl.luki.frankenflasher.franken.ErofsPatcher(img, readOnly = true).use { true } } catch (_: Exception) { false }
+                if (!ext4 && !erofs) {
+                    log(tr("${src.name}: to nie jest obraz ext4 ani EROFS. super.img i payload.bin najpierw rozpakuj (Franken: Rozpakuj OTA), potem wybierz system.img/product.img",
+                        "${src.name}: not an ext4 or EROFS image. Unpack super.img / payload.bin first (Franken: Extract OTA), then pick system.img/product.img",
+                        "${src.name}: это не образ ext4 и не EROFS. Сначала распакуйте super.img / payload.bin (Franken: Распаковать OTA), затем выберите system.img/product.img"))
+                    tmp.deleteRecursively(); return@execute
+                }
+                setStep(tr("Szukanie aplikacji w obrazie...", "Scanning the image for apps...", "Поиск приложений в образе..."))
+                val tools = pl.luki.frankenflasher.franken.erofsTools(this, ::log)
+                val apps = pl.luki.frankenflasher.franken.Debloat(::log).scan(mapOf(label to img)) { i, apk -> apkPackageOf(tools, i, apk) }
+                setStep(tr("Gotowe", "Done", "Готово"))
+                log(tr("${src.name} (${if (ext4) "ext4" else "EROFS"}): aplikacji ${apps.size}", "${src.name} (${if (ext4) "ext4" else "EROFS"}): ${apps.size} apps", "${src.name} (${if (ext4) "ext4" else "EROFS"}): приложений ${apps.size}"))
+                if (apps.isEmpty()) { tmp.deleteRecursively(); return@execute }
+                val image = img
+                runOnUiThread {
+                    val labels = apps.map { a -> "${a.name}  ·  ${"%.1f".format(a.size / 1048576.0)} MB\n${a.pkg ?: "?"}  ·  ${a.path.substringBeforeLast('/')}" }
+                    val checked = BooleanArray(apps.size)
+                    searchableMulti(tr("Zaznacz aplikacje do wyciagniecia (${apps.size})", "Check apps to extract (${apps.size})", "Отметьте приложения для извлечения (${apps.size})"), labels, checked, {
+                        val pick = apps.filterIndexed { i, _ -> checked[i] }
+                        if (pick.isEmpty()) { tmp.deleteRecursively(); return@searchableMulti }
+                        busy = true
+                        exec.execute {
+                            try { extractApks(image, ext4, pick, File(root, label)) }
+                            catch (e: Exception) { log(tr("BLAD wyciagania APK: $e", "ERROR extracting APKs: $e", "ОШИБКА извлечения APK: $e")) }
+                            finally { tmp.deleteRecursively(); busy = false; setStep(tr("Gotowe", "Done", "Готово")) }
+                        }
+                    })
+                }
+            } catch (e: Exception) {
+                log(tr("BLAD wyciagania APK: $e", "ERROR extracting APKs: $e", "ОШИБКА извлечения APK: $e"))
+                tmp.deleteRecursively()
+            } finally { busy = false }
+        }
+    }
+
+    private fun extractApks(img: File, ext4: Boolean, apps: List<pl.luki.frankenflasher.franken.Debloat.App>, outDir: File) {
+        outDir.mkdirs()
+        val tools = if (ext4) null else pl.luki.frankenflasher.franken.erofsTools(this, ::log)
+        val reader = if (ext4) pl.luki.frankenflasher.franken.Ext4Reader(img) else null
+        try {
+            apps.forEachIndexed { k, a ->
+                setStep(tr("APK ${k + 1}/${apps.size}: ${a.name}", "APK ${k + 1}/${apps.size}: ${a.name}", "APK ${k + 1}/${apps.size}: ${a.name}"))
+                setProgress(k.toLong(), apps.size.toLong())
+                val names = if (reader != null) reader.list(a.path).orEmpty().filter { it.endsWith(".apk") }
+                    else pl.luki.frankenflasher.franken.ErofsPatcher(img, readOnly = true).use { p -> p.list(a.path).orEmpty().filter { it.type == 1 && it.name.endsWith(".apk") }.map { it.name } }
+                if (names.isEmpty()) { log(tr("  ${a.name}: brak plikow APK", "  ${a.name}: no APK files", "  ${a.name}: нет файлов APK")); return@forEachIndexed }
+                val split = names.size > 1
+                val dir = if (split) File(outDir, a.name).apply { mkdirs() } else outDir
+                val done = ArrayList<String>()
+                for (n in names.sorted()) {
+                    val dst = File(dir, if (split) n else "${a.name}.apk")
+                    val ok = if (reader != null) dst.outputStream().buffered(1 shl 20).use { o -> reader.copyFile("${a.path}/$n", o) != null }
+                        else tools!!.catTo(img, "${a.path}/$n", dst)
+                    // sprawdzenie: APK to ZIP
+                    val valid = ok && try { java.util.zip.ZipFile(dst).use { it.size() > 0 } } catch (_: Exception) { false }
+                    if (valid) done += "${dst.name} (${"%.1f".format(dst.length() / 1048576.0)} MB)"
+                    else { dst.delete(); log(tr("  ${a.name}/$n: BLAD odczytu", "  ${a.name}/$n: read ERROR", "  ${a.name}/$n: ОШИБКА чтения")) }
+                }
+                if (done.isNotEmpty()) log("  ${a.name}${a.pkg?.let { " ($it)" } ?: ""}: " + done.joinToString())
+            }
+            setProgress(apps.size.toLong(), apps.size.toLong())
+            log(tr("APK zapisane w ${outDir.path}", "APKs saved to ${outDir.path}", "APK сохранены в ${outDir.path}"))
+        } finally { reader?.close() }
+    }
+
     /** Zbudowany Franken jako hybrid ZIP: firmware bazy + SYSTEM z wyniku, rozmiar super z folderu bazy. */
     private fun frankenHybrid() {
         if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
@@ -1838,6 +1950,10 @@ class MainActivity : Activity() {
         }
         if (requestCode == REQ_EROFS_TEST && resultCode == RESULT_OK) {
             data?.data?.let { erofsExtractTest(it) }
+            return
+        }
+        if (requestCode == REQ_APK_IMG) {
+            if (resultCode == RESULT_OK) data?.data?.let { apkFromImage(it) }
             return
         }
         if (requestCode != REQ_IMAGE || resultCode != RESULT_OK) return

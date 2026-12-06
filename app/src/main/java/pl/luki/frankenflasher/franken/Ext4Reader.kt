@@ -142,8 +142,12 @@ class Ext4Reader(file: File) : Closeable {
     fun readLink(n: Long): String = String(data(inode(n)), Charsets.UTF_8)
 
     /** Dane zwyklego pliku (i-wezel [n]) strumieniowo do [out] (dziury i extenty niezainicjowane = zera); zwraca rozmiar. */
-    fun copyData(n: Long, out: java.io.OutputStream, crc: java.util.zip.CRC32? = null): Long {
-        val ino = inode(n)
+    fun copyData(n: Long, out: java.io.OutputStream, crc: java.util.zip.CRC32? = null): Long = copyInode(inode(n), out, crc)
+
+    /** Zwykly plik [path] strumieniowo do [out] (symlinki rozwiazywane); null, gdy go nie ma. */
+    fun copyFile(path: String, out: java.io.OutputStream): Long? = resolve(path)?.let { copyInode(it, out, null) }
+
+    private fun copyInode(ino: Inode, out: java.io.OutputStream, crc: java.util.zip.CRC32?): Long {
         fun put(a: ByteArray, off: Int, len: Int) { out.write(a, off, len); crc?.update(a, off, len) }
         val zeros = ByteArray(1 shl 16)
         fun zero(len: Long) { var r = len; while (r > 0) { val k = minOf(r, zeros.size.toLong()).toInt(); put(zeros, 0, k); r -= k } }

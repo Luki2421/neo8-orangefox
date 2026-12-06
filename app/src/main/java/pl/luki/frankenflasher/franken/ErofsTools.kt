@@ -68,6 +68,16 @@ class ErofsTools(
         return try { ApkPackage.fromApkStream(p.inputStream.buffered(1 shl 16)) } finally { p.destroy(); try { p.waitFor() } catch (_: Exception) {} }
     }
 
+    /** Jeden plik z obrazu prosto do pliku [out] (dump.erofs --cat, bez trzymania w pamieci); true = kod 0. */
+    fun catTo(img: File, path: String, out: File): Boolean {
+        val p = ProcessBuilder(dump.path, "--cat", "--path=/" + path.trimStart('/'), img.path)
+            .redirectError(File("/dev/null")).redirectOutput(out).start()
+        val guard = Thread {
+            try { Thread.sleep(3 * CAT_TIMEOUT_MS); p.destroyForcibly() } catch (_: InterruptedException) {}
+        }.apply { isDaemon = true; start() }
+        return try { p.waitFor() == 0 } finally { guard.interrupt() }
+    }
+
     /** fsck obrazu: 0 = OK. */
     fun check(img: File): Int = run(fsck.path, img.path)
 }
