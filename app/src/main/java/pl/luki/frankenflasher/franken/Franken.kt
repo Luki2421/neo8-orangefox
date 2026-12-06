@@ -2686,9 +2686,9 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
 # Franken: polecenia ekranow Wydajnosc wbudowanego Franken Flashera (uruchamia init jako shell, $PERF_RC_PATH)
 # zadanie: $PERF_REQ_PROP = <id>|<polecenie>|<pakiet>|<argument>; wynik: vendor.franken.perf_res = <id>|<kod>|<komunikat>
 req=${'$'}(getprop $PERF_REQ_PROP)
-id=${'$'}{req%%|*}; rest=${'$'}{req#*|}
-cmd=${'$'}{rest%%|*}; rest=${'$'}{rest#*|}
-pkg=${'$'}{rest%%|*}; arg=${'$'}{rest#*|}
+# mksh traktuje "|" we wzorcu ${'$'}{x%%|*} jako alternatywe - podzial przez IFS (bez here-doc: nie potrzeba pliku tymczasowego)
+set -f; oifs=${'$'}IFS; IFS='|'; set -- ${'$'}req; IFS=${'$'}oifs; set +f
+id=${'$'}1; cmd=${'$'}2; pkg=${'$'}3; arg=${'$'}4
 res() { setprop vendor.franken.perf_res "${'$'}id|${'$'}1|${'$'}(echo "${'$'}2" | tail -n 1 | tr -d '|' | cut -c1-60)"; exit 0; }
 case "${'$'}pkg" in ""|*[!A-Za-z0-9_.]*) res 2 "zly pakiet" ;; esac
 case "${'$'}cmd" in

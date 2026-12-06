@@ -75,10 +75,12 @@ internal object Perf {
     /** Polecenie w product/etc/franken/franken-perf.sh (uid shell przez init); czeka na wynik. */
     fun run(cmd: String, pkg: String, arg: String, timeoutMs: Long = 180_000): Res = synchronized(reqLock) {
         val id = seq.incrementAndGet().toString()
-        try { setProp(REQ, "$id|$cmd|$pkg|$arg") } catch (e: Throwable) { return Res(-3, e.message ?: e.toString()) }
+        try { setProp(RES, "-"); setProp(REQ, "$id|$cmd|$pkg|$arg") } catch (e: Throwable) { return Res(-3, e.message ?: e.toString()) }
         val end = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < end) {
             val r = getProp(RES)
+            // skrypt z mixa zbudowanego przed 2.9.14 nie rozbieral polecenia (wynik bez id)
+            if (r.startsWith("|")) return Res(-4, "skrypt w mixie jest z wersji < 2.9.14 - zbuduj mix ponownie")
             if (r.startsWith("$id|")) {
                 val p = r.split('|', limit = 3)
                 return Res(p.getOrNull(1)?.toIntOrNull() ?: -1, p.getOrNull(2).orEmpty())
