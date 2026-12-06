@@ -2087,13 +2087,16 @@ ${auto ?: ""}</displayConfiguration>
             p.commit()
         }
         if (overlay != null) log(tr("nakladka frameworka: product/$OVERLAY_PATH (${overlay.size / 1024 + 1} KB) - suwak jasnosci przy automatycznej " +
-                "jasnosci przesuwa krzywa zamiast ja splaszczac (config_autoBrightnessAdjustmentMaxGamma 300%, jak AOSP)" +
+                "jasnosci przesuwa krzywa zamiast ja splaszczac (config_autoBrightnessAdjustmentMaxGamma 300%, jak AOSP); " +
+                "AOD od razu z jasnoscia panelu, ok. 50 nitow (config_screenBrightnessDoze 36 zamiast 1 = 0,65 nita przez pierwsze 4 s)" +
                 (if (ovConfig != null) "; wpis w product/$OVERLAY_CONFIG" else ""),
             "framework overlay: product/$OVERLAY_PATH (${overlay.size / 1024 + 1} KB) - the brightness slider with auto brightness " +
-                "shifts the curve instead of flattening it (config_autoBrightnessAdjustmentMaxGamma 300%, as in AOSP)" +
+                "shifts the curve instead of flattening it (config_autoBrightnessAdjustmentMaxGamma 300%, as in AOSP); " +
+                "AOD starts at the panel's own brightness, about 50 nits (config_screenBrightnessDoze 36 instead of 1 = 0.65 nits for the first 4 s)" +
                 (if (ovConfig != null) "; entry in product/$OVERLAY_CONFIG" else ""),
             "наложение фреймворка: product/$OVERLAY_PATH (${overlay.size / 1024 + 1} КБ) - ползунок яркости при автояркости " +
-                "сдвигает кривую, а не выравнивает её (config_autoBrightnessAdjustmentMaxGamma 300%, как в AOSP)" +
+                "сдвигает кривую, а не выравнивает её (config_autoBrightnessAdjustmentMaxGamma 300%, как в AOSP); " +
+                "AOD сразу с яркостью панели, около 50 нит (config_screenBrightnessDoze 36 вместо 1 = 0,65 нит первые 4 с)" +
                 (if (ovConfig != null) "; запись в product/$OVERLAY_CONFIG" else "")))
         if (luxKeepalive) log(tr("automatyczna jasnosc: etc/franken.prop lux_keepalive=1 - wbudowany Franken Flasher (usluga pierwszoplanowa) przy wlaczonym ekranie " +
                 "co 1,5 s wymusza nowy odczyt $LIGHT_SENSOR_TYPE (pod AOSP czujnik mierzy tylko przy wlaczeniu, wiec jasnosc stala w miejscu)",
