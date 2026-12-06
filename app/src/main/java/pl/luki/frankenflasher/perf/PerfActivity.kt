@@ -443,11 +443,34 @@ private fun KernelScreen(avail: Boolean) {
                             val r = withContext(Dispatchers.IO) { Perf.applyLimits(ctx).also { Thread.sleep(700) } }
                             val now = withContext(Dispatchers.IO) { Perf.clusters() to Perf.gpu() }
                             clusters = now.first; now.second?.let { gpu = it }
-                            val held = cl.all { k -> val l = lim[k.policy]; l == null || now.first.firstOrNull { it.policy == k.policy }?.max == k.freqs[l.max] }
-                            msg = if (!r.ok) t("Błąd: ${r.msg}", "Error: ${r.msg}") to false
-                            else now.first.joinToString(" · ") { "${it.cpus}: ${it.min / 1000}-${it.max / 1000} MHz ${it.gov}" } +
-                                (now.second?.let { " · GPU ${it.min}-${it.max} MHz" } ?: "") +
-                                (if (held) "" else t(" - system nadpisał część limitów", " - the system overrode some limits")) to held
+                            // odczyt = najnizszy ze wszystkich sufitow (Twoj, ColorOS, termika): wyzszy od ustawionego = zapis nie doszedl,
+                            // nizszy = system ma teraz wlasny, nizszy sufit (Twoj limit nadal obowiazuje jako gorna granica)
+                            val want = cl.mapNotNull { k -> lim[k.policy]?.let { k.policy to k.freqs[it.max] } }.toMap()
+                            val notSet = now.first.filter { c -> want[c.policy]?.let { c.max > it } == true }
+                            val capped = now.first.filter { c -> want[c.policy]?.let { c.max < it } == true }
+                            val gWant = Perf.prefs(ctx).getString("gpu_max", null)?.toIntOrNull()
+                            val gNotSet = gWant != null && (now.second?.max ?: 0) > gWant
+                            val gCapped = gWant != null && now.second != null && now.second!!.max < gWant
+                            val read = now.first.joinToString(" · ") { "${it.cpus}: ${it.min / 1000}-${it.max / 1000} MHz ${it.gov}" } +
+                                (now.second?.let { " · GPU ${it.min}-${it.max} MHz" } ?: "")
+                            msg = when {
+                                !r.ok -> t("Błąd: ${r.msg}", "Error: ${r.msg}") to false
+                                notSet.isNotEmpty() || gNotSet -> read + t(
+                                    "\nLimit się nie zapisał (odczyt wyższy niż ustawiony): " +
+                                        (notSet.map { "rdzenie ${it.cpus}" } + if (gNotSet) listOf("GPU") else emptyList()).joinToString(", "),
+                                    "\nLimit was not written (reading above the set value): " +
+                                        (notSet.map { "cores ${it.cpus}" } + if (gNotSet) listOf("GPU") else emptyList()).joinToString(", ")) to false
+                                capped.isNotEmpty() || gCapped -> read + t(
+                                    "\nUstawione. ColorOS ma teraz własny, niższy sufit: " +
+                                        (capped.map { "rdzenie ${it.cpus} ${it.max / 1000} zamiast ${want[it.policy]!! / 1000} MHz" } +
+                                            if (gCapped) listOf("GPU ${now.second!!.max} zamiast $gWant MHz") else emptyList()).joinToString(", ") +
+                                        ". Twój limit działa jako górna granica - obniżyć można zawsze, podnieść ponad sufit systemu nie.",
+                                    "\nApplied. ColorOS currently has its own lower ceiling: " +
+                                        (capped.map { "cores ${it.cpus} ${it.max / 1000} instead of ${want[it.policy]!! / 1000} MHz" } +
+                                            if (gCapped) listOf("GPU ${now.second!!.max} instead of $gWant MHz") else emptyList()).joinToString(", ") +
+                                        ". Your limit still works as an upper bound - you can always go lower, not above the system ceiling.") to true
+                                else -> read to true
+                            }
                             busy = false
                         }
                     }) { Text(t("Zastosuj", "Apply")) }
