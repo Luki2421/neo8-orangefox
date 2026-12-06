@@ -283,6 +283,21 @@ private fun KernelScreen(avail: Boolean) {
     val cur = remember { mutableStateMapOf<Int, Int>() }
     var gCur by remember { mutableIntStateOf(0) }
     var restore by remember { mutableStateOf(Perf.prefs(ctx).getBoolean("restore_boot", false)) }
+    val hist = remember { mutableStateMapOf<String, List<Float>>() }
+    var cores by remember { mutableStateOf<List<Pair<Int, Int>>>(emptyList()) }
+    var overlay by remember { mutableStateOf(FreqOverlay.on) }
+    var overlayAsk by remember { mutableStateOf(false) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    // po powrocie z ustawien zgody na okienko - wlacz je, jesli zgoda jest
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME && overlayAsk && FreqOverlay.allowed(ctx)) {
+                overlayAsk = false; FreqOverlay.setOn(ctx, true); overlay = FreqOverlay.on
+            }
+        }
+        lifecycle.lifecycle.addObserver(obs)
+        onDispose { lifecycle.lifecycle.removeObserver(obs) }
+    }
     var msg by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var busy by remember { mutableStateOf(false) }
 
@@ -314,12 +329,34 @@ private fun KernelScreen(avail: Boolean) {
             withContext(Dispatchers.IO) {
                 clusters?.forEach { cur[it.policy] = Perf.curFreq(it.policy) }
                 gCur = Perf.gpuCur()
+                cores = Perf.coreFreqs()
             }
+            // wykres: ostatnia minuta, zegar jako % maksimum danego klastra / GPU
+            clusters?.forEach { k -> hist["c${k.policy}"] = ((hist["c${k.policy}"] ?: emptyList()) + (cur[k.policy] ?: 0) / k.freqs.last().toFloat()).takeLast(60) }
+            gpu?.let { g -> if (gCur > 0) hist["gpu"] = ((hist["gpu"] ?: emptyList()) + gCur / g.freqs.last().toFloat()).takeLast(60) }
             delay(1000)
         }
     }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(t("Pływające okienko z zegarami", "Floating clock window"), style = MaterialTheme.typography.bodyLarge)
+                    Text(t("CPU, GPU i temperatura nad innymi aplikacjami (np. w grach); przesuń palcem", "CPU, GPU and temperature over other apps (e.g. games); drag to move"),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(overlay, { on ->
+                    if (on && !FreqOverlay.allowed(ctx)) {
+                        overlayAsk = true
+                        try {
+                            ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                android.net.Uri.parse("package:${ctx.packageName}")))
+                        } catch (_: Exception) {}
+                    } else { FreqOverlay.setOn(ctx, on); overlay = FreqOverlay.on }
+                })
+            }
+        }
         if (!avail) item { Note(unavailableText, warn = true) }
         val cl = clusters
         if (cl == null) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
@@ -340,6 +377,29 @@ private fun KernelScreen(avail: Boolean) {
                         SysLine(g.min, g.max, g.freqs.first(), g.freqs.last())
                         FreqSlider("min", g.freqs, gMin) { v -> gMin = v; if (gMax < v) gMax = v }
                         FreqSlider("max", g.freqs, gMax) { v -> gMax = v; if (gMin > v) gMin = v }
+                    }
+                }
+            }
+            item {
+                val colors = listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.secondary)
+                val series = cl.mapIndexed { i, k -> Series(t("Rdzenie ${k.cpus}", "Cores ${k.cpus}"), hist["c${k.policy}"].orEmpty(), "${(cur[k.policy] ?: 0) / 1000} MHz", colors[i % colors.size]) } +
+                    listOfNotNull(gpu?.let { Series("GPU", hist["gpu"].orEmpty(), "$gCur MHz", colors[cl.size % colors.size]) })
+                Group(t("Ostatnia minuta", "Last minute"), t("% maksimum", "% of max")) { LiveChart(series) }
+            }
+            if (cores.isNotEmpty()) item {
+                Group(t("Rdzenie", "Cores"), t("MHz, wspólny zegar w klastrze", "MHz, shared clock per cluster")) {
+                    cores.chunked(4).forEach { row ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            row.forEach { (n, mhz) ->
+                                Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f)) {
+                                    Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                                        Text("cpu$n", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(if (mhz > 0) "$mhz" else t("wył.", "off"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    }
+                                }
+                            }
+                            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
                     }
                 }
             }
@@ -393,6 +453,41 @@ private fun KernelScreen(avail: Boolean) {
                     }) { Text(t("Zastosuj", "Apply")) }
                 }
             }
+        }
+    }
+}
+
+private class Series(val name: String, val points: List<Float>, val value: String, val color: androidx.compose.ui.graphics.Color)
+
+/** Przebieg zegarow (0-100 % maksimum) z ostatnich 60 s. */
+@Composable
+private fun LiveChart(series: List<Series>) {
+    val grid = MaterialTheme.colorScheme.outlineVariant
+    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(150.dp).padding(vertical = 6.dp)) {
+        val w = size.width; val hgt = size.height
+        for (i in 0..4) {
+            val y = hgt * i / 4f
+            drawLine(grid, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(w, y), strokeWidth = 1f)
+        }
+        val step = w / 59f
+        for (s in series) {
+            if (s.points.size < 2) continue
+            val path = androidx.compose.ui.graphics.Path()
+            val start = 60 - s.points.size
+            s.points.forEachIndexed { i, v ->
+                val x = (start + i) * step
+                val y = hgt * (1f - v.coerceIn(0f, 1f))
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(path, s.color, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
+        }
+    }
+    series.forEach { s ->
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 1.dp)) {
+            Surface(color = s.color, shape = RoundedCornerShape(3.dp), modifier = Modifier.size(10.dp)) {}
+            Spacer(Modifier.width(8.dp))
+            Text(s.name, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+            Text(s.value, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

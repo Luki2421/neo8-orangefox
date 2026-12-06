@@ -127,6 +127,16 @@ internal object Perf {
         return Gpu(f, cur, rd("$KGSL/min_clock_mhz")?.toIntOrNull() ?: f.first(), rd("$KGSL/max_clock_mhz")?.toIntOrNull() ?: f.last())
     }
 
+    /** Obciazenie GPU w % (kgsl gpu_busy_percentage) albo null. */
+    fun gpuBusy(): Int? = rd("$KGSL/gpu_busy_percentage")?.removeSuffix("%")?.trim()?.toIntOrNull()
+
+    /** Zegar kazdego rdzenia w MHz (0 = rdzen wylaczony); rdzenie jednego klastra maja wspolny zegar. */
+    fun coreFreqs(): List<Pair<Int, Int>> = File("/sys/devices/system/cpu").listFiles { f -> f.name.matches(Regex("cpu\\d+")) }.orEmpty()
+        .mapNotNull { f -> f.name.removePrefix("cpu").toIntOrNull()?.let { n ->
+            val online = rd("${f.path}/online")?.let { it == "1" } ?: true
+            n to (if (online) (rd("${f.path}/cpufreq/scaling_cur_freq")?.toIntOrNull() ?: 0) / 1000 else 0)
+        } }.sortedBy { it.first }
+
     fun gpuCur(): Int = rd("$KGSL/clock_mhz")?.toIntOrNull() ?: ((rd("$KGSL/gpuclk")?.toLongOrNull() ?: 0L) / 1_000_000).toInt()
 
     // ---------------------------------------------------------------- limity CPU/GPU
