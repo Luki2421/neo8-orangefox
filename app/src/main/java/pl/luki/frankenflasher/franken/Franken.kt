@@ -180,6 +180,8 @@ class Franken(
                 // jasnosc AOD panelu Oplusa (50/10 nitow wedlug swiatla) - przelacza wbudowana aplikacja przez init
                 if (opt.appApk?.isFile == true) features += FEATURE_AOD
             }
+            // ekrany Wydajnosc wbudowanej aplikacji (optymalizacja aplikacji, limity CPU/GPU, aplikacje w tle)
+            if (opt.appApk?.isFile == true) features += FEATURE_PERF
             // Dolby dawcy (vendor/sony/dolby w Evolution X): usluga i efekt w vendorze dawcy, ktorego miks nie bierze
             val port = try { planDonorDolby(chosen, donorImgs) } catch (e: Exception) {
                 log(tr("Dolby: nie sprawdzono vendora dawcy (${e.message}) - pomijam", "Dolby: donor vendor not checked (${e.message}) - skipped", "Dolby: vendor донора не проверен (${e.message}) - пропущено")); null
@@ -194,6 +196,16 @@ class Franken(
             fixDonorLibs(chosen, outSys)
             disableRearLeds(chosen, outSys)
             addLightSensorConfig(chosen, outSys)
+        }
+
+        // --- dawca ColorOS: tylko reguly SELinux dla ekranow Wydajnosc wbudowanej aplikacji ---
+        if (!aosp && opt.appApk?.isFile == true) {
+            try { checkSepolicy(chosen, outSys, donorImgs, setOf(FEATURE_PERF), minimal = true) }
+            catch (e: IOException) {
+                log(tr("Wydajnosc (wbudowana aplikacja): SELinux nie sprawdzony (${e.message}) - ekrany optymalizacji, limitow CPU/GPU i aplikacji w tle pominiete",
+                    "Performance (embedded app): SELinux not checked (${e.message}) - app optimisation, CPU/GPU limits and background screens skipped",
+                    "Производительность (встроенное приложение): SELinux не проверен (${e.message}) - экраны оптимизации, лимитов CPU/GPU и фоновых приложений пропущены"))
+            }
         }
 
         // --- my_product (dawca + konfiguracja bazy) ---
@@ -229,7 +241,7 @@ class Franken(
                     (if (FEATURE_DT2W in featuresReady) " - значит, не будет и «двойного касания для пробуждения»" else "")))
             else if (prod != null) embedApp(prod, apk, File(outSys, "product.img"), dt2w = FEATURE_DT2W in featuresReady,
                 overlay = if (aosp) frameworkOverlay(apk) else null, torchFix = aosp, luxKeepalive = aosp && luxSensorDdc,
-                aodLight = aosp && FEATURE_AOD in featuresReady)?.let { chosen["product"] = it }
+                aodLight = aosp && FEATURE_AOD in featuresReady, perf = FEATURE_PERF in featuresReady)?.let { chosen["product"] = it }
         }
         if (aosp && hasOplusTouch(chosen) && opt.appApk?.isFile == true && FEATURE_DT2W !in featuresReady)
             log(tr("dotknij dwukrotnie: reguly SELinux dla aplikacji nie weszly do polityki (patrz SELinux wyzej) - pomijam",
@@ -492,8 +504,13 @@ class Franken(
      *  - inny blad rozwiazywania nazw -> przerwanie (system by nie wstal)
      * Gdy secilc nie da sie uruchomic - sprawdzenie przyblizone (tylko wersjonowane nazwy).
      */
+    /**
+     * [minimal] (dawca ColorOS, system i vendor z jednej rodziny): tylko reguly funkcji z [features] (Wydajnosc
+     * wbudowanej aplikacji) - bez regul aplikacji dawcy i HAL-i bazy pod AOSP; gdy polityka nie kompiluje sie bez
+     * zmian albo z nimi, nic nie jest zmieniane i budowa trwa dalej.
+     */
     private fun checkSepolicy(chosen: MutableMap<String, File>, outSys: File, donorImgs: Map<String, File> = emptyMap(), features: Set<String> = emptySet(),
-                              port: HalPort? = null) {
+                              port: HalPort? = null, minimal: Boolean = false) {
         step(tr("SELinux: kompilacja polityki (dawca + vendor bazy)", "SELinux: compiling policy (donor + base vendor)", "SELinux: компиляция политики (донор + vendor базы)"))
         val tSel = System.currentTimeMillis()
         fun cat(n: String, vararg paths: String): ByteArray? {
@@ -558,7 +575,7 @@ class Franken(
             extra.joinToString("") { "(typeattribute $it)\n" }).toByteArray()
 
         // aplikacje dawcy z domenami, dla ktorych reguly byly w vendorze dawcy (np. aparat OnePlus: opluscamera_app)
-        val app = try {
+        val app = if (minimal) null else try {
             fun dcat(n: String, p: String) = donorImgs[n]?.let { img -> try { imgCat(img, p) } catch (_: Exception) { null } }?.let { String(it) }
             val donorCil = listOfNotNull(dcat("vendor", "etc/selinux/vendor_sepolicy.cil"), dcat("odm", "etc/selinux/odm_sepolicy.cil")).joinToString("\n").ifEmpty { null }
             // konteksty (sciezki, wlasciwosci, uslugi) - do tlumaczenia typow vendora dawcy na typy bazy
@@ -583,10 +600,11 @@ class Franken(
         val halRules = ArrayList<String>()
         val halSets = ArrayList<HalRules>()
         val halAll = HashMap<HalRules, List<String>>()
-        val aodSet = if (FEATURE_AOD !in features) null else aodRules(vendorSide,
-            listOfNotNull(sys("etc/selinux/plat_property_contexts"), cat("vendor", "etc/selinux/vendor_property_contexts"),
-                cat("odm", "etc/selinux/odm_property_contexts")).joinToString("\n") { String(it) })
-        for (h in BASE_HAL_RULES + listOfNotNull(aodSet)) {
+        val propCtx = listOfNotNull(sys("etc/selinux/plat_property_contexts"), cat("vendor", "etc/selinux/vendor_property_contexts"),
+            cat("odm", "etc/selinux/odm_property_contexts")).joinToString("\n") { String(it) }
+        val aodSet = if (FEATURE_AOD !in features) null else aodRules(vendorSide, propCtx)
+        val perfSet = if (FEATURE_PERF !in features) null else perfRules(texts.values.toList(), propCtx)
+        for (h in (if (minimal) emptyList() else BASE_HAL_RULES) + listOfNotNull(aodSet, perfSet)) {
             if (h.feature != null && h.feature !in features) continue
             if (h.domain !in declared) continue
             val all = h.rules.flatMap(::expand)
@@ -718,6 +736,12 @@ class Franken(
             false
         } finally { dir.deleteRecursively() }
 
+        if (minimal && (!compiled || verdict != null || extra.isNotEmpty() || halRules.isEmpty())) {
+            log(tr("SELinux (Wydajnosc, dawca ColorOS): reguly NIE dopisane (${when { !compiled -> "brak secilc - nie da sie sprawdzic"; verdict != null -> "polityka sie nie kompiluje: $verdict"; extra.isNotEmpty() -> "polityka wymaga zmian vendora (${short(extra)})"; else -> "nie kompiluja sie${halFallback?.let { ": $it" } ?: ""}" }}) - vendor bez zmian, ekrany Wydajnosc pominiete",
+                "SELinux (Performance, ColorOS donor): rules NOT added (${when { !compiled -> "no secilc - cannot verify"; verdict != null -> "the policy does not compile: $verdict"; extra.isNotEmpty() -> "the policy needs vendor changes (${short(extra)})"; else -> "they do not compile${halFallback?.let { ": $it" } ?: ""}" }}) - vendor unchanged, Performance screens skipped",
+                "SELinux (Производительность, донор ColorOS): правила НЕ добавлены (${when { !compiled -> "нет secilc - проверить нельзя"; verdict != null -> "политика не компилируется: $verdict"; extra.isNotEmpty() -> "политике нужны изменения vendor (${short(extra)})"; else -> "не компилируются${halFallback?.let { ": $it" } ?: ""}" }}) - vendor без изменений, экраны Производительность пропущены"))
+            return
+        }
         if (dup.isNotEmpty()) log(tr("SELinux: te same typy w dawcy i vendorze (${dup.size}): ${short(dup.sorted())} - dozwolone (init kompiluje z -m)",
             "SELinux: same types in donor and vendor (${dup.size}): ${short(dup.sorted())} - allowed (init compiles with -m)",
             "SELinux: одинаковые типы у донора и в vendor (${dup.size}): ${short(dup.sorted())} - допустимо (init компилирует с -m)"))
@@ -840,8 +864,7 @@ class Franken(
         val rel = AOD_NODE.removePrefix("/sys")
         var sysfs = "sysfs"
         var bestPath = -1
-        val genfs = Regex("""\(genfscon\s+sysfs\s+"?([^"\s()]+)"?\s+\(\s*\S+\s+\S+\s+([A-Za-z0-9_]+)""")
-        for (t in vendorSide) for (m in genfs.findAll(t)) {
+        for (t in vendorSide) for (m in GENFS_SYSFS.findAll(t)) {
             val path = m.groupValues[1]
             if ((rel == path || rel.startsWith(path.trimEnd('/') + "/")) && path.length > bestPath) { bestPath = path.length; sysfs = m.groupValues[2] }
         }
@@ -855,6 +878,67 @@ class Franken(
             "(allow $PRIV_APP $sysfs (file (read getattr open)))",
             "(allow init $sysfs (file (write open getattr)))",
         ), feature = FEATURE_AOD)
+    }
+
+    /** Typ SELinux wlasciwosci [name] wedlug property_contexts (najdluzszy pasujacy wpis; bez wpisu default_prop). */
+    private fun propType(name: String, propContexts: String): String {
+        var best = -1
+        var prop: String? = null
+        for (l in propContexts.lines()) {
+            val c = l.substringBefore('#').trim().split(WS)
+            if (c.size < 2) continue
+            val exact = c.getOrNull(2) == "exact"
+            val ok = if (exact) c[0] == name else c[0] == "*" || name.startsWith(c[0])
+            val len = if (c[0] == "*") 0 else c[0].length
+            if (ok && len > best) { best = len; prop = c[1].split(':').getOrNull(2) }
+        }
+        return prop ?: "default_prop"
+    }
+
+    /** Typy genfscon sysfs: dla sciezki [rel] (wzgledem /sys) najdluzszy pasujacy wpis; bez wpisu "sysfs". */
+    private fun sysfsType(cil: List<String>, rel: String): String {
+        var t = "sysfs"
+        var bestPath = -1
+        for (x in cil) for (m in GENFS_SYSFS.findAll(x)) {
+            val path = m.groupValues[1]
+            if ((rel == path || rel.startsWith(path.trimEnd('/') + "/")) && path.length > bestPath) { bestPath = path.length; t = m.groupValues[2] }
+        }
+        return t
+    }
+
+    /**
+     * Reguly ekranow Wydajnosc ([FEATURE_PERF]): wbudowany Franken Flasher ustawia wlasciwosci vendor.franken.*,
+     * a init (product/[PERF_RC_PATH]) zapisuje limity CPU (cpufreq) i GPU (kgsl) albo uruchamia [PERF_SH_PATH] jako shell
+     * (cmd package compile, cmd appops, am set-standby-bucket - te polecenia wymagaja uid shell albo system).
+     */
+    private fun perfRules(cil: List<String>, propContexts: String): HalRules {
+        val prop = propType(PERF_REQ_PROP, propContexts)
+        val cpu = sysfsType(cil, "/devices/system/cpu/cpufreq/policy0/scaling_max_freq")
+        val gpu = LinkedHashSet<String>()
+        for (x in cil) for (m in GENFS_SYSFS.findAll(x)) if (m.groupValues[1].contains("kgsl")) gpu += m.groupValues[2]
+        if (gpu.isEmpty()) gpu += "sysfs"
+        val nodes = (listOf(cpu) + gpu).distinct()
+        return HalRules("init", "Wydajnosc", "Performance",
+            "wbudowany Franken Flasher ustawia vendor.franken.* ($prop), init zapisuje limity CPU ($cpu) i GPU (${gpu.joinToString()}) i uruchamia polecenia jako shell",
+            "the embedded Franken Flasher sets vendor.franken.* ($prop), init writes CPU ($cpu) and GPU (${gpu.joinToString()}) limits and runs commands as shell",
+            listOf(
+                "(allow $PRIV_APP $prop (property_service (set)))",
+                "(allow $PRIV_APP $prop (file (read getattr map open)))",
+                "(allow $PRIV_APP property_socket (sock_file (write)))",
+                "(allow $PRIV_APP init (unix_stream_socket (connectto)))",
+                "(allow init shell (process (transition rlimitinh siginh noatsecure)))",
+                "(allow shell init (process (sigchld)))",
+                "(allow shell shell_exec (file (entrypoint read execute open getattr map)))",
+                "(allow shell $prop (property_service (set)))",
+                "(allow shell $prop (file (read getattr map open)))",
+                // /sys/class/kgsl/kgsl-3d0 to dowiazanie w katalogach o typie sysfs
+                "(allow $PRIV_APP sysfs (dir (search getattr)))",
+                "(allow $PRIV_APP sysfs (lnk_file (read getattr)))",
+            ) + nodes.flatMap { t -> listOf(
+                "(allow init $t (file (write open getattr)))",
+                "(allow $PRIV_APP $t (file (read open getattr)))",
+                "(allow $PRIV_APP $t (dir (search read open getattr)))",
+            ) }, feature = FEATURE_PERF)
     }
 
     private fun typeTokens(stmt: String): Set<String> {
@@ -2032,7 +2116,7 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
      * (LuxKeepalive.kt; czujnik z pliku displayconfig daje pod AOSP odczyt tylko przy wlaczeniu).
      */
     private fun embedApp(productImg: File, apk: File, out: File, dt2w: Boolean = false, overlay: ByteArray? = null,
-                         torchFix: Boolean = false, luxKeepalive: Boolean = false, aodLight: Boolean = false): File? {
+                         torchFix: Boolean = false, luxKeepalive: Boolean = false, aodLight: Boolean = false, perf: Boolean = false): File? {
         step(tr("Franken Flasher -> aplikacja systemowa", "Franken Flasher -> system app", "Franken Flasher -> системное приложение"))
         val pkg = "pl.luki.frankenflasher"
         // Plik konfiguracji nakladek w product: wtedy liczy sie tylko to, co w nim wpisane - dopisujemy swoja
@@ -2051,6 +2135,13 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
         <permission name="android.permission.RECOVERY"/>
         <permission name="android.permission.WRITE_SECURE_SETTINGS"/>
         <permission name="android.permission.BATTERY_STATS"/>
+        <permission name="android.permission.CHANGE_COMPONENT_ENABLED_STATE"/>
+        <permission name="android.permission.DUMP"/>
+        <permission name="android.permission.FORCE_STOP_PACKAGES"/>
+        <permission name="android.permission.GET_APP_OPS_STATS"/>
+        <permission name="android.permission.MEDIA_CONTENT_CONTROL"/>
+        <permission name="android.permission.PACKAGE_USAGE_STATS"/>
+        <permission name="android.permission.REAL_GET_TASKS"/>
     </privapp-permissions>
 </permissions>
 """
@@ -2089,14 +2180,16 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
             ensureDir("etc/permissions")
             val xmlTpl = firstFile("etc/permissions", 0)?.let { p.templateOf(it) } ?: apkTpl
             p.putFile("etc/permissions/privapp-permissions-$pkg.xml", xml.toByteArray(), xmlTpl)
-            if (dt2w || luxKeepalive || aodLight) {
+            if (dt2w || luxKeepalive || aodLight || perf) {
                 p.putFile("etc/franken.prop", ("# Franken: ustawienia miksu dla wbudowanego Franken Flashera\n" +
                     "# dt2w=1 - \"Dotknij dwukrotnie, by wybudzic\": aplikacja wlacza gest w panelu dotyku (IOplusTouch) wedlug przelacznika\n" +
                     "# lux_keepalive=1 - automatyczna jasnosc: aplikacja co 1,5 s wymusza nowy odczyt czujnika swiatla (LuxKeepalive)\n" +
                     "# aod_light=1 - jasnosc AOD panelu: aplikacja wedlug czujnika lux_aod ustawia $AOD_PROP (AodLight), init zapisuje panel\n" +
                     "dt2w=${if (dt2w) 1 else 0}\n" +
                     "lux_keepalive=${if (luxKeepalive) 1 else 0}\n" +
-                    "aod_light=${if (aodLight) 1 else 0}\n").toByteArray(), xmlTpl)
+                    "# perf=1 - ekrany Wydajnosc: optymalizacja aplikacji, limity CPU/GPU, aplikacje w tle ($PERF_RC_PATH)\n" +
+                    "aod_light=${if (aodLight) 1 else 0}\n" +
+                    "perf=${if (perf) 1 else 0}\n").toByteArray(), xmlTpl)
             }
             // zawsze (takze miks stock): usluga PowerInsight dziala caly czas
             ensureDir("etc/sysconfig")
@@ -2134,6 +2227,12 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
                 ensureDir("etc/init")
                 p.putFile(AOD_RC_PATH, AOD_RC.toByteArray(), firstFile("etc/init", 0)?.let { p.templateOf(it) } ?: xmlTpl)
             }
+            if (perf) {
+                ensureDir("etc/init")
+                ensureDir("etc/franken")
+                p.putFile(PERF_RC_PATH, PERF_RC.toByteArray(), firstFile("etc/init", 0)?.let { p.templateOf(it) } ?: xmlTpl)
+                p.putFile(PERF_SH_PATH, PERF_SH.toByteArray(), xmlTpl)
+            }
             p.commit()
         }
         if (overlay != null) log(tr("nakladka frameworka: product/$OVERLAY_PATH (${overlay.size / 1024 + 1} KB) - suwak jasnosci przy automatycznej " +
@@ -2154,6 +2253,12 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
                 "every 1.5 s while the screen is on (under AOSP the sensor only measures when enabled, so brightness stayed put)",
             "автояркость: etc/franken.prop lux_keepalive=1 - встроенный Franken Flasher (служба переднего плана) при включённом экране каждые 1,5 с " +
                 "запрашивает новое значение $LIGHT_SENSOR_TYPE (под AOSP датчик измеряет только при включении, яркость стояла на месте)"))
+        if (perf) log(tr("Wydajnosc: product/$PERF_RC_PATH, $PERF_SH_PATH i etc/franken.prop perf=1 - w Franken Flasherze ekrany optymalizacji aplikacji, " +
+                "limitow CPU/GPU i aplikacji w tle (autostart, aktywnosc w tle, zamrazanie); bez roota - polecenia wykonuje init",
+            "Performance: product/$PERF_RC_PATH, $PERF_SH_PATH and etc/franken.prop perf=1 - Franken Flasher screens for app optimisation, " +
+                "CPU/GPU limits and background apps (autostart, background activity, freezing); no root - init runs the commands",
+            "Производительность: product/$PERF_RC_PATH, $PERF_SH_PATH и etc/franken.prop perf=1 - экраны Franken Flasher для оптимизации приложений, " +
+                "лимитов CPU/GPU и фоновых приложений (автозапуск, фон, заморозка); без root - команды выполняет init"))
         if (aodLight) log(tr("jasnosc AOD: product/$AOD_RC_PATH i etc/franken.prop aod_light=1 - wbudowany Franken Flasher przy wylaczonym ekranie " +
                 "czyta czujnik qti.sensor.lux_aod i ustawia panel na ${AOD_NITS_HIGH.toInt()} nitow (jasno) albo ${AOD_NITS_LOW.toInt()} nitow (ciemno), jak ColorOS; bez tego AOD zawsze ${AOD_NITS_HIGH.toInt()} nitow",
             "AOD brightness: product/$AOD_RC_PATH and etc/franken.prop aod_light=1 - with the screen off the embedded Franken Flasher " +
@@ -2532,6 +2637,59 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
 
         const val FEATURE_DT2W = "dt2w"
         const val FEATURE_AOD = "aod"
+        const val FEATURE_PERF = "perf"
+        val GENFS_SYSFS = Regex("""\(genfscon\s+sysfs\s+"?([^"\s()]+)"?\s+\(\s*\S+\s+\S+\s+([A-Za-z0-9_]+)""")
+
+        /**
+         * Ekrany Wydajnosc wbudowanego Franken Flashera (pakiet perf) bez roota: aplikacja ustawia wlasciwosci vendor.franken.*,
+         * init zapisuje limity CPU/GPU ("kapply") albo uruchamia [PERF_SH] jako uid shell ("perf_req": id|polecenie|pakiet|arg,
+         * wynik w perf_res: id|kod|ostatnia linia). Polecenia i argumenty sprawdzane w skrypcie (bez dowolnych komend).
+         */
+        const val PERF_REQ_PROP = "vendor.franken.perf_req"
+        const val PERF_RC_PATH = "etc/init/franken-perf.rc"
+        const val PERF_SH_PATH = "etc/franken/franken-perf.sh"
+        const val PERF_POLICIES = 8
+        val PERF_SH = """#!/system/bin/sh
+# Franken: polecenia ekranow Wydajnosc wbudowanego Franken Flashera (uruchamia init jako shell, $PERF_RC_PATH)
+# zadanie: $PERF_REQ_PROP = <id>|<polecenie>|<pakiet>|<argument>; wynik: vendor.franken.perf_res = <id>|<kod>|<komunikat>
+req=${'$'}(getprop $PERF_REQ_PROP)
+id=${'$'}{req%%|*}; rest=${'$'}{req#*|}
+cmd=${'$'}{rest%%|*}; rest=${'$'}{rest#*|}
+pkg=${'$'}{rest%%|*}; arg=${'$'}{rest#*|}
+res() { setprop vendor.franken.perf_res "${'$'}id|${'$'}1|${'$'}(echo "${'$'}2" | tail -n 1 | tr -d '|' | cut -c1-60)"; exit 0; }
+case "${'$'}pkg" in ""|*[!A-Za-z0-9_.]*) res 2 "zly pakiet" ;; esac
+case "${'$'}cmd" in
+    dexopt)
+        case "${'$'}arg" in speed-profile|speed|verify) ;; *) res 2 "zly tryb" ;; esac
+        out=${'$'}(cmd package compile -m "${'$'}arg" -f "${'$'}pkg" 2>&1); rc=${'$'}?
+        echo "${'$'}out" | grep -q "Success" && rc=0
+        res ${'$'}rc "${'$'}out" ;;
+    bg)
+        case "${'$'}arg" in ignore) b=restricted ;; allow) b=active ;; *) res 2 "zly tryb" ;; esac
+        out=${'$'}(cmd appops set --user 0 "${'$'}pkg" RUN_ANY_IN_BACKGROUND "${'$'}arg" 2>&1); rc=${'$'}?
+        am set-standby-bucket "${'$'}pkg" "${'$'}b" >/dev/null 2>&1
+        res ${'$'}rc "${'$'}{out:-OK}" ;;
+    *) res 2 "zle polecenie" ;;
+esac
+"""
+        val PERF_RC = buildString {
+            append("# Franken: ekrany Wydajnosc wbudowanego Franken Flashera (bez roota)\n")
+            append("service franken_perf /system/bin/sh /product/$PERF_SH_PATH\n")
+            append("    user shell\n    group shell\n    seclabel u:r:shell:s0\n    disabled\n    oneshot\n\n")
+            append("on property:$PERF_REQ_PROP=*\n    start franken_perf\n\n")
+            append("# limity CPU/GPU: aplikacja ustawia wartosci, potem vendor.franken.kapply (brak wartosci = bez zmian)\n")
+            append("on property:vendor.franken.kapply=*\n")
+            for (i in 0 until PERF_POLICIES) {
+                val d = "/sys/devices/system/cpu/cpufreq/policy$i"
+                append("    write $d/scaling_max_freq \${vendor.franken.p${i}_max}\n")
+                append("    write $d/scaling_min_freq \${vendor.franken.p${i}_min}\n")
+                append("    write $d/scaling_max_freq \${vendor.franken.p${i}_max}\n")
+                append("    write $d/scaling_governor \${vendor.franken.p${i}_gov}\n")
+            }
+            append("    write /sys/class/kgsl/kgsl-3d0/max_clock_mhz \${vendor.franken.gpu_max}\n")
+            append("    write /sys/class/kgsl/kgsl-3d0/min_clock_mhz \${vendor.franken.gpu_min}\n")
+            append("    write /sys/class/kgsl/kgsl-3d0/max_clock_mhz \${vendor.franken.gpu_max}\n")
+        }
 
         /**
          * Jasnosc AOD panelu Oplusa pod systemem AOSP. W AOD (LP1) panel swieci wlasna jasnoscia: aod_light_mode 0 = 50 nitow,

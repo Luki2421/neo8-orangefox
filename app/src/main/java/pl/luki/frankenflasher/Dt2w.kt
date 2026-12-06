@@ -166,6 +166,8 @@ class FrankenBoot : BroadcastReceiver() {
         LuxKeepalive.ensureService(ctx, intent.action ?: "start")
         // PowerInsight (bateria): na kazdym systemie, takze na miksie stock i bez wbudowania
         pl.luki.frankenflasher.powerinsight.PowerInsightService.ensure(ctx, intent.action ?: "start")
+        // Wydajnosc: limity CPU/GPU po restarcie (pamiec CE - po odblokowaniu)
+        if (intent.action != Intent.ACTION_LOCKED_BOOT_COMPLETED) pl.luki.frankenflasher.perf.Perf.onBoot(ctx)
         if (!Dt2w.enabled(ctx)) return
         Log.i("FrankenDT2W", "${intent.action}")
         Dt2w.apply(ctx)

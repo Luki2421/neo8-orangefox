@@ -1,0 +1,524 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package pl.luki.frankenflasher.perf
+
+import android.content.Context
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import pl.luki.frankenflasher.powerinsight.PiIcons
+import pl.luki.frankenflasher.powerinsight.PiLocale
+import pl.luki.frankenflasher.powerinsight.PowerInsightAppTheme
+import pl.luki.frankenflasher.powerinsight.PowerInsightService
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Wydajnosc tego telefonu (miks Franken): optymalizacja aplikacji, limity CPU/GPU, aplikacje w tle - jak w AxionOS
+ * (AxionParts), ale bez frameworku AxionOS, takze na miksach z ColorOS. Mechanizmy w [Perf].
+ */
+class PerfActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: Context) {
+        val lang = PiLocale.lang(newBase)
+        PiLocale.locale = PiLocale.localeFor(lang, newBase)
+        super.attachBaseContext(PiLocale.wrap(newBase, lang))
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        PiLocale.syncI18n(this)
+        // zamrazanie i dlugie operacje dzialaja w procesie uslugi PowerInsight
+        PowerInsightService.ensure(this, "Wydajnosc")
+        setContent { PowerInsightAppTheme { PerfRoot(onExit = { finish() }) } }
+    }
+}
+
+private fun t(pl: String, en: String) = if (PiLocale.polish) pl else en
+
+private enum class Page { Home, Dexopt, Kernel, Bg }
+
+@Composable
+private fun PerfRoot(onExit: () -> Unit) {
+    val ctx = LocalContext.current
+    var page by rememberSaveable { mutableStateOf(Page.Home) }
+    val avail = remember { Perf.available(ctx) }
+    BackHandler(page != Page.Home) { page = Page.Home }
+    val title = when (page) {
+        Page.Home -> t("Wydajność", "Performance")
+        Page.Dexopt -> t("Optymalizacja aplikacji", "App optimisation")
+        Page.Kernel -> t("Limity CPU i GPU", "CPU and GPU limits")
+        Page.Bg -> t("Aplikacje w tle", "Background apps")
+    }
+    Scaffold(topBar = {
+        TopAppBar(title = { Text(title) }, navigationIcon = {
+            IconButton(onClick = { if (page == Page.Home) onExit() else page = Page.Home }) { Icon(PiIcons.ArrowBack, null) }
+        })
+    }) { pad ->
+        Box(Modifier.padding(pad).fillMaxSize()) {
+            when (page) {
+                Page.Home -> Home(avail) { page = it }
+                Page.Dexopt -> DexoptScreen(avail)
+                Page.Kernel -> KernelScreen(avail)
+                Page.Bg -> BgScreen(avail)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Note(text: String, warn: Boolean = false) {
+    Surface(color = if (warn) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+        Text(text, Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium,
+            color = if (warn) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+private val unavailableText get() = t(
+    "Działa w miksie Franken 2.9.8+ z wbudowanym Franken Flasherem (product/etc/franken.prop: perf=1). Zbuduj miks ponownie tą wersją.",
+    "Works in a Franken 2.9.8+ mix with the embedded Franken Flasher (product/etc/franken.prop: perf=1). Rebuild the mix with this version.")
+
+@Composable
+private fun Home(avail: Boolean, open: (Page) -> Unit) {
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!avail) item { Note(unavailableText, warn = true) }
+        item { Tile(PiIcons.Speed, t("Optymalizacja aplikacji", "App optimisation"), t("Kompilacja ODEX - szybsze uruchamianie aplikacji", "ODEX compilation - faster app launch")) { open(Page.Dexopt) } }
+        item { Tile(PiIcons.FlashOn, t("Limity CPU i GPU", "CPU and GPU limits"), t("Minimalne i maksymalne zegary, governor", "Minimum and maximum clocks, governor")) { open(Page.Kernel) } }
+        item { Tile(PiIcons.Apps, t("Aplikacje w tle", "Background apps"), t("Autostart, aktywność w tle, zamrażanie", "Autostart, background activity, freezing")) { open(Page.Bg) } }
+    }
+}
+
+@Composable
+private fun Tile(icon: ImageVector, title: String, sub: String, onClick: () -> Unit) {
+    Card(Modifier.fillMaxWidth().clickable(onClick = onClick), shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                Icon(icon, null, Modifier.padding(12.dp).size(28.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            }
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(PiIcons.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------- optymalizacja aplikacji
+
+@Composable
+private fun DexoptScreen(avail: Boolean) {
+    val ctx = LocalContext.current
+    var mode by rememberSaveable { mutableStateOf("speed-profile") }
+    var apps by remember { mutableStateOf<List<Perf.App>?>(null) }
+    var status by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val st by Perf.dex.collectAsStateWithLifecycle()
+    LaunchedEffect(st.done / 5, st.finishedAt) {
+        withContext(Dispatchers.IO) {
+            if (apps == null) apps = Perf.optimisableApps(ctx)
+            status = Perf.dexoptStatus()
+        }
+    }
+    val list = apps
+    val need = list?.filter { !Perf.isGood(status[it.pkg], mode) }.orEmpty()
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (!avail) item { Note(unavailableText, warn = true) }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Stat(t("Do optymalizacji", "To optimise"), if (list == null) "…" else need.size.toString(), Modifier.weight(1f))
+                Stat(t("Wszystkich", "Total"), list?.size?.toString() ?: "…", Modifier.weight(1f))
+            }
+        }
+        if (list != null && status.isEmpty()) item {
+            Note(t("Nie odczytano stanu kompilacji (dumpsys package dexopt) - lista pokazuje wszystkie aplikacje.",
+                "Compilation state not read (dumpsys package dexopt) - the list shows all apps."))
+        }
+        item {
+            Column {
+                ModeRow(mode == "speed-profile", t("Szybki (speed-profile)", "Quick (speed-profile)"),
+                    t("Często używany kod, mało miejsca - to samo robi system w nocy", "Frequently used code, little space - the system does this at night")) { mode = "speed-profile" }
+                ModeRow(mode == "speed", t("Pełny (speed)", "Full (speed)"),
+                    t("Cała aplikacja - najszybsze uruchamianie, więcej miejsca i czasu", "Whole app - fastest launch, more space and time")) { mode = "speed" }
+            }
+        }
+        item {
+            if (st.running) OutlinedButton(onClick = { Perf.stopDexopt() }, Modifier.fillMaxWidth()) { Text(t("Zatrzymaj", "Stop")) }
+            else Button(onClick = { Perf.startDexopt(need.map { it.pkg }, mode) }, Modifier.fillMaxWidth(), enabled = avail && need.isNotEmpty()) {
+                Text(if (need.isEmpty() && list != null) t("Wszystko zoptymalizowane", "All optimised") else t("Optymalizuj teraz (${need.size})", "Optimise now (${need.size})"))
+            }
+        }
+        if (st.running || st.finishedAt > 0) item {
+            Column {
+                if (st.running) {
+                    Text("${st.done + 1} / ${st.total} · ${st.current}", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(progress = { if (st.total == 0) 0f else st.done / st.total.toFloat() }, Modifier.fillMaxWidth())
+                } else Text(t("Gotowe: ${st.done - st.failed} z ${st.total}", "Done: ${st.done - st.failed} of ${st.total}") +
+                    (if (st.failed > 0) t(", błędy: ${st.failed} (${st.last})", ", errors: ${st.failed} (${st.last})") else ""),
+                    style = MaterialTheme.typography.bodySmall, color = if (st.failed > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+            }
+        }
+        if (list == null) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+        else items(list.sortedBy { Perf.isGood(status[it.pkg], mode) }, key = { it.pkg }) { a ->
+            val s = status[a.pkg]
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(a.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(a.pkg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Chip(s ?: "?", Perf.isGood(s, mode))
+            }
+            HorizontalDivider()
+        }
+    }
+}
+
+@Composable
+private fun Stat(label: String, value: String, modifier: Modifier) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(16.dp), modifier = modifier) {
+        Column(Modifier.padding(14.dp)) {
+            Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, fontSize = 26.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+@Composable
+private fun Chip(text: String, good: Boolean) {
+    Surface(color = if (good) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.tertiaryContainer, shape = RoundedCornerShape(8.dp)) {
+        Text(text, Modifier.padding(horizontal = 8.dp, vertical = 3.dp), style = MaterialTheme.typography.labelSmall,
+            color = if (good) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onTertiaryContainer)
+    }
+}
+
+@Composable
+private fun ModeRow(selected: Boolean, title: String, sub: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected, onClick)
+        Column {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------- limity CPU i GPU
+
+private class Lim(val min: Int, val max: Int, val gov: String)
+
+@Composable
+private fun KernelScreen(avail: Boolean) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var clusters by remember { mutableStateOf<List<Perf.Cluster>?>(null) }
+    var gpu by remember { mutableStateOf<Perf.Gpu?>(null) }
+    val lim = remember { mutableStateMapOf<Int, Lim>() }   // indeksy w tablicy czestotliwosci
+    var gMin by remember { mutableIntStateOf(0) }
+    var gMax by remember { mutableIntStateOf(0) }
+    val cur = remember { mutableStateMapOf<Int, Int>() }
+    var gCur by remember { mutableIntStateOf(0) }
+    var restore by remember { mutableStateOf(Perf.prefs(ctx).getBoolean("restore_boot", false)) }
+    var msg by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    fun idx(l: List<Int>, v: Int) = l.indices.minByOrNull { abs(l[it] - v) } ?: 0
+    suspend fun load() {
+        val c = withContext(Dispatchers.IO) { Perf.clusters() }
+        val g = withContext(Dispatchers.IO) { Perf.gpu() }
+        val p = Perf.prefs(ctx)
+        val e = p.edit()
+        c.forEach { k -> if (!p.contains("def_gov${k.policy}") && k.gov.isNotEmpty()) e.putString("def_gov${k.policy}", k.gov) }
+        e.apply()
+        lim.clear()
+        c.forEach { k -> lim[k.policy] = Lim(idx(k.freqs, k.min), idx(k.freqs, k.max), k.gov) }
+        if (g != null) { gMin = idx(g.freqs, g.min); gMax = idx(g.freqs, g.max) }
+        clusters = c; gpu = g
+    }
+    LaunchedEffect(Unit) {
+        load()
+        while (true) {
+            withContext(Dispatchers.IO) {
+                clusters?.forEach { cur[it.policy] = Perf.curFreq(it.policy) }
+                gCur = Perf.gpuCur()
+            }
+            delay(1000)
+        }
+    }
+
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!avail) item { Note(unavailableText, warn = true) }
+        val cl = clusters
+        if (cl == null) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+        else {
+            if (cl.isEmpty()) item { Note(t("Brak odczytu cpufreq (/sys/devices/system/cpu/cpufreq).", "cpufreq not readable (/sys/devices/system/cpu/cpufreq)."), warn = true) }
+            items(cl, key = { it.policy }) { k ->
+                val l = lim[k.policy] ?: return@items
+                Group(t("Rdzenie ${k.cpus}", "Cores ${k.cpus}"), t("teraz ${(cur[k.policy] ?: k.cur) / 1000} MHz", "now ${(cur[k.policy] ?: k.cur) / 1000} MHz")) {
+                    FreqSlider("min", k.freqs.map { it / 1000 }, l.min) { v -> lim[k.policy] = Lim(v, maxOf(v, l.max), l.gov) }
+                    FreqSlider("max", k.freqs.map { it / 1000 }, l.max) { v -> lim[k.policy] = Lim(minOf(v, l.min), v, l.gov) }
+                    if (k.govs.isNotEmpty()) GovRow(l.gov, k.govs) { g -> lim[k.policy] = Lim(l.min, l.max, g) }
+                }
+            }
+            gpu?.let { g ->
+                item {
+                    Group("GPU", t("teraz $gCur MHz", "now $gCur MHz")) {
+                        FreqSlider("min", g.freqs, gMin) { v -> gMin = v; if (gMax < v) gMax = v }
+                        FreqSlider("max", g.freqs, gMax) { v -> gMax = v; if (gMin > v) gMin = v }
+                    }
+                }
+            }
+            item {
+                Note(t("Governor: ColorOS i AxionOS są strojone pod walt - inny może popsuć płynność i czas pracy. " +
+                    "Usługa wydajności systemu może przy grach i nagrzaniu nadpisać maksimum - po zastosowaniu sprawdź odczyt.",
+                    "Governor: ColorOS and AxionOS are tuned for walt - another one can hurt smoothness and battery life. " +
+                    "The system performance service may override the maximum in games or when hot - check the read-back after applying."))
+            }
+            item {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(t("Przywracaj po restarcie", "Restore after reboot"), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                    Switch(restore, { restore = it; Perf.prefs(ctx).edit().putBoolean("restore_boot", it).apply() })
+                }
+            }
+            msg?.let { (m, ok) -> item { Text(m, style = MaterialTheme.typography.bodySmall, color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) } }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(enabled = avail && !busy, modifier = Modifier.weight(1f), onClick = {
+                        busy = true
+                        scope.launch {
+                            val r = withContext(Dispatchers.IO) { Perf.restoreDefaults(ctx).also { Thread.sleep(700) } }
+                            load()
+                            msg = (if (r.ok) t("Przywrócono domyślne", "Defaults restored") else t("Błąd: ${r.msg}", "Error: ${r.msg}")) to r.ok
+                            busy = false
+                        }
+                    }) { Text(t("Przywróć domyślne", "Restore defaults")) }
+                    Button(enabled = avail && !busy, modifier = Modifier.weight(1f), onClick = {
+                        busy = true
+                        scope.launch {
+                            val e = Perf.prefs(ctx).edit()
+                            cl.forEach { k ->
+                                lim[k.policy]?.let { l ->
+                                    e.putString("p${k.policy}_min", k.freqs[l.min].toString())
+                                    e.putString("p${k.policy}_max", k.freqs[l.max].toString())
+                                    if (l.gov.isNotEmpty()) e.putString("p${k.policy}_gov", l.gov)
+                                }
+                            }
+                            gpu?.let { g -> e.putString("gpu_min", g.freqs[gMin].toString()); e.putString("gpu_max", g.freqs[gMax].toString()) }
+                            e.commit()
+                            val r = withContext(Dispatchers.IO) { Perf.applyLimits(ctx).also { Thread.sleep(700) } }
+                            val now = withContext(Dispatchers.IO) { Perf.clusters() to Perf.gpu() }
+                            val held = cl.all { k -> val l = lim[k.policy]; l == null || now.first.firstOrNull { it.policy == k.policy }?.max == k.freqs[l.max] }
+                            msg = if (!r.ok) t("Błąd: ${r.msg}", "Error: ${r.msg}") to false
+                            else now.first.joinToString(" · ") { "${it.cpus}: ${it.min / 1000}-${it.max / 1000} MHz ${it.gov}" } +
+                                (now.second?.let { " · GPU ${it.min}-${it.max} MHz" } ?: "") +
+                                (if (held) "" else t(" - system nadpisał część limitów", " - the system overrode some limits")) to held
+                            busy = false
+                        }
+                    }) { Text(t("Zastosuj", "Apply")) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Group(title: String, right: String, content: @Composable () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text(right, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+            Spacer(Modifier.height(6.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun FreqSlider(label: String, freqsMhz: List<Int>, index: Int, onChange: (Int) -> Unit) {
+    val n = freqsMhz.size
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.width(36.dp), style = MaterialTheme.typography.bodyMedium)
+        Slider(value = index.toFloat(), onValueChange = { onChange(it.roundToInt().coerceIn(0, n - 1)) },
+            valueRange = 0f..maxOf(1, n - 1).toFloat(), steps = maxOf(0, n - 2), modifier = Modifier.weight(1f))
+        Text("${freqsMhz.getOrElse(index) { 0 }} MHz", Modifier.width(84.dp), style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun GovRow(gov: String, govs: List<String>, onPick: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Governor", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Box {
+            TextButton(onClick = { open = true }) { Text(gov.ifEmpty { "?" }) }
+            DropdownMenu(open, { open = false }) {
+                govs.forEach { g -> DropdownMenuItem(text = { Text(g) }, onClick = { open = false; onPick(g) }) }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------- aplikacje w tle
+
+@Composable
+private fun BgScreen(avail: Boolean) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var apps by remember { mutableStateOf<List<Perf.BgApp>?>(null) }
+    val over = remember { mutableStateMapOf<String, Perf.BgApp>() }
+    var query by rememberSaveable { mutableStateOf("") }
+    var minutes by remember { mutableIntStateOf(Perf.freezeMinutes(ctx)) }
+    var err by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { apps = withContext(Dispatchers.IO) { Perf.bgApps(ctx) } }
+
+    fun refresh(p: String) = scope.launch {
+        val pm = ctx.packageManager
+        val a = (over[p] ?: apps?.firstOrNull { it.pkg == p }) ?: return@launch
+        val n = withContext(Dispatchers.IO) {
+            val r = Perf.bootReceivers(pm, p)
+            Perf.BgApp(p, a.label, r, r.isNotEmpty() && Perf.autostartOn(pm, r), Perf.bgAllowed(ctx, p), p in Perf.freezeSet(ctx))
+        }
+        over[p] = n
+    }
+
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!avail) item { Note(unavailableText, warn = true) }
+        item {
+            Note(t("Aplikacja bez autostartu albo zamrożona nie dostaje powiadomień push, dopóki jej nie otworzysz - komunikatorów lepiej nie ruszać.",
+                "An app without autostart or a frozen one gets no push notifications until you open it - better leave messengers alone."))
+        }
+        item {
+            var open by remember { mutableStateOf(false) }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(t("Zamrażaj po wyjściu z aplikacji", "Freeze after leaving the app"), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                Box {
+                    TextButton(onClick = { open = true }) { Text("$minutes min") }
+                    DropdownMenu(open, { open = false }) {
+                        listOf(1, 5, 15, 30, 60).forEach { m ->
+                            DropdownMenuItem(text = { Text("$m min") }, onClick = {
+                                open = false; minutes = m
+                                Perf.prefs(ctx).edit().putInt("freeze_min", m).apply(); Perf.Freezer.kick()
+                            })
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            val f = Perf.Freezer
+            if (f.frozen > 0 || f.lastError != null) Text(
+                (if (f.frozen > 0) t("Zamrożono od uruchomienia: ${f.frozen}, ostatnio ${f.lastPkg}", "Frozen since start: ${f.frozen}, last ${f.lastPkg}") else "") +
+                    (f.lastError?.let { t(" · błąd: $it", " · error: $it") } ?: ""),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        err?.let { e -> item { Text(e, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) } }
+        item {
+            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
+                placeholder = { Text(t("Szukaj aplikacji", "Search apps")) })
+        }
+        val list = apps
+        if (list == null) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+        else items(list.map { over[it.pkg] ?: it }.filter { query.isBlank() || it.label.contains(query, true) || it.pkg.contains(query, true) }, key = { it.pkg }) { a ->
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Text(a.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(a.pkg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    SwitchRow(t("Autostart", "Autostart"), if (a.receivers.isEmpty()) t("nie uruchamia się sama", "does not start itself") else null,
+                        a.autostart, avail && a.receivers.isNotEmpty()) { on ->
+                        over[a.pkg] = Perf.BgApp(a.pkg, a.label, a.receivers, on, a.bg, a.freeze)
+                        scope.launch { err = withContext(Dispatchers.IO) { Perf.setAutostart(ctx, a.pkg, on) }?.let { t("Autostart: $it", "Autostart: $it") }; refresh(a.pkg) }
+                    }
+                    SwitchRow(t("Aktywność w tle", "Background activity"), null, a.bg, avail) { on ->
+                        over[a.pkg] = Perf.BgApp(a.pkg, a.label, a.receivers, a.autostart, on, a.freeze)
+                        scope.launch {
+                            val r = withContext(Dispatchers.IO) { Perf.setBg(a.pkg, on) }
+                            err = if (r.ok) null else t("Aktywność w tle: ${r.msg}", "Background activity: ${r.msg}")
+                            refresh(a.pkg)
+                        }
+                    }
+                    SwitchRow(t("Zamrażaj w tle", "Freeze in background"), null, a.freeze, avail) { on ->
+                        Perf.setFreeze(ctx, a.pkg, on)
+                        over[a.pkg] = Perf.BgApp(a.pkg, a.label, a.receivers, a.autostart, a.bg, on)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(title: String, sub: String?, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            sub?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        Switch(checked, onChange, enabled = enabled)
+    }
+}

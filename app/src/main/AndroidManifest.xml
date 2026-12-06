@@ -29,6 +29,16 @@
     <uses-permission android:name="android.permission.BATTERY_STATS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
+    <!-- Wydajnosc (perf/Perf.kt) w miksie Franken 2.9.8+, przez privapp-permissions: autostart (odbiorniki startu systemu
+         innych aplikacji), zamrazanie (zatrzymanie po czasie w tle: lista procesow, zdarzenia uzycia, odtwarzanie),
+         stan kompilacji aplikacji (dumpsys package dexopt), stan aktywnosci w tle (appops) -->
+    <uses-permission android:name="android.permission.CHANGE_COMPONENT_ENABLED_STATE" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.DUMP" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.FORCE_STOP_PACKAGES" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.GET_APP_OPS_STATS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.MEDIA_CONTENT_CONTROL" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.REAL_GET_TASKS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
 
@@ -73,6 +83,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Wydajnosc: optymalizacja aplikacji, limity CPU/GPU, aplikacje w tle (miks Franken 2.9.8+) -->
+        <activity
+            android:name=".perf.PerfActivity"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.PowerInsight" />
         <!-- PowerInsight: statystyki baterii zbierane caly czas (w PenguinOS w system_server) -->
         <service
             android:name=".powerinsight.PowerInsightService"

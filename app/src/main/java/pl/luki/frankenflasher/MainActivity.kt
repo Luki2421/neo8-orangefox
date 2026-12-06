@@ -270,6 +270,10 @@ class MainActivity : Activity() {
         ui.row(cBat, ui.button(tr("PowerInsight: prad, kondycja, zuzycie", "PowerInsight: current, health, usage", "PowerInsight: ток, состояние, расход"), G) {
             startActivity(Intent(this, pl.luki.frankenflasher.powerinsight.PowerInsightActivity::class.java))
         })
+        val cPerf = ui.card(p1, tr("Wydajnosc tego telefonu", "This phone's performance", "Производительность этого телефона"))
+        ui.row(cPerf, ui.button(tr("Optymalizacja aplikacji, limity CPU/GPU, aplikacje w tle", "App optimisation, CPU/GPU limits, background apps", "Оптимизация приложений, лимиты CPU/GPU, фоновые приложения"), G) {
+            startActivity(Intent(this, pl.luki.frankenflasher.perf.PerfActivity::class.java))
+        })
         if (FrankenConf.present(this)) {
             // miks Franken: przelaczniki takze tutaj - niektore systemy (PenguinOS) nie maja ich w Ustawieniach
             val cPhone = ui.card(p1, tr("Ten telefon (miks Franken)", "This phone (Franken mix)", "Этот телефон (сборка Franken)"))

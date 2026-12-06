@@ -31,6 +31,8 @@ class PowerInsightService : Service() {
         engine.setServiceRunning(true)
         // miks Franken: jasnosc AOD panelu Oplusa wedlug czujnika lux_aod (proces tej uslugi dziala zawsze)
         pl.luki.frankenflasher.AodLight.start(this)
+        // miks Franken: zamrazanie aplikacji w tle (ekran Wydajnosc)
+        pl.luki.frankenflasher.perf.Perf.Freezer.start(this)
         Log.i(TAG, "usluga uruchomiona")
     }
 
