@@ -2222,7 +2222,9 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
                     "lux_keepalive=${if (luxKeepalive) 1 else 0}\n" +
                     "# perf=1 - ekrany Wydajnosc: optymalizacja aplikacji, limity CPU/GPU, aplikacje w tle ($PERF_RC_PATH)\n" +
                     "aod_light=${if (aodLight) 1 else 0}\n" +
-                    "perf=${if (perf) 1 else 0}\n").toByteArray(), xmlTpl)
+                    "perf=${if (perf) 1 else 0}\n" +
+                    "# perf_dex=1 - kompilacja aplikacji przez osobna usluge jako uid shell ($PERF_DEX_PROP)\n" +
+                    "perf_dex=${if (perf) 1 else 0}\n").toByteArray(), xmlTpl)
             }
             // zawsze (takze miks stock): usluga PowerInsight dziala caly czas
             ensureDir("etc/sysconfig")
@@ -2679,13 +2681,16 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
          * wynik w perf_res: id|kod|ostatnia linia). Polecenia i argumenty sprawdzane w skrypcie (bez dowolnych komend).
          */
         const val PERF_REQ_PROP = "vendor.franken.perf_req"
+        /** Kompilacja ART: usluga ART przyjmuje polecenia tylko od uid shell albo root - osobna usluga init jako shell. */
+        const val PERF_DEX_PROP = "vendor.franken.dex_req"
         const val PERF_RC_PATH = "etc/init/franken-perf.rc"
         const val PERF_SH_PATH = "etc/franken/franken-perf.sh"
         const val PERF_POLICIES = 8
         val PERF_SH = """#!/system/bin/sh
 # Franken: polecenia ekranow Wydajnosc wbudowanego Franken Flashera (uruchamia init jako shell, $PERF_RC_PATH)
 # zadanie: $PERF_REQ_PROP = <id>|<polecenie>|<pakiet>|<argument>; wynik: vendor.franken.perf_res = <id>|<kod>|<komunikat>
-req=${'$'}(getprop $PERF_REQ_PROP)
+# argument: wlasciwosc z zadaniem (franken_dex jako uid shell: $PERF_DEX_PROP), domyslnie $PERF_REQ_PROP (uid system)
+req=${'$'}(getprop ${'$'}{1:-$PERF_REQ_PROP})
 # mksh traktuje "|" we wzorcu ${'$'}{x%%|*} jako alternatywe - podzial przez IFS (bez here-doc: nie potrzeba pliku tymczasowego)
 set -f; oifs=${'$'}IFS; IFS='|'; set -- ${'$'}req; IFS=${'$'}oifs; set +f
 id=${'$'}1; cmd=${'$'}2; pkg=${'$'}3; arg=${'$'}4
@@ -2716,6 +2721,10 @@ esac
             // uid system: ColorOS ("monitorowanie uprawnien") odrzuca cmd appops set od uid shell; domena SELinux nadal shell
             append("    user system\n    group system\n    seclabel u:r:shell:s0\n    disabled\n    oneshot\n\n")
             append("on property:$PERF_REQ_PROP=*\n    start franken_perf\n\n")
+            // ART (cmd package compile) odrzuca uid system: "ART service shell commands need root or shell"
+            append("service franken_dex /system/bin/sh /product/$PERF_SH_PATH $PERF_DEX_PROP\n")
+            append("    user shell\n    group shell\n    seclabel u:r:shell:s0\n    disabled\n    oneshot\n\n")
+            append("on property:$PERF_DEX_PROP=*\n    start franken_dex\n\n")
             append("# limity CPU/GPU: aplikacja ustawia wartosci, potem vendor.franken.kapply (brak wartosci = bez zmian)\n")
             append("on property:vendor.franken.kapply=*\n")
             for (i in 0 until PERF_POLICIES) {

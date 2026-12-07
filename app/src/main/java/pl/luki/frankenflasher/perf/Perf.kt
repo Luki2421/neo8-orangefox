@@ -39,6 +39,7 @@ internal object Perf {
     private const val PREFS = "perf"
     private const val REQ = "vendor.franken.perf_req"
     private const val RES = "vendor.franken.perf_res"
+    private const val DEX_REQ = "vendor.franken.dex_req"
     private const val CPUFREQ = "/sys/devices/system/cpu/cpufreq"
     private const val KGSL = "/sys/class/kgsl/kgsl-3d0"
 
@@ -75,7 +76,9 @@ internal object Perf {
     /** Polecenie w product/etc/franken/franken-perf.sh (uid system, domena shell, przez init - ColorOS blokuje uid shell przy appops); czeka na wynik. */
     fun run(cmd: String, pkg: String, arg: String, timeoutMs: Long = 180_000): Res = synchronized(reqLock) {
         val id = seq.incrementAndGet().toString()
-        try { setProp(RES, "-"); setProp(REQ, "$id|$cmd|$pkg|$arg") } catch (e: Throwable) { return Res(-3, e.message ?: e.toString()) }
+        // dexopt przez usluge jako uid shell (ART), reszta jako uid system (ColorOS blokuje appops od shell); miks < 2.9.17: jedna usluga
+        val reqProp = if (cmd == "dexopt" && FrankenConf.read()["perf_dex"] == "1") DEX_REQ else REQ
+        try { setProp(RES, "-"); setProp(reqProp, "$id|$cmd|$pkg|$arg") } catch (e: Throwable) { return Res(-3, e.message ?: e.toString()) }
         val end = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < end) {
             val r = getProp(RES)
