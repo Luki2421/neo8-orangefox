@@ -219,11 +219,12 @@ internal object Perf {
 
     class App(val pkg: String, val label: String, val system: Boolean)
 
-    /** Aplikacje z kodem: zainstalowane przez uzytkownika i zaktualizowane systemowe. */
-    fun optimisableApps(ctx: Context): List<App> {
+    /** Aplikacje z kodem: zainstalowane przez uzytkownika i zaktualizowane systemowe; [system] - takze wbudowane w obrazy. */
+    fun optimisableApps(ctx: Context, system: Boolean = false): List<App> {
         val pm = ctx.packageManager
         return pm.getInstalledApplications(0).filter { a ->
-            (a.flags and ApplicationInfo.FLAG_HAS_CODE) != 0 && (a.flags and ApplicationInfo.FLAG_SYSTEM == 0 || a.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0)
+            (a.flags and ApplicationInfo.FLAG_HAS_CODE) != 0 &&
+                (system || a.flags and ApplicationInfo.FLAG_SYSTEM == 0 || a.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0)
         }.map { App(it.packageName, it.loadLabel(pm).toString(), it.flags and ApplicationInfo.FLAG_SYSTEM != 0) }.sortedBy { it.label.lowercase() }
     }
 
@@ -240,8 +241,12 @@ internal object Perf {
     @Volatile private var dexStop = false
 
     /** Kompilacja po kolei (watek w procesie aplikacji - usluga PowerInsight trzyma go przy zycia). */
+    /** Pakiety ostatniej kompilacji (ekran pokazuje te, ktore zostaly bez zmian). */
+    @Volatile var lastPkgs: Set<String> = emptySet()
+
     fun startDexopt(pkgs: List<String>, mode: String) {
         if (_dex.value.running || pkgs.isEmpty()) return
+        lastPkgs = pkgs.toSet()
         dexStop = false
         _dex.value = DexState(true, 0, pkgs.size)
         Thread {
@@ -298,11 +303,26 @@ internal object Perf {
 
     class BgApp(val pkg: String, val label: String, val receivers: List<ComponentName>, val autostart: Boolean, val bg: Boolean, val freeze: Boolean)
 
-    fun bgApps(ctx: Context): List<BgApp> {
+    /** Uslugi, bez ktorych telefon nie dziala (polaczenia, SMS, interfejs, sieci, GMS) - nigdy na liscie systemowych. */
+    private val PROTECTED = listOf("android", "com.android.systemui", "com.android.phone", "com.android.server.telecom",
+        "com.android.providers.", "com.android.networkstack", "com.android.bluetooth", "com.android.nfc", "com.android.se",
+        "com.android.shell", "com.android.keychain", "com.android.permissioncontroller", "com.android.cellbroadcast",
+        "com.google.android.gms", "com.google.android.gsf", "com.google.android.ext.services", "com.qualcomm.", "com.qti.",
+        "vendor.qti.", "com.android.ims", "com.oplus.ims", "com.android.launcher", "com.oplus.launcher", "com.android.inputmethod",
+        "com.oplus.battery", "com.oplus.athena", "com.oplus.securitypermission", "com.coloros.safecenter")
+
+    fun isProtected(p: String) = PROTECTED.any { if (it.endsWith(".")) p.startsWith(it) else p == it || p.startsWith("$it.") }
+
+    /** Aplikacje z ikona; [system] - takze systemowe bez ikony, ktore uruchamiaja sie same (z pominieciem [PROTECTED]). */
+    fun bgApps(ctx: Context, system: Boolean = false): List<BgApp> {
         val pm = ctx.packageManager
         val fr = freezeSet(ctx)
-        val launch = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+        var launch = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
             .map { it.activityInfo.packageName }.toSet() - ctx.packageName
+        if (system) launch = launch + pm.getInstalledApplications(0).filter { a ->
+            a.flags and ApplicationInfo.FLAG_SYSTEM != 0 && a.flags and ApplicationInfo.FLAG_PERSISTENT == 0 &&
+                !isProtected(a.packageName) && bootReceivers(pm, a.packageName).isNotEmpty()
+        }.map { it.packageName } - ctx.packageName
         return launch.mapNotNull { p ->
             val ai = try { pm.getApplicationInfo(p, 0) } catch (_: Exception) { return@mapNotNull null }
             val r = bootReceivers(pm, p)

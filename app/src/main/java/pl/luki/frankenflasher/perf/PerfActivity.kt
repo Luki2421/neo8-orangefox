@@ -177,13 +177,10 @@ private fun DexoptScreen(avail: Boolean) {
     var mode by rememberSaveable { mutableStateOf("speed-profile") }
     var apps by remember { mutableStateOf<List<Perf.App>?>(null) }
     var status by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var sys by rememberSaveable { mutableStateOf(false) }
     val st by Perf.dex.collectAsStateWithLifecycle()
-    LaunchedEffect(st.done / 5, st.finishedAt) {
-        withContext(Dispatchers.IO) {
-            if (apps == null) apps = Perf.optimisableApps(ctx)
-            status = Perf.dexoptStatus()
-        }
-    }
+    LaunchedEffect(sys) { apps = null; apps = withContext(Dispatchers.IO) { Perf.optimisableApps(ctx, sys) } }
+    LaunchedEffect(st.done / 5, st.finishedAt) { status = withContext(Dispatchers.IO) { Perf.dexoptStatus() } }
     val list = apps
     val need = list?.filter { !Perf.isGood(status[it.pkg], mode) }.orEmpty()
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -193,6 +190,11 @@ private fun DexoptScreen(avail: Boolean) {
                 Stat(t("Do optymalizacji", "To optimise"), if (list == null) "…" else need.size.toString(), Modifier.weight(1f))
                 Stat(t("Wszystkich", "Total"), list?.size?.toString() ?: "…", Modifier.weight(1f))
             }
+        }
+        item {
+            SwitchRow(t("Pokaż aplikacje systemowe", "Show system apps"),
+                t("Wbudowane w obrazy - zwykle skompilowane już przy budowie ROM-u", "Built into the images - usually compiled when the ROM was built"),
+                sys, !st.running) { sys = it }
         }
         if (list != null && status.isEmpty()) item {
             Note(t("Nie odczytano stanu kompilacji (dumpsys package dexopt) - lista pokazuje wszystkie aplikacje.",
@@ -221,6 +223,12 @@ private fun DexoptScreen(avail: Boolean) {
                 } else Text(t("Gotowe: ${st.done - st.failed} z ${st.total}", "Done: ${st.done - st.failed} of ${st.total}") +
                     (if (st.failed > 0) t(", błędy: ${st.failed} (${st.last})", ", errors: ${st.failed} (${st.last})") else ""),
                     style = MaterialTheme.typography.bodySmall, color = if (st.failed > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                // speed-profile kompiluje tylko kod z profilu uzycia - aplikacja bez profilu (rzadko otwierana) zostaje "verify"
+                val same = need.count { it.pkg in Perf.lastPkgs }
+                if (!st.running && mode == "speed-profile" && same > 0) Text(
+                    t("Bez zmian: $same - te aplikacje nie mają jeszcze profilu użycia (rzadko otwierane), więc tryb Szybki zostawia verify. Otwórz je kilka razy albo wybierz Pełny (speed).",
+                        "Unchanged: $same - these apps have no usage profile yet (rarely opened), so Quick mode leaves verify. Open them a few times or choose Full (speed)."),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         if (list == null) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
@@ -575,7 +583,8 @@ private fun BgScreen(avail: Boolean) {
     var err by remember { mutableStateOf<String?>(null) }
     // blad przy konkretnej aplikacji - widoczny przy przelaczniku, takze po przewinieciu listy
     val cardErr = remember { mutableStateMapOf<String, String>() }
-    LaunchedEffect(Unit) { apps = withContext(Dispatchers.IO) { Perf.bgApps(ctx) } }
+    var sys by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(sys) { apps = null; apps = withContext(Dispatchers.IO) { Perf.bgApps(ctx, sys) } }
 
     fun refresh(p: String) = scope.launch {
         val pm = ctx.packageManager
@@ -616,6 +625,16 @@ private fun BgScreen(avail: Boolean) {
                 (if (f.frozen > 0) t("Zamrożono od uruchomienia: ${f.frozen}, ostatnio ${f.lastPkg}", "Frozen since start: ${f.frozen}, last ${f.lastPkg}") else "") +
                     (f.lastError?.let { t(" · błąd: $it", " · error: $it") } ?: ""),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        item {
+            SwitchRow(t("Pokaż aplikacje systemowe", "Show system apps"),
+                t("Także bez ikony, które uruchamiają się same. Telefon, SMS, interfejs, sieci i usługi Google są pominięte.",
+                    "Also those without an icon that start by themselves. Phone, SMS, UI, networking and Google services are left out."),
+                sys, true) { sys = it }
+        }
+        if (sys) item {
+            Note(t("Systemowe zmieniaj pojedynczo i sprawdzaj telefon - wyłączenie autostartu albo zamrażanie usługi może zepsuć powiadomienia, synchronizację lub funkcje ColorOS. Cofniesz to tym samym przełącznikiem.",
+                "Change system apps one at a time and check the phone - disabling autostart or freezing a service may break notifications, sync or ColorOS features. Undo with the same switch."), warn = true)
         }
         err?.let { e -> item { Text(e, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) } }
         item {
