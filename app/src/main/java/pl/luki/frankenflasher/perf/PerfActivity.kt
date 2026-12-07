@@ -98,7 +98,7 @@ class PerfActivity : ComponentActivity() {
 
 private fun t(pl: String, en: String) = if (PiLocale.polish) pl else en
 
-private enum class Page { Home, Dexopt, Kernel, Bg }
+private enum class Page { Home, Dexopt, Kernel, Stats, Bg }
 
 @Composable
 private fun PerfRoot(onExit: () -> Unit) {
@@ -110,6 +110,7 @@ private fun PerfRoot(onExit: () -> Unit) {
         Page.Home -> t("Wydajność", "Performance")
         Page.Dexopt -> t("Optymalizacja aplikacji", "App optimisation")
         Page.Kernel -> t("Limity CPU i GPU", "CPU and GPU limits")
+        Page.Stats -> t("Czas w częstotliwościach", "Time in frequencies")
         Page.Bg -> t("Aplikacje w tle", "Background apps")
     }
     Scaffold(topBar = {
@@ -122,6 +123,7 @@ private fun PerfRoot(onExit: () -> Unit) {
                 Page.Home -> Home(avail) { page = it }
                 Page.Dexopt -> DexoptScreen(avail)
                 Page.Kernel -> KernelScreen(avail)
+                Page.Stats -> StatsScreen()
                 Page.Bg -> BgScreen(avail)
             }
         }
@@ -147,6 +149,7 @@ private fun Home(avail: Boolean, open: (Page) -> Unit) {
         if (!avail) item { Note(unavailableText, warn = true) }
         item { Tile(PiIcons.Speed, t("Optymalizacja aplikacji", "App optimisation"), t("Kompilacja ODEX - szybsze uruchamianie aplikacji", "ODEX compilation - faster app launch")) { open(Page.Dexopt) } }
         item { Tile(PiIcons.FlashOn, t("Limity CPU i GPU", "CPU and GPU limits"), t("Minimalne i maksymalne zegary, governor", "Minimum and maximum clocks, governor")) { open(Page.Kernel) } }
+        item { Tile(PiIcons.Assessment, t("Czas w częstotliwościach", "Time in frequencies"), t("Ile CPU i GPU pracowały na każdym zegarze", "How long CPU and GPU ran at each clock")) { open(Page.Stats) } }
         item { Tile(PiIcons.Apps, t("Aplikacje w tle", "Background apps"), t("Autostart, aktywność w tle, zamrażanie", "Autostart, background activity, freezing")) { open(Page.Bg) } }
     }
 }
@@ -165,6 +168,89 @@ private fun Tile(icon: ImageVector, title: String, sub: String, onClick: () -> U
                 Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Icon(PiIcons.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------- czas w czestotliwosciach
+
+private fun dur(ms: Long): String {
+    val m = ms / 60_000
+    return when {
+        m >= 60 -> "${m / 60} h ${m % 60} min"
+        m >= 1 -> "$m min"
+        else -> "${ms / 1000} s"
+    }
+}
+
+@Composable
+private fun StatsScreen() {
+    val ctx = LocalContext.current
+    var cpu by remember { mutableStateOf<List<Perf.Residency>>(emptyList()) }
+    var gpu by remember { mutableStateOf<Perf.Residency?>(null) }
+    var loaded by remember { mutableStateOf(false) }
+    var base by remember { mutableStateOf(Perf.residencyBase(ctx)) }
+    var showAll by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val r = withContext(Dispatchers.IO) { Perf.cpuResidency() to Perf.gpuResidency() }
+            cpu = r.first; gpu = r.second; loaded = true
+            delay(5000)
+        }
+    }
+    val all = cpu.map { Perf.minus(it, base) } + listOfNotNull(gpu?.let { Perf.minus(it, base) })
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            val since = base?.let { java.text.SimpleDateFormat("d.MM HH:mm", PiLocale.locale).format(java.util.Date(it.since)) }
+            Note(if (since != null) t("Od wyzerowania: $since. Głęboki sen telefonu nie jest liczony.", "Since reset: $since. Phone deep sleep is not counted.")
+                else t("Od uruchomienia telefonu. Głęboki sen telefonu nie jest liczony.", "Since the phone booted. Phone deep sleep is not counted."))
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = {
+                    val raw = cpu + listOfNotNull(gpu)
+                    Perf.residencyReset(ctx, raw); base = Perf.residencyBase(ctx)
+                }, enabled = cpu.isNotEmpty() || gpu != null, modifier = Modifier.weight(1f)) { Text(t("Zeruj teraz", "Reset now")) }
+                OutlinedButton(onClick = { Perf.residencyReset(ctx, null); base = null }, enabled = base != null, modifier = Modifier.weight(1f)) {
+                    Text(t("Od uruchomienia", "Since boot"))
+                }
+            }
+        }
+        item { SwitchRow(t("Pokaż też nieużywane zegary", "Also show unused clocks"), null, showAll, true) { showAll = it } }
+        if (loaded && all.isEmpty()) item {
+            Note(t("Brak statystyk - jądro nie udostępnia cpufreq stats ani devfreq trans_stat albo SELinux blokuje odczyt.",
+                "No statistics - the kernel exposes no cpufreq stats or devfreq trans_stat, or SELinux blocks reading."), warn = true)
+        }
+        all.forEach { r ->
+            item(key = r.key) {
+                val title = if (r.key == "gpu") "GPU" else t("Rdzenie ${r.name}", "Cores ${r.name}")
+                Group(title, t("średnio ${r.avg} MHz", "avg ${r.avg} MHz")) {
+                    val total = r.total
+                    val rows = if (showAll) r.rows else r.rows.filter { total > 0 && it.second * 1000 / total >= 1 }
+                    rows.asReversed().forEach { (f, ms) ->
+                        val frac = if (total > 0) ms.toFloat() / total else 0f
+                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("$f", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(52.dp), textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                            Spacer(Modifier.width(10.dp))
+                            LinearProgressIndicator(progress = { frac }, modifier = Modifier.weight(1f).height(8.dp),
+                                drawStopIndicator = {}, gapSize = 0.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text("%.1f%%".format(PiLocale.locale, frac * 100), style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(48.dp),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                            Text(dur(ms), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.width(78.dp), textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                        }
+                    }
+                    Text(t("MHz · razem ${dur(total)} · ${r.source}", "MHz · total ${dur(total)} · ${r.source}"),
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+                }
+            }
+        }
+        if (all.isNotEmpty()) item {
+            Note(t("CPU: czas, w którym klaster miał ustawiony dany zegar, razem z chwilami bezczynności rdzeni. " +
+                    "GPU (devfreq): czas na każdym zegarze, także w spoczynku; gpu_clock_stats liczy tylko czas pracy.",
+                "CPU: time the cluster was set to each clock, including core idle moments. " +
+                    "GPU (devfreq): time at each clock, including idle; gpu_clock_stats counts busy time only."))
         }
     }
 }

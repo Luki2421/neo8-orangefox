@@ -144,6 +144,78 @@ internal object Perf {
 
     fun gpuCur(): Int = rd("$KGSL/clock_mhz")?.toIntOrNull() ?: ((rd("$KGSL/gpuclk")?.toLongOrNull() ?: 0L) / 1_000_000).toInt()
 
+    // ---------------------------------------------------------------- czas w czestotliwosciach
+
+    /** Czas w czestotliwosciach jednego zrodla: (MHz, ms), rosnaco po czestotliwosci. */
+    class Residency(val key: String, val name: String, val rows: List<Pair<Int, Long>>, val source: String) {
+        val total: Long get() = rows.sumOf { it.second }
+        /** Srednia wazona czasem, MHz. */
+        val avg: Int get() = if (total == 0L) 0 else (rows.sumOf { it.first.toDouble() * it.second } / total).toInt()
+    }
+
+    private fun sumRows(rows: List<Pair<Int, Long>>) = rows.groupBy { it.first }.map { (k, v) -> k to v.sumOf { it.second } }.sortedBy { it.first }
+
+    /** cpufreq stats/time_in_state kazdego klastra (jednostki 10 ms; czas glebokiego uspienia telefonu nie jest liczony). */
+    fun cpuResidency(): List<Residency> = File(CPUFREQ).listFiles { f -> f.name.startsWith("policy") }.orEmpty()
+        .mapNotNull { f -> f.name.removePrefix("policy").toIntOrNull()?.let { it to f } }.sortedBy { it.first }
+        .mapNotNull { (n, f) ->
+            val rows = rd("${f.path}/stats/time_in_state")?.lines()?.mapNotNull { l ->
+                val p = l.trim().split(Regex("\\s+"))
+                val k = p.getOrNull(0)?.toLongOrNull(); val t = p.getOrNull(1)?.toLongOrNull()
+                if (k == null || t == null) null else (k / 1000).toInt() to t * 10
+            }
+            if (rows.isNullOrEmpty()) null else Residency("p$n", rd("${f.path}/related_cpus") ?: "policy$n", sumRows(rows), "cpufreq stats/time_in_state")
+        }
+
+    /** GPU: devfreq trans_stat (czas na czestotliwosci, ms), inaczej kgsl gpu_clock_stats (czas pracy na poziomie, us). */
+    fun gpuResidency(): Residency? {
+        val df = listOf("$KGSL/devfreq/trans_stat") + File("/sys/class/devfreq").listFiles { f -> f.name.contains("kgsl") }.orEmpty().map { "${it.path}/trans_stat" }
+        for (path in df) {
+            val s = rd(path) ?: continue
+            val rows = s.lines().mapNotNull { l ->
+                val m = Regex("""^\s*\*?\s*(\d+):\s+(.*)$""").find(l) ?: return@mapNotNull null
+                val nums = m.groupValues[2].trim().split(Regex("\\s+")).mapNotNull { it.toLongOrNull() }
+                if (nums.isEmpty()) null else (m.groupValues[1].toLong() / 1_000_000).toInt() to nums.last()
+            }.filter { it.first > 0 }
+            if (rows.isNotEmpty()) return Residency("gpu", "GPU", sumRows(rows), "devfreq trans_stat")
+        }
+        val f = ints(rd("$KGSL/gpu_available_frequencies")).map { it / 1_000_000 }   // kolejnosc poziomow kgsl (0 = najwyzszy)
+        val t = rd("$KGSL/gpu_clock_stats")?.split(Regex("\\s+"))?.mapNotNull { it.toLongOrNull() }.orEmpty()
+        if (f.isEmpty() || t.isEmpty()) return null
+        return Residency("gpu", "GPU", sumRows(f.zip(t).filter { it.first > 0 }.map { it.first to it.second / 1000 }), "kgsl gpu_clock_stats")
+    }
+
+    private fun bootCount(ctx: Context) = android.provider.Settings.Global.getInt(ctx.contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
+
+    /** Punkt zerowania statystyk (licznikow jadra nie da sie wyzerowac bez roota - aplikacja odejmuje zapamietany stan). */
+    class Base(val since: Long, val map: Map<String, Map<Int, Long>>)
+
+    fun residencyReset(ctx: Context, all: List<Residency>?) {
+        val e = prefs(ctx).edit()
+        if (all == null) e.remove("res_base")
+        else e.putString("res_base", "${bootCount(ctx)};${System.currentTimeMillis()};" +
+            all.joinToString("|") { r -> r.key + "=" + r.rows.joinToString(",") { "${it.first}:${it.second}" } })
+        e.apply()
+    }
+
+    /** Zapamietany punkt zerowania albo null (brak albo z poprzedniego uruchomienia telefonu). */
+    fun residencyBase(ctx: Context): Base? {
+        val p = prefs(ctx).getString("res_base", null)?.split(';', limit = 3) ?: return null
+        if (p.size < 3 || p[0] != bootCount(ctx).toString()) return null
+        val m = p[2].split('|').filter { it.contains('=') }.associate { x ->
+            val k = x.substringBefore('='); k to x.substringAfter('=').split(',').mapNotNull { y ->
+                val a = y.substringBefore(':').toIntOrNull(); val b = y.substringAfter(':').toLongOrNull()
+                if (a == null || b == null) null else a to b
+            }.toMap()
+        }
+        return Base(p[1].toLongOrNull() ?: 0L, m)
+    }
+
+    fun minus(r: Residency, b: Base?): Residency {
+        val m = b?.map?.get(r.key) ?: return r
+        return Residency(r.key, r.name, r.rows.map { (f, t) -> f to (t - (m[f] ?: 0L)).coerceAtLeast(0L) }, r.source)
+    }
+
     // ---------------------------------------------------------------- limity CPU/GPU
 
     /** Zapisane limity (prefs) do wlasciwosci i "kapply" - init zapisuje je do sysfs. */
