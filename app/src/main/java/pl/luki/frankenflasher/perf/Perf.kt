@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * Ekrany Wydajnosc wbudowanego Franken Flashera (miks Franken 2.9.8+, franken.prop perf=1), bez roota:
  *  - wlasciwosci vendor.franken.* (aplikacja moze je ustawiac dzieki regulom SELinux dopisanym przez Franken),
  *  - init (product/etc/init/franken-perf.rc) zapisuje limity CPU/GPU po "kapply" albo uruchamia
- *    product/etc/franken/franken-perf.sh jako uid shell (cmd package compile, cmd appops, am set-standby-bucket),
+ *    product/etc/franken/franken-perf.sh jako uid system (domena SELinux shell) (cmd package compile, cmd appops, am set-standby-bucket),
  *  - uprawnienia uprzywilejowane z privapp-permissions: autostart (wylaczanie odbiornikow startu systemu), zamrazanie
  *    (zatrzymanie aplikacji po czasie w tle), stan kompilacji (dumpsys package dexopt).
  */
@@ -72,7 +72,7 @@ internal object Perf {
     private val reqLock = Any()
     private val seq = AtomicInteger((System.currentTimeMillis() / 1000 % 100000).toInt())
 
-    /** Polecenie w product/etc/franken/franken-perf.sh (uid shell przez init); czeka na wynik. */
+    /** Polecenie w product/etc/franken/franken-perf.sh (uid system, domena shell, przez init - ColorOS blokuje uid shell przy appops); czeka na wynik. */
     fun run(cmd: String, pkg: String, arg: String, timeoutMs: Long = 180_000): Res = synchronized(reqLock) {
         val id = seq.incrementAndGet().toString()
         try { setProp(RES, "-"); setProp(REQ, "$id|$cmd|$pkg|$arg") } catch (e: Throwable) { return Res(-3, e.message ?: e.toString()) }

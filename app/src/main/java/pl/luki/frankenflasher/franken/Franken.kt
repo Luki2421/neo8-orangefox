@@ -2675,7 +2675,7 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
 
         /**
          * Ekrany Wydajnosc wbudowanego Franken Flashera (pakiet perf) bez roota: aplikacja ustawia wlasciwosci vendor.franken.*,
-         * init zapisuje limity CPU/GPU ("kapply") albo uruchamia [PERF_SH] jako uid shell ("perf_req": id|polecenie|pakiet|arg,
+         * init zapisuje limity CPU/GPU ("kapply") albo uruchamia [PERF_SH] jako uid system w domenie shell ("perf_req": id|polecenie|pakiet|arg,
          * wynik w perf_res: id|kod|ostatnia linia). Polecenia i argumenty sprawdzane w skrypcie (bez dowolnych komend).
          */
         const val PERF_REQ_PROP = "vendor.franken.perf_req"
@@ -2713,7 +2713,8 @@ esac
         val PERF_RC = buildString {
             append("# Franken: ekrany Wydajnosc wbudowanego Franken Flashera (bez roota)\n")
             append("service franken_perf /system/bin/sh /product/$PERF_SH_PATH\n")
-            append("    user shell\n    group shell\n    seclabel u:r:shell:s0\n    disabled\n    oneshot\n\n")
+            // uid system: ColorOS ("monitorowanie uprawnien") odrzuca cmd appops set od uid shell; domena SELinux nadal shell
+            append("    user system\n    group system\n    seclabel u:r:shell:s0\n    disabled\n    oneshot\n\n")
             append("on property:$PERF_REQ_PROP=*\n    start franken_perf\n\n")
             append("# limity CPU/GPU: aplikacja ustawia wartosci, potem vendor.franken.kapply (brak wartosci = bez zmian)\n")
             append("on property:vendor.franken.kapply=*\n")
