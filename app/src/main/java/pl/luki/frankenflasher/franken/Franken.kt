@@ -2689,7 +2689,12 @@ req=${'$'}(getprop $PERF_REQ_PROP)
 # mksh traktuje "|" we wzorcu ${'$'}{x%%|*} jako alternatywe - podzial przez IFS (bez here-doc: nie potrzeba pliku tymczasowego)
 set -f; oifs=${'$'}IFS; IFS='|'; set -- ${'$'}req; IFS=${'$'}oifs; set +f
 id=${'$'}1; cmd=${'$'}2; pkg=${'$'}3; arg=${'$'}4
-res() { setprop vendor.franken.perf_res "${'$'}id|${'$'}1|${'$'}(echo "${'$'}2" | tail -n 1 | tr -d '|' | cut -c1-60)"; exit 0; }
+# komunikat: pierwsza linia z bledem (nie ostatnia linia stosu wyjatku), inaczej ostatnia; wartosc wlasciwosci max 91 znakow
+res() {
+    m=${'$'}(echo "${'$'}2" | grep -v "Exception occurred" | grep -m 1 -iE "exception|error|denied|not allowed")
+    [ -n "${'$'}m" ] || m=${'$'}(echo "${'$'}2" | tail -n 1)
+    setprop vendor.franken.perf_res "${'$'}id|${'$'}1|${'$'}(echo "${'$'}m" | tr -d '|' | cut -c1-72)"; exit 0
+}
 case "${'$'}pkg" in ""|*[!A-Za-z0-9_.]*) res 2 "zly pakiet" ;; esac
 case "${'$'}cmd" in
     dexopt)

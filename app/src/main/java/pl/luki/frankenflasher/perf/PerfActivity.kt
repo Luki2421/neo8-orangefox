@@ -573,6 +573,8 @@ private fun BgScreen(avail: Boolean) {
     var query by rememberSaveable { mutableStateOf("") }
     var minutes by remember { mutableIntStateOf(Perf.freezeMinutes(ctx)) }
     var err by remember { mutableStateOf<String?>(null) }
+    // blad przy konkretnej aplikacji - widoczny przy przelaczniku, takze po przewinieciu listy
+    val cardErr = remember { mutableStateMapOf<String, String>() }
     LaunchedEffect(Unit) { apps = withContext(Dispatchers.IO) { Perf.bgApps(ctx) } }
 
     fun refresh(p: String) = scope.launch {
@@ -636,7 +638,18 @@ private fun BgScreen(avail: Boolean) {
                         over[a.pkg] = Perf.BgApp(a.pkg, a.label, a.receivers, a.autostart, on, a.freeze)
                         scope.launch {
                             val r = withContext(Dispatchers.IO) { Perf.setBg(a.pkg, on) }
-                            err = if (r.ok) null else t("Aktywność w tle: ${r.msg}", "Background activity: ${r.msg}")
+                            val now = withContext(Dispatchers.IO) { Perf.bgAllowed(ctx, a.pkg) }
+                            val m = when {
+                                !r.ok -> t("Aktywność w tle - nie zmieniono: ${r.msg.ifEmpty { "kod ${r.code}" }}",
+                                    "Background activity - not changed: ${r.msg.ifEmpty { "code ${r.code}" }}")
+                                now != on -> t("Polecenie wykonane, ale system nadal zgłasza " + (if (now) "zgodę" else "blokadę") +
+                                    " - ColorOS może sam zarządzać tym ustawieniem (Bateria aplikacji)",
+                                    "Command done, but the system still reports " + (if (now) "allowed" else "blocked") +
+                                    " - ColorOS may manage this itself (app battery settings)")
+                                else -> null
+                            }
+                            if (m == null) cardErr.remove(a.pkg)
+                            else { cardErr[a.pkg] = m; android.widget.Toast.makeText(ctx, m, android.widget.Toast.LENGTH_LONG).show() }
                             refresh(a.pkg)
                         }
                     }
@@ -644,6 +657,7 @@ private fun BgScreen(avail: Boolean) {
                         Perf.setFreeze(ctx, a.pkg, on)
                         over[a.pkg] = Perf.BgApp(a.pkg, a.label, a.receivers, a.autostart, a.bg, on)
                     }
+                    cardErr[a.pkg]?.let { e -> Text(e, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 }
             }
         }
