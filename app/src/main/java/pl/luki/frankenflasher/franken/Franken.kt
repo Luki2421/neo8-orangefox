@@ -110,6 +110,9 @@ class Franken(
         /** Nagrywanie rozmow (jak modul "Mms + call recording lite" / or965): flagi regionu w my_region, my_stock
          *  i my_product (etc/extension), ktore ukrywaja nagrywanie; Wiadomosci (com.android.mms) odblokowuje app_v2. */
         var callRecording: Boolean = true,
+        /** Ekrany Wydajnosc wbudowanej aplikacji (optymalizacja aplikacji, limity CPU/GPU, czas w czestotliwosciach,
+         *  aplikacje w tle): usluga init, skrypt i reguly SELinux. Wylaczone: aplikacja bez tych ekranow (np. AxionOS ma wlasne). */
+        var perf: Boolean = true,
         /** Partycje logiczne brane z bazy (domyslnie jak FFF: odm, odm_dlkm, vendor, vendor_dlkm, system_dlkm). */
         var fromBase: MutableSet<String> = HW_FROM_BASE.toMutableSet(),
         /** Diagnoza startu: adb od poczatku uruchamiania i bez autoryzacji (ro.adb.secure=0), wieksze bufory logcat -
@@ -180,8 +183,10 @@ class Franken(
                 // jasnosc AOD panelu Oplusa (50/10 nitow wedlug swiatla) - przelacza wbudowana aplikacja przez init
                 if (opt.appApk?.isFile == true) features += FEATURE_AOD
             }
-            // ekrany Wydajnosc wbudowanej aplikacji (optymalizacja aplikacji, limity CPU/GPU, aplikacje w tle)
-            if (opt.appApk?.isFile == true) features += FEATURE_PERF
+            // ekrany Wydajnosc wbudowanej aplikacji (optymalizacja aplikacji, limity CPU/GPU, aplikacje w tle) - opcja
+            if (opt.appApk?.isFile == true && opt.perf) features += FEATURE_PERF
+            // PowerInsight -> Bateria: odczyt wezlow baterii (niezaleznie od Wydajnosci)
+            if (opt.appApk?.isFile == true) features += FEATURE_BATT
             // Dolby dawcy (vendor/sony/dolby w Evolution X): usluga i efekt w vendorze dawcy, ktorego miks nie bierze
             val port = try { planDonorDolby(chosen, donorImgs) } catch (e: Exception) {
                 log(tr("Dolby: nie sprawdzono vendora dawcy (${e.message}) - pomijam", "Dolby: donor vendor not checked (${e.message}) - skipped", "Dolby: vendor донора не проверен (${e.message}) - пропущено")); null
@@ -199,8 +204,11 @@ class Franken(
         }
 
         // --- dawca ColorOS: tylko reguly SELinux dla ekranow Wydajnosc wbudowanej aplikacji ---
+        if (opt.appApk?.isFile == true && !opt.perf) log(tr("Wydajnosc: wylaczona w opcjach - aplikacja bez ekranow optymalizacji, limitow CPU/GPU i aplikacji w tle",
+            "Performance: off in options - the app has no optimisation, CPU/GPU limits and background screens",
+            "Производительность: выключена в опциях - приложение без экранов оптимизации, лимитов CPU/GPU и фоновых приложений"))
         if (!aosp && opt.appApk?.isFile == true) {
-            try { checkSepolicy(chosen, outSys, donorImgs, setOf(FEATURE_PERF), minimal = true) }
+            try { checkSepolicy(chosen, outSys, donorImgs, if (opt.perf) setOf(FEATURE_PERF, FEATURE_BATT) else setOf(FEATURE_BATT), minimal = true) }
             catch (e: IOException) {
                 log(tr("Wydajnosc (wbudowana aplikacja): SELinux nie sprawdzony (${e.message}) - ekrany optymalizacji, limitow CPU/GPU i aplikacji w tle pominiete",
                     "Performance (embedded app): SELinux not checked (${e.message}) - app optimisation, CPU/GPU limits and background screens skipped",
@@ -604,7 +612,8 @@ class Franken(
             cat("odm", "etc/selinux/odm_property_contexts")).joinToString("\n") { String(it) }
         val aodSet = if (FEATURE_AOD !in features) null else aodRules(vendorSide, propCtx)
         val perfSet = if (FEATURE_PERF !in features) null else perfRules(texts.values.toList(), propCtx)
-        for (h in (if (minimal) emptyList() else BASE_HAL_RULES) + listOfNotNull(aodSet, perfSet)) {
+        val battSet = if (FEATURE_BATT !in features) null else battRules(texts.values.toList(), perfSet != null)
+        for (h in (if (minimal) emptyList() else BASE_HAL_RULES) + listOfNotNull(aodSet, perfSet, battSet)) {
             if (h.feature != null && h.feature !in features) continue
             if (h.domain !in declared) continue
             val all = h.rules.flatMap(::expand)
@@ -951,19 +960,9 @@ class Franken(
         for (x in cil) for (m in GENFS_SYSFS.findAll(x)) if (m.groupValues[1].contains("kgsl")) gpu += m.groupValues[2]
         if (gpu.isEmpty()) gpu += "sysfs"
         val nodes = (listOf(cpu) + gpu).distinct()
-        // PowerInsight -> Bateria: odczyt wezlow sterownika ladowania Oplus, power_supply, stref termicznych i drzewa urzadzen
-        val batt = LinkedHashSet<String>()
-        for (x in cil) for (m in GENFS_SYSFS.findAll(x)) {
-            val path = m.groupValues[1]
-            if (BATT_GENFS.any { path.contains(it) }) batt += m.groupValues[2]
-        }
-        batt += listOf("sysfs_batteryinfo", "sysfs_thermal").filter { t -> cil.any { it.contains("(type $t)") } }
-        batt -= nodes.toSet()
         return HalRules("init", "Wydajnosc", "Performance",
-            "wbudowany Franken Flasher ustawia vendor.franken.* ($prop), init zapisuje limity CPU ($cpu) i GPU (${gpu.joinToString()}) i uruchamia polecenia jako shell; " +
-                "PowerInsight czyta wezly baterii (${batt.size} typow)",
-            "the embedded Franken Flasher sets vendor.franken.* ($prop), init writes CPU ($cpu) and GPU (${gpu.joinToString()}) limits and runs commands as shell; " +
-                "PowerInsight reads battery nodes (${batt.size} types)",
+            "wbudowany Franken Flasher ustawia vendor.franken.* ($prop), init zapisuje limity CPU ($cpu) i GPU (${gpu.joinToString()}) i uruchamia polecenia jako shell",
+            "the embedded Franken Flasher sets vendor.franken.* ($prop), init writes CPU ($cpu) and GPU (${gpu.joinToString()}) limits and runs commands as shell",
             listOf(
                 "(allow $PRIV_APP $prop (property_service (set)))",
                 "(allow $PRIV_APP $prop (file (read getattr map open)))",
@@ -977,17 +976,39 @@ class Franken(
                 // /sys/class/kgsl/kgsl-3d0 to dowiazanie w katalogach o typie sysfs
                 "(allow $PRIV_APP sysfs (dir (search getattr)))",
                 "(allow $PRIV_APP sysfs (lnk_file (read getattr)))",
-                // drzewo urzadzen (/sys/firmware/devicetree) ma zwykle ogolny typ sysfs
-                "(allow $PRIV_APP sysfs (file (read open getattr)))",
             ) + nodes.flatMap { t -> listOf(
                 "(allow init $t (file (write open getattr)))",
                 "(allow $PRIV_APP $t (file (read open getattr)))",
                 "(allow $PRIV_APP $t (dir (search read open getattr)))",
-            ) } + batt.flatMap { t -> listOf(
+            ) }, feature = FEATURE_PERF)
+    }
+
+    /**
+     * Reguly odczytu dla PowerInsight ([FEATURE_BATT], niezaleznie od Wydajnosci): wezly sterownika ladowania Oplus,
+     * power_supply, strefy termiczne, drzewo urzadzen (karta Bateria) oraz cpufreq/kgsl (czas w czestotliwosciach,
+     * podglad zegarow) - te ostatnie tylko gdy nie daje ich juz zestaw Wydajnosc ([withPerf]).
+     */
+    private fun battRules(cil: List<String>, withPerf: Boolean): HalRules {
+        val batt = LinkedHashSet<String>()
+        for (x in cil) for (m in GENFS_SYSFS.findAll(x)) {
+            val path = m.groupValues[1]
+            if (BATT_GENFS.any { path.contains(it) } || (!withPerf && path.contains("kgsl"))) batt += m.groupValues[2]
+        }
+        batt += listOf("sysfs_batteryinfo", "sysfs_thermal").filter { t -> cil.any { it.contains("(type $t)") } }
+        if (!withPerf) batt += sysfsType(cil, "/devices/system/cpu/cpufreq/policy0/scaling_max_freq")
+        return HalRules("init", "Bateria", "Battery",
+            "PowerInsight w wbudowanym Franken Flasherze czyta wezly baterii, temperatur i zegarow (${batt.size} typow)",
+            "PowerInsight in the embedded Franken Flasher reads battery, thermal and clock nodes (${batt.size} types)",
+            listOf(
+                "(allow $PRIV_APP sysfs (dir (search getattr)))",
+                "(allow $PRIV_APP sysfs (lnk_file (read getattr)))",
+                // drzewo urzadzen (/sys/firmware/devicetree) ma zwykle ogolny typ sysfs
+                "(allow $PRIV_APP sysfs (file (read open getattr)))",
+            ) + batt.flatMap { t -> listOf(
                 "(allow $PRIV_APP $t (file (read open getattr)))",
                 "(allow $PRIV_APP $t (dir (search read open getattr)))",
                 "(allow $PRIV_APP $t (lnk_file (read getattr)))",
-            ) }, feature = FEATURE_PERF)
+            ) }, feature = FEATURE_BATT)
     }
 
     private fun typeTokens(stmt: String): Set<String> {
@@ -2689,6 +2710,7 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
         const val FEATURE_DT2W = "dt2w"
         const val FEATURE_AOD = "aod"
         const val FEATURE_PERF = "perf"
+        const val FEATURE_BATT = "batt"
         val GENFS_SYSFS = Regex("""\(genfscon\s+sysfs\s+"?([^"\s()]+)"?\s+\(\s*\S+\s+\S+\s+([A-Za-z0-9_]+)""")
 
         /**

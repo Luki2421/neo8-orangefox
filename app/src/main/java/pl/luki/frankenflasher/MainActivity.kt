@@ -271,10 +271,13 @@ class MainActivity : Activity() {
             startActivity(Intent(this, pl.luki.frankenflasher.powerinsight.PowerInsightActivity::class.java))
         })
         pl.luki.frankenflasher.perf.Perf.syncLauncher(this)
-        val cPerf = ui.card(p1, tr("Wydajnosc tego telefonu", "This phone's performance", "Производительность этого телефона"))
-        ui.row(cPerf, ui.button(tr("Optymalizacja aplikacji, limity CPU/GPU, aplikacje w tle", "App optimisation, CPU/GPU limits, background apps", "Оптимизация приложений, лимиты CPU/GPU, фоновые приложения"), G) {
-            startActivity(Intent(this, pl.luki.frankenflasher.perf.PerfActivity::class.java))
-        })
+        // tylko w miksie z Wydajnoscia (opcja przy budowie: franken.prop perf=1)
+        if (pl.luki.frankenflasher.perf.Perf.available(this)) {
+            val cPerf = ui.card(p1, tr("Wydajnosc tego telefonu", "This phone's performance", "Производительность этого телефона"))
+            ui.row(cPerf, ui.button(tr("Optymalizacja aplikacji, limity CPU/GPU, aplikacje w tle", "App optimisation, CPU/GPU limits, background apps", "Оптимизация приложений, лимиты CPU/GPU, фоновые приложения"), G) {
+                startActivity(Intent(this, pl.luki.frankenflasher.perf.PerfActivity::class.java))
+            })
+        }
         if (FrankenConf.present(this)) {
             // miks Franken: przelaczniki takze tutaj - niektore systemy (PenguinOS) nie maja ich w Ustawieniach
             val cPhone = ui.card(p1, tr("Ten telefon (miks Franken)", "This phone (Franken mix)", "Этот телефон (сборка Franken)"))
@@ -419,6 +422,11 @@ class MainActivity : Activity() {
         ui.toggle(cFr, tr("Franken Flasher jako aplikacja systemowa (restart bez roota; dawca AOSP: dotknij dwukrotnie, by wybudzic)",
             "Franken Flasher as system app (reboot without root; AOSP donor: double tap to wake)",
             "Franken Flasher как системное приложение (перезагрузка без root; донор AOSP: двойное касание для пробуждения)"), { frEmbed }, { frEmbed = it })
+        // zapamietywane - np. wylaczone dla miksu AxionOS (ma wlasne), wlaczone dla miksu z GT 8 Pro
+        ui.toggle(cFr, tr("  + Wydajnosc w aplikacji: optymalizacja aplikacji, limity CPU/GPU, czas w czestotliwosciach, aplikacje w tle",
+            "  + Performance in the app: app optimisation, CPU/GPU limits, time in frequencies, background apps",
+            "  + Производительность в приложении: оптимизация приложений, лимиты CPU/GPU, время на частотах, фоновые приложения"),
+            { prefs.getBoolean("frPerf", true) }, { prefs.edit().putBoolean("frPerf", it).apply() })
         ui.toggle(cFr, tr("biblioteki my_product/lib64 do product (Aparat)", "my_product/lib64 libraries to product (Camera)", "библиотеки my_product/lib64 в product (Камера)"), { frOpt.productLibs }, { frOpt.productLibs = it })
         ui.toggle(cFr, tr("nagrywanie rozmow (flagi regionu, jak modul Callrec)", "call recording (region flags, like the Callrec module)", "запись звонков (флаги региона, как модуль Callrec)"), { frOpt.callRecording }, { frOpt.callRecording = it })
         ui.toggle(cFr, tr("pomin my_preload", "skip my_preload", "пропустить my_preload"), { frOpt.skipMyPreload }, { frOpt.skipMyPreload = it })
@@ -1362,6 +1370,7 @@ class MainActivity : Activity() {
                 val t0 = System.currentTimeMillis()
                 val tools = pl.luki.frankenflasher.franken.erofsTools(this, ::log)
                 frOpt.appApk = if (frEmbed) File(applicationInfo.sourceDir) else null
+                frOpt.perf = prefs.getBoolean("frPerf", true)
                 frOpt.adbKeys = if (frOpt.bootDebug) readAdbKeys() else null
                 val r = pl.luki.frankenflasher.franken.Franken(b, d, out, File(filesDir, "franken_work"), tools, ::log, ::setStep).build(frOpt)
                 val fw = FirmwareFolder(r.groups.mapValues { (_, l) -> l.map { pl.luki.frankenflasher.firmware.DocImage(it) } })
