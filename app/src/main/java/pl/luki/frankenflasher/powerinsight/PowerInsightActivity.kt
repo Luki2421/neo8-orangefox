@@ -47,7 +47,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -117,6 +117,7 @@ fun PowerInsightAppTheme(content: @Composable () -> Unit) {
 
 private enum class PowerInsightTab(@StringRes val labelRes: Int) {
     Live(R.string.power_insight_tab_live),
+    Battery(R.string.power_insight_tab_battery),
     History(R.string.power_insight_tab_history),
     Apps(R.string.power_insight_tab_apps),
     Settings(R.string.power_insight_tab_settings),
@@ -219,11 +220,12 @@ fun PowerInsightRoot(viewModel: PowerInsightViewModel = viewModel()) {
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
 
-            PrimaryTabRow(
+            // Franken: 5 kart (z Bateria) - przewijany pasek, zeby etykiety sie nie lamaly
+            PrimaryScrollableTabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = Color.Transparent,
                 divider = {},
-                modifier = Modifier.padding(horizontal = 8.dp),
+                edgePadding = 8.dp,
             ) {
                 PowerInsightTab.entries.forEachIndexed { index, tab ->
                     Tab(
@@ -264,6 +266,7 @@ fun PowerInsightRoot(viewModel: PowerInsightViewModel = viewModel()) {
                             onOpenSession = { showSessionDetails = true },
                             onToggleUnit = { viewModel.setUnitWatts(!state.config.unitWatts) },
                         )
+                        PowerInsightTab.Battery -> BatteryDetailsScreen()
                         PowerInsightTab.History -> HistoryScreen(state.history)
                         PowerInsightTab.Apps -> AppsScreen(
                             apps = state.apps,

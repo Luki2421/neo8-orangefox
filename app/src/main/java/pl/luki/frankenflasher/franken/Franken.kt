@@ -951,9 +951,19 @@ class Franken(
         for (x in cil) for (m in GENFS_SYSFS.findAll(x)) if (m.groupValues[1].contains("kgsl")) gpu += m.groupValues[2]
         if (gpu.isEmpty()) gpu += "sysfs"
         val nodes = (listOf(cpu) + gpu).distinct()
+        // PowerInsight -> Bateria: odczyt wezlow sterownika ladowania Oplus, power_supply, stref termicznych i drzewa urzadzen
+        val batt = LinkedHashSet<String>()
+        for (x in cil) for (m in GENFS_SYSFS.findAll(x)) {
+            val path = m.groupValues[1]
+            if (BATT_GENFS.any { path.contains(it) }) batt += m.groupValues[2]
+        }
+        batt += listOf("sysfs_batteryinfo", "sysfs_thermal").filter { t -> cil.any { it.contains("(type $t)") } }
+        batt -= nodes.toSet()
         return HalRules("init", "Wydajnosc", "Performance",
-            "wbudowany Franken Flasher ustawia vendor.franken.* ($prop), init zapisuje limity CPU ($cpu) i GPU (${gpu.joinToString()}) i uruchamia polecenia jako shell",
-            "the embedded Franken Flasher sets vendor.franken.* ($prop), init writes CPU ($cpu) and GPU (${gpu.joinToString()}) limits and runs commands as shell",
+            "wbudowany Franken Flasher ustawia vendor.franken.* ($prop), init zapisuje limity CPU ($cpu) i GPU (${gpu.joinToString()}) i uruchamia polecenia jako shell; " +
+                "PowerInsight czyta wezly baterii (${batt.size} typow)",
+            "the embedded Franken Flasher sets vendor.franken.* ($prop), init writes CPU ($cpu) and GPU (${gpu.joinToString()}) limits and runs commands as shell; " +
+                "PowerInsight reads battery nodes (${batt.size} types)",
             listOf(
                 "(allow $PRIV_APP $prop (property_service (set)))",
                 "(allow $PRIV_APP $prop (file (read getattr map open)))",
@@ -967,10 +977,16 @@ class Franken(
                 // /sys/class/kgsl/kgsl-3d0 to dowiazanie w katalogach o typie sysfs
                 "(allow $PRIV_APP sysfs (dir (search getattr)))",
                 "(allow $PRIV_APP sysfs (lnk_file (read getattr)))",
+                // drzewo urzadzen (/sys/firmware/devicetree) ma zwykle ogolny typ sysfs
+                "(allow $PRIV_APP sysfs (file (read open getattr)))",
             ) + nodes.flatMap { t -> listOf(
                 "(allow init $t (file (write open getattr)))",
                 "(allow $PRIV_APP $t (file (read open getattr)))",
                 "(allow $PRIV_APP $t (dir (search read open getattr)))",
+            ) } + batt.flatMap { t -> listOf(
+                "(allow $PRIV_APP $t (file (read open getattr)))",
+                "(allow $PRIV_APP $t (dir (search read open getattr)))",
+                "(allow $PRIV_APP $t (lnk_file (read getattr)))",
             ) }, feature = FEATURE_PERF)
     }
 
@@ -2686,6 +2702,8 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
         const val PERF_RC_PATH = "etc/init/franken-perf.rc"
         const val PERF_SH_PATH = "etc/franken/franken-perf.sh"
         const val PERF_POLICIES = 8
+        /** Sciezki genfscon z wezlami baterii czytanymi przez PowerInsight -> Bateria. */
+        val BATT_GENFS = listOf("oplus_chg", "power_supply", "mms_gauge", "battery", "thermal", "devicetree", "/firmware")
         val PERF_SH = """#!/system/bin/sh
 # Franken: polecenia ekranow Wydajnosc wbudowanego Franken Flashera (uruchamia init jako shell, $PERF_RC_PATH)
 # zadanie: $PERF_REQ_PROP = <id>|<polecenie>|<pakiet>|<argument>; wynik: vendor.franken.perf_res = <id>|<kod>|<komunikat>

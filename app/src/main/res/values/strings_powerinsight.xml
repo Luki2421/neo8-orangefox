@@ -9,6 +9,7 @@
     <string name="power_insight_title">PowerInsight</string>
     <string name="power_insight_summary">Advanced battery analytics and real-time monitoring</string>
     <string name="power_insight_tab_live">Live</string>
+    <string name="power_insight_tab_battery">Battery</string>
     <string name="power_insight_tab_history">History</string>
     <string name="power_insight_tab_apps">Apps</string>
     <string name="power_insight_tab_settings">Settings</string>
