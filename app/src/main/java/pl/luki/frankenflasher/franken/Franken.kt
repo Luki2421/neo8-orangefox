@@ -1480,6 +1480,21 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
         checkImage(out)
         chosen["vendor"] = out
         luxSensorDdc = true
+        // DisplayDeviceConfig szuka pliku najpierw w product, potem w vendor: plik dawcy z tym samym portem zaslonilby
+        // plik Frankena (czujnik, krzywa, AOD) - podmiana tresci tez w product
+        chosen["product"]?.takeIf { fsType(it) == "erofs" && imgList(it, "etc/displayconfig")?.contains(name) == true }?.let { prod ->
+            val outP = File(outSys, "product.img")
+            if (prod.canonicalPath != outP.canonicalPath) copyImage(prod, outP)
+            ErofsPatcher(outP).use { p ->
+                p.putFile("etc/displayconfig/$name", xml.toByteArray(), p.templateOf("etc/displayconfig/$name"))
+                p.commit()
+            }
+            checkImage(outP)
+            chosen["product"] = outP
+            log(tr("automatyczna jasnosc: product dawcy mial etc/displayconfig/$name (system czyta go przed vendorem) - podmieniony na plik Frankena",
+                "auto brightness: the donor product had etc/displayconfig/$name (read before vendor) - replaced with the Franken file",
+                "автояркость: в product донора был etc/displayconfig/$name (читается раньше vendor) - заменён файлом Franken"))
+        }
         val points = Regex("<point>").countIn(map)
         log(tr("automatyczna jasnosc: vendor/etc/displayconfig/$name (port ekranu $port) - czujnik $LIGHT_SENSOR_TYPE i mapa jasnosci z $src " +
                 "($points punktow); bez tego system AOSP nie ma czujnika swiatla" +
@@ -2309,15 +2324,18 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
         }
         if (overlay != null) log(tr("nakladka frameworka: product/$OVERLAY_PATH (${overlay.size / 1024 + 1} KB) - suwak jasnosci przy automatycznej " +
                 "jasnosci przesuwa krzywa zamiast ja splaszczac (config_autoBrightnessAdjustmentMaxGamma 300%, jak AOSP); " +
-                "AOD od pierwszej chwili z jasnoscia panelu (config_screenBrightnessDoze 14 = ok. 10 nitow zamiast 1 = 0,65 nita przez pierwsze 4 s)" +
+                "AOD od pierwszej chwili z jasnoscia panelu (config_screenBrightnessDoze 14 = ok. 10 nitow zamiast 1 = 0,65 nita przez pierwsze 4 s); " +
+                "krzywa automatycznej jasnosci Frankena tez w config_autoBrightnessLevels/DisplayValuesNits (system bez flagi auto_brightness_modes nie czyta jej z displayconfig)" +
                 (if (ovConfig != null) "; wpis w product/$OVERLAY_CONFIG" else ""),
             "framework overlay: product/$OVERLAY_PATH (${overlay.size / 1024 + 1} KB) - the brightness slider with auto brightness " +
                 "shifts the curve instead of flattening it (config_autoBrightnessAdjustmentMaxGamma 300%, as in AOSP); " +
-                "AOD matches the panel from the first moment (config_screenBrightnessDoze 14 = about 10 nits instead of 1 = 0.65 nits for the first 4 s)" +
+                "AOD matches the panel from the first moment (config_screenBrightnessDoze 14 = about 10 nits instead of 1 = 0.65 nits for the first 4 s); " +
+                "the Franken auto-brightness curve also in config_autoBrightnessLevels/DisplayValuesNits (without the auto_brightness_modes flag the system does not read it from displayconfig)" +
                 (if (ovConfig != null) "; entry in product/$OVERLAY_CONFIG" else ""),
             "наложение фреймворка: product/$OVERLAY_PATH (${overlay.size / 1024 + 1} КБ) - ползунок яркости при автояркости " +
                 "сдвигает кривую, а не выравнивает её (config_autoBrightnessAdjustmentMaxGamma 300%, как в AOSP); " +
-                "AOD с первой секунды с яркостью панели (config_screenBrightnessDoze 14 = около 10 нит вместо 1 = 0,65 нит первые 4 с)" +
+                "AOD с первой секунды с яркостью панели (config_screenBrightnessDoze 14 = около 10 нит вместо 1 = 0,65 нит первые 4 с); " +
+                "кривая автояркости Franken также в config_autoBrightnessLevels/DisplayValuesNits (без флага auto_brightness_modes система не читает её из displayconfig)" +
                 (if (ovConfig != null) "; запись в product/$OVERLAY_CONFIG" else "")))
         if (luxKeepalive) log(tr("automatyczna jasnosc: etc/franken.prop lux_keepalive=1 - wbudowany Franken Flasher (usluga pierwszoplanowa) przy wlaczonym ekranie " +
                 "co 1,5 s wymusza nowy odczyt $LIGHT_SENSOR_TYPE (pod AOSP czujnik mierzy tylko przy wlaczeniu, wiec jasnosc stala w miejscu)",
@@ -2889,6 +2907,7 @@ on property:$AOD_PROP=1
          * podnosila cala krzywa do 479 nitow. Punkty blisko DerpFest (RMX8899 2026-11-29: 9 lx -> 89 nitow,
          * 590 lx -> 329), lagodniej przy 2-10 lx (szum czujnika pod ekranem). Nity powyzej mapy panelu - jej maksimum.
          */
+        // TA SAMA krzywa jest w nakladce frameworka (src/frankenOverlay/res/values/config.xml) - zmieniac razem
         val AUTO_BRIGHTNESS_NITS = listOf(0f to 5f, 2f to 14f, 5f to 35f, 10f to 70f, 20f to 105f, 40f to 150f,
             70f to 195f, 100f to 230f, 200f to 275f, 400f to 310f, 700f to 355f, 1000f to 420f, 2000f to 600f,
             4000f to 700f, 8000f to 750f, 15000f to 800f)

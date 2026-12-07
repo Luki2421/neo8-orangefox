@@ -12,4 +12,46 @@
          ColorOS): w ciemnosci od razu wlasciwie, w jasnym otoczeniu czujnik w ulamku sekundy podnosi do 50 nitow
          (dozeBrightnessSensorValueToBrightness w displayconfig Frankena). -->
     <integer name="config_screenBrightnessDoze">14</integer>
+
+    <!-- Krzywa automatycznej jasnosci (luksy -> nity) dla czujnika Oplusa qti.sensor.high_pwm_rgb - TA SAMA co
+         Franken.AUTO_BRIGHTNESS_NITS (zmieniac razem). Franken zapisuje ja tez w displayconfig (luxToBrightnessMapping),
+         ale system czyta ja stamtad tylko z wlaczona flaga com.android.server.display.feature.flags.auto_brightness_modes;
+         bez niej (DisplayBrightnessMappingConfig) bierze config_autoBrightnessLevels i DisplayValuesNits z config.xml -
+         czyli z dawcy, strojone pod jego czujnik. Ta nakladka daje te sama krzywa w obu przypadkach (wtedy
+         PhysicalMappingStrategy: nity -> jasnosc wedlug mapy panelu z displayconfig). Pierwszy poziom 0 lx dodaje system. -->
+    <integer-array name="config_autoBrightnessLevels">
+        <item>2</item>
+        <item>5</item>
+        <item>10</item>
+        <item>20</item>
+        <item>40</item>
+        <item>70</item>
+        <item>100</item>
+        <item>200</item>
+        <item>400</item>
+        <item>700</item>
+        <item>1000</item>
+        <item>2000</item>
+        <item>4000</item>
+        <item>8000</item>
+        <item>15000</item>
+    </integer-array>
+    <array name="config_autoBrightnessDisplayValuesNits">
+        <item>5</item>     <!-- 0-2 lx -->
+        <item>14</item>    <!-- 2-5 -->
+        <item>35</item>    <!-- 5-10 -->
+        <item>70</item>    <!-- 10-20 -->
+        <item>105</item>   <!-- 20-40 -->
+        <item>150</item>   <!-- 40-70 -->
+        <item>195</item>   <!-- 70-100 -->
+        <item>230</item>   <!-- 100-200 -->
+        <item>275</item>   <!-- 200-400 -->
+        <item>310</item>   <!-- 400-700 -->
+        <item>355</item>   <!-- 700-1000 -->
+        <item>420</item>   <!-- 1000-2000 -->
+        <item>600</item>   <!-- 2000-4000 -->
+        <item>700</item>   <!-- 4000-8000 -->
+        <item>750</item>   <!-- 8000-15000 -->
+        <item>800</item>   <!-- 15000+ -->
+    </array>
 </resources>

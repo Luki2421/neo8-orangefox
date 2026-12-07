@@ -147,12 +147,20 @@ internal class LightProbe(private val ctx: Context, private val log: (String) ->
         // podtrzymanie czujnika (LuxKeepalive) zmienialoby wyniki - wstrzymane na czas testu
         val kaWasPaused = LuxKeepalive.paused
         LuxKeepalive.paused = true
-        Thread.sleep(400)
-        for (s in cand) {
-            val r = Rec(s)
-            recs += r
-            // high_pwm z ta sama czestotliwoscia co system (250 ms) - bez zmiany konfiguracji w HAL
-            r.register(if (s == hpSensor) 250_000 else 200_000)
+        try {
+            Thread.sleep(400)
+            for (s in cand) {
+                val r = Rec(s)
+                recs += r
+                // high_pwm z ta sama czestotliwoscia co system (250 ms) - bez zmiany konfiguracji w HAL
+                r.register(if (s == hpSensor) 250_000 else 200_000)
+            }
+        } catch (e: Throwable) {
+            // bez tego podtrzymanie zostaloby wstrzymane do restartu aplikacji
+            recs.forEach { it.unregister() }
+            thread.quitSafely()
+            LuxKeepalive.paused = kaWasPaused
+            throw e
         }
         val hp = recs.firstOrNull { it.s == hpSensor }
         try {

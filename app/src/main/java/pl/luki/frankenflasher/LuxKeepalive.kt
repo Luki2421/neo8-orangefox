@@ -138,7 +138,10 @@ internal object LuxKeepalive {
      */
     fun ensureService(ctx: Context, reason: String) {
         val c = ctx.applicationContext ?: ctx
-        if (!available(c) || !isOn(c)) return
+        if (!available(c)) return
+        // przed odblokowaniem przelacznik jest nieczytelny (domyslnie wlaczony) - po odblokowaniu (BOOT_COMPLETED)
+        // wylaczony przelacznik zatrzymuje usluge uruchomiona przy LOCKED_BOOT_COMPLETED
+        if (!isOn(c)) { if (serviceRunning) stopService(c); return }
         try {
             c.startForegroundService(Intent(c, LuxService::class.java))
         } catch (e: Exception) {
