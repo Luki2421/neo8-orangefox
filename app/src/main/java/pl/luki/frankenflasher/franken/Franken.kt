@@ -113,6 +113,8 @@ class Franken(
         /** Ekrany Wydajnosc wbudowanej aplikacji (optymalizacja aplikacji, limity CPU/GPU, czas w czestotliwosciach,
          *  aplikacje w tle): usluga init, skrypt i reguly SELinux. Wylaczone: aplikacja bez tych ekranow (np. AxionOS ma wlasne). */
         var perf: Boolean = true,
+        /** Dodatkowe aplikacje (APK, nazwa pakietu) - do product/app jako aplikacje systemowe (FrankenFlasher/apps). */
+        var extraApks: List<Pair<File, String>> = emptyList(),
         /** Partycje logiczne brane z bazy (domyslnie jak FFF: odm, odm_dlkm, vendor, vendor_dlkm, system_dlkm). */
         var fromBase: MutableSet<String> = HW_FROM_BASE.toMutableSet(),
         /** Diagnoza startu: adb od poczatku uruchamiania i bez autoryzacji (ro.adb.secure=0), wieksze bufory logcat -
@@ -250,6 +252,15 @@ class Franken(
             else if (prod != null) embedApp(prod, apk, File(outSys, "product.img"), dt2w = FEATURE_DT2W in featuresReady,
                 overlay = if (aosp) frameworkOverlay(apk) else null, torchFix = aosp, luxKeepalive = aosp && luxSensorDdc,
                 aodLight = aosp && FEATURE_AOD in featuresReady, perf = FEATURE_PERF in featuresReady)?.let { chosen["product"] = it }
+        }
+        // --- dodatkowe aplikacje (FrankenFlasher/apps) ---
+        if (opt.extraApks.isNotEmpty()) {
+            chosen["product"]?.takeIf { fsType(it) == "ext4" }?.let { src -> productToErofs(src, outSys)?.let { chosen["product"] = it } }
+            val prod = chosen["product"]
+            if (prod == null || fsType(prod) != "erofs") log(tr("dodatkowe aplikacje: pominiete - product dawcy to ${prod?.let { fsType(it) } ?: "brak"}, nie EROFS",
+                "extra apps: skipped - donor product is ${prod?.let { fsType(it) } ?: "missing"}, not EROFS",
+                "дополнительные приложения: пропущены - product донора ${prod?.let { fsType(it) } ?: "нет"}, не EROFS"))
+            else addExtraApps(prod, opt.extraApks, File(outSys, "product.img"))?.let { chosen["product"] = it }
         }
         if (aosp && hasOplusTouch(chosen) && opt.appApk?.isFile == true && FEATURE_DT2W !in featuresReady)
             log(tr("dotknij dwukrotnie: reguly SELinux dla aplikacji nie weszly do polityki (patrz SELinux wyzej) - pomijam",
@@ -2200,6 +2211,73 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
      * [luxKeepalive] - lux_keepalive=1 w etc/franken.prop: aplikacja co 1,5 s wymusza nowy odczyt czujnika swiatla
      * (LuxKeepalive.kt; czujnik z pliku displayconfig daje pod AOSP odczyt tylko przy wlaczeniu).
      */
+    /**
+     * Dodatkowe aplikacje uzytkownika do product/app (aplikacje systemowe bez uprawnien uprzywilejowanych): kazda w katalogu
+     * z suma kontrolna w nazwie (pamiec podreczna PackageManagera, jak przy Franken Flasherze), biblioteki arm64 rozpakowane
+     * do lib/arm64 (aplikacje systemowe nie rozpakowuja ich przy instalacji). Aktualizacje instaluja sie normalnie (ten sam
+     * podpis), odinstalowanie zostawia wersje z obrazu (mozna ja wylaczyc).
+     */
+    private fun addExtraApps(productImg: File, apks: List<Pair<File, String>>, out: File): File? {
+        step(tr("Dodatkowe aplikacje", "Extra apps", "Дополнительные приложения"))
+        return try {
+            if (productImg.canonicalPath != out.canonicalPath) copyImage(productImg, out)
+            val done = ArrayList<String>()
+            var total = 0L
+            ErofsPatcher(out).use { p ->
+                fun firstFile(dir: String, depth: Int = 2): String? {
+                    val l = p.list(dir) ?: return null
+                    l.firstOrNull { it.type == 1 }?.let { return "$dir/${it.name}" }
+                    if (depth > 0) for (d in l.filter { it.type == 2 }) firstFile("$dir/${d.name}", depth - 1)?.let { return it }
+                    return null
+                }
+                val dirTpl = p.templateOf("app") ?: p.templateOf("priv-app") ?: p.templateOf("etc") ?: p.attrsOf(p.rootNid)
+                val apkTpl = (firstFile("app") ?: firstFile("priv-app") ?: firstFile("etc"))?.let { p.templateOf(it) }
+                    ?: ErofsPatcher.NewFile(0x81A4, dirTpl.uid, dirTpl.gid, dirTpl.xattrs, ByteArray(0))
+                val libTpl = ErofsPatcher.NewFile(0x81ED, apkTpl.uid, apkTpl.gid, apkTpl.xattrs, ByteArray(0))
+                if (!p.exists("app")) p.mkdir("app", dirTpl)
+                for ((apk, pkg) in apks) {
+                    val bytes = apk.readBytes()
+                    val crc = java.util.zip.CRC32().apply { update(bytes) }.value
+                    val safe = pkg.replace(Regex("[^A-Za-z0-9_.]"), "_")
+                    p.list("app")?.filter { it.name.startsWith("FrankenExtra_${safe}_") }?.forEach { p.delete("app/${it.name}") }
+                    val base = "app/FrankenExtra_${safe}_" + String.format(java.util.Locale.ROOT, "%08x", crc)
+                    val libs = LinkedHashMap<String, ByteArray>()
+                    val abis = HashSet<String>()
+                    java.util.zip.ZipFile(apk).use { z ->
+                        z.entries().asSequence().filter { !it.isDirectory && it.name.startsWith("lib/") && it.name.endsWith(".so") }.forEach { e ->
+                            val abi = e.name.removePrefix("lib/").substringBefore('/')
+                            abis += abi
+                            if (abi == "arm64-v8a") libs[e.name.substringAfterLast('/')] = z.getInputStream(e).use { it.readBytes() }
+                        }
+                    }
+                    p.mkdir(base, dirTpl)
+                    p.putFile("$base/base.apk", bytes, apkTpl)
+                    if (libs.isNotEmpty()) {
+                        p.mkdir("$base/lib", dirTpl); p.mkdir("$base/lib/arm64", dirTpl)
+                        for ((n, b) in libs) p.putFile("$base/lib/arm64/$n", b, libTpl)
+                    }
+                    total += bytes.size + libs.values.sumOf { it.size.toLong() }
+                    done += pkg + (if (libs.isNotEmpty()) " (+${libs.size} lib)" else "") +
+                        (if (abis.isNotEmpty() && "arm64-v8a" !in abis) tr(" - UWAGA: brak bibliotek arm64 (${abis.joinToString()}), moze nie dzialac",
+                            " - WARNING: no arm64 libraries (${abis.joinToString()}), may not work", " - ВНИМАНИЕ: нет библиотек arm64 (${abis.joinToString()})") else "")
+                }
+                p.commit()
+            }
+            checkImage(out)
+            log(tr("dodatkowe aplikacje: product/app - ${done.size} (${total / (1 shl 20) + 1} MB): ${done.joinToString()}; " +
+                    "aplikacje systemowe - aktualizacja tym samym podpisem dziala normalnie, odinstalowanie zostawia wersje z obrazu",
+                "extra apps: product/app - ${done.size} (${total / (1 shl 20) + 1} MB): ${done.joinToString()}; " +
+                    "system apps - updates signed with the same key install normally, uninstalling leaves the image version",
+                "дополнительные приложения: product/app - ${done.size} (${total / (1 shl 20) + 1} МБ): ${done.joinToString()}; " +
+                    "системные приложения - обновления с той же подписью ставятся обычно, удаление оставляет версию из образа"))
+            out
+        } catch (e: Exception) {
+            log(tr("dodatkowe aplikacje: blad (${e.message}) - pominiete", "extra apps: error (${e.message}) - skipped",
+                "дополнительные приложения: ошибка (${e.message}) - пропущены"))
+            null
+        }
+    }
+
     private fun embedApp(productImg: File, apk: File, out: File, dt2w: Boolean = false, overlay: ByteArray? = null,
                          torchFix: Boolean = false, luxKeepalive: Boolean = false, aodLight: Boolean = false, perf: Boolean = false): File? {
         step(tr("Franken Flasher -> aplikacja systemowa", "Franken Flasher -> system app", "Franken Flasher -> системное приложение"))

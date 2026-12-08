@@ -55,6 +55,7 @@ class MainActivity : Activity() {
         private const val REQ_FR_DONOR = 17
         private const val REQ_SUPER_OTA = 18
         private const val REQ_APK_IMG = 19
+        private const val REQ_EXTRA_APK = 20
     }
 
     private val usb by lazy { getSystemService(Context.USB_SERVICE) as UsbManager }
@@ -427,6 +428,15 @@ class MainActivity : Activity() {
             "  + Performance in the app: app optimisation, CPU/GPU limits, time in frequencies, background apps",
             "  + Производительность в приложении: оптимизация приложений, лимиты CPU/GPU, время на частотах, фоновые приложения"),
             { prefs.getBoolean("frPerf", true) }, { prefs.edit().putBoolean("frPerf", it).apply() })
+        // dodatkowe aplikacje: wszystkie .apk z FrankenFlasher/apps -> product/app (np. menedzer APatch / KernelSU)
+        ui.toggle(cFr, tr("dodatkowe aplikacje z FrankenFlasher/apps (aplikacje systemowe w product/app)",
+            "extra apps from FrankenFlasher/apps (system apps in product/app)",
+            "дополнительные приложения из FrankenFlasher/apps (системные в product/app)"),
+            { prefs.getBoolean("frApps", true) }, { prefs.edit().putBoolean("frApps", it).apply() })
+        ui.row(cFr, ui.button(tr("Dodaj APK do miksu", "Add APK to the mix", "Добавить APK в сборку"), G) {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), REQ_EXTRA_APK)
+        }, ui.button(tr("Lista", "List", "Список"), G) { extraApks(log = true) })
         ui.toggle(cFr, tr("biblioteki my_product/lib64 do product (Aparat)", "my_product/lib64 libraries to product (Camera)", "библиотеки my_product/lib64 в product (Камера)"), { frOpt.productLibs }, { frOpt.productLibs = it })
         ui.toggle(cFr, tr("nagrywanie rozmow (flagi regionu, jak modul Callrec)", "call recording (region flags, like the Callrec module)", "запись звонков (флаги региона, как модуль Callrec)"), { frOpt.callRecording }, { frOpt.callRecording = it })
         ui.toggle(cFr, tr("pomin my_preload", "skip my_preload", "пропустить my_preload"), { frOpt.skipMyPreload }, { frOpt.skipMyPreload = it })
@@ -1371,6 +1381,7 @@ class MainActivity : Activity() {
                 val tools = pl.luki.frankenflasher.franken.erofsTools(this, ::log)
                 frOpt.appApk = if (frEmbed) File(applicationInfo.sourceDir) else null
                 frOpt.perf = prefs.getBoolean("frPerf", true)
+                frOpt.extraApks = if (prefs.getBoolean("frApps", true)) extraApks(log = true) else emptyList()
                 frOpt.adbKeys = if (frOpt.bootDebug) readAdbKeys() else null
                 val r = pl.luki.frankenflasher.franken.Franken(b, d, out, File(filesDir, "franken_work"), tools, ::log, ::setStep).build(frOpt)
                 val fw = FirmwareFolder(r.groups.mapValues { (_, l) -> l.map { pl.luki.frankenflasher.firmware.DocImage(it) } })
@@ -1966,6 +1977,13 @@ class MainActivity : Activity() {
             data?.data?.let { erofsExtractTest(it) }
             return
         }
+        if (requestCode == REQ_EXTRA_APK) {
+            if (resultCode == RESULT_OK && data != null) {
+                val uris = data.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(data.data)
+                Thread { addExtraApks(uris) }.start()
+            }
+            return
+        }
         if (requestCode == REQ_APK_IMG) {
             if (resultCode == RESULT_OK) data?.data?.let { apkFromImage(it) }
             return
@@ -1976,6 +1994,51 @@ class MainActivity : Activity() {
         imgUri = uri
         imgLabel.text = "${src.name}  (${src.size / (1 shl 20)} MB)"
         if (partEdit.text.isBlank()) log(tr("Plik: ${src.name} - teraz wybierz partycje", "File: ${src.name} - now pick the partition", "Файл: ${src.name} - теперь выберите раздел"))
+    }
+
+    private fun extraDir() = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/apps")
+
+    /** APK z FrankenFlasher/apps z nazwami pakietow (pliki, ktore nie sa poprawnym APK, sa pomijane). */
+    private fun extraApks(log: Boolean): List<Pair<File, String>> {
+        val files = extraDir().listFiles { f -> f.isFile && f.name.endsWith(".apk", true) }.orEmpty().sortedBy { it.name.lowercase() }
+        val r = ArrayList<Pair<File, String>>()
+        val lines = ArrayList<String>()
+        for (f in files) {
+            val info = try { packageManager.getPackageArchiveInfo(f.path, 0) } catch (_: Exception) { null }
+            if (info == null) { lines += "${f.name}: " + tr("to nie jest poprawny APK - pominiety", "not a valid APK - skipped", "не корректный APK - пропущен"); continue }
+            if (r.any { it.second == info.packageName }) { lines += "${f.name}: ${info.packageName} " + tr("drugi raz - pominiety", "duplicate - skipped", "повтор - пропущен"); continue }
+            r += f to info.packageName
+            lines += "${f.name}: ${info.packageName} ${info.versionName ?: ""} (${f.length() / 1024} KB)"
+        }
+        if (log) log(tr("dodatkowe aplikacje (FrankenFlasher/apps): ${r.size}", "extra apps (FrankenFlasher/apps): ${r.size}", "дополнительные приложения (FrankenFlasher/apps): ${r.size}") +
+            (if (lines.isEmpty()) tr(" - folder pusty, dodaj APK przyciskiem albo skopiuj pliki", " - folder empty, add APKs with the button or copy files", " - папка пуста") else "\n  " + lines.joinToString("\n  ")))
+        return r
+    }
+
+    /** Kopiuje wybrane APK do FrankenFlasher/apps (nazwa pliku z nazwy pakietu - nowsza wersja zastepuje starsza). */
+    private fun addExtraApks(uris: List<Uri>) {
+        val dir = extraDir().apply { mkdirs() }
+        for (u in uris) {
+            val tmp = File(cacheDir, "extra_${System.nanoTime()}.apk")
+            try {
+                contentResolver.openInputStream(u)?.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } } ?: continue
+                val info = packageManager.getPackageArchiveInfo(tmp.path, 0)
+                if (info == null) {
+                    log(tr("Dodaj APK: to nie jest pojedynczy APK (pakiety .apks/.xapk/.apkm trzeba najpierw rozpakowac) - pominiety",
+                        "Add APK: not a single APK (.apks/.xapk/.apkm bundles must be unpacked first) - skipped",
+                        "Добавить APK: это не одиночный APK (.apks/.xapk/.apkm нужно распаковать) - пропущен"))
+                    continue
+                }
+                val dst = File(dir, info.packageName + ".apk")
+                tmp.copyTo(dst, overwrite = true)
+                log(tr("Dodaj APK: ${info.packageName} ${info.versionName ?: ""} -> FrankenFlasher/apps/${dst.name}",
+                    "Add APK: ${info.packageName} ${info.versionName ?: ""} -> FrankenFlasher/apps/${dst.name}",
+                    "Добавить APK: ${info.packageName} ${info.versionName ?: ""} -> FrankenFlasher/apps/${dst.name}"))
+            } catch (e: Exception) {
+                log(tr("Dodaj APK: blad ${e.message}", "Add APK: error ${e.message}", "Добавить APK: ошибка ${e.message}"))
+            } finally { tmp.delete() }
+        }
+        extraApks(log = true)
     }
 
     private var imgUri: Uri? = null
