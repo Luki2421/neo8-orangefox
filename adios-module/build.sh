@@ -19,7 +19,10 @@ d = open(sys.argv[1], "rb").read(); i = d.find(b"IKCFG_ST")
 sys.stdout.write(zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(d[i + 8:]).decode())
 PY
 "${M[@]}" olddefconfig
-"$SRC/scripts/config" --file "$SRC/out/.config" -e CFI_ICALL_NORMALIZE_INTEGERS -e EXTENDED_MODVERSIONS
+# Rust needs the Android toolchain; keep what it selects. SIG_PROTECT/TRIM are
+# vmlinux-only and need kleaf's lists, so they go off for the module build.
+"$SRC/scripts/config" --file "$SRC/out/.config" -e CFI_ICALL_NORMALIZE_INTEGERS -e EXTENDED_MODVERSIONS \
+  -d MODULE_SIG_PROTECT -d TRIM_UNUSED_KSYMS --set-str MODULE_SIG_PROTECT_LIST ""
 "${M[@]}" olddefconfig modules_prepare
 cp "$ART/vmlinux.symvers" "$SRC/out/Module.symvers"   # stock KMI exports + CRCs
 B=$(mktemp -d); cp "$HERE/adios.c" "$HERE/Kbuild" "$B/"
