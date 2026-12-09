@@ -56,6 +56,7 @@ class MainActivity : Activity() {
         private const val REQ_SUPER_OTA = 18
         private const val REQ_APK_IMG = 19
         private const val REQ_EXTRA_APK = 20
+        private const val REQ_SERVICE = 21
     }
 
     private val usb by lazy { getSystemService(Context.USB_SERVICE) as UsbManager }
@@ -442,6 +443,15 @@ class MainActivity : Activity() {
         ui.toggle(cFr, tr("pomin my_preload", "skip my_preload", "пропустить my_preload"), { frOpt.skipMyPreload }, { frOpt.skipMyPreload = it })
         ui.toggle(cFr, tr("diagnoza startu: adb od startu, klucz komputera z FrankenFlasher/adbkey.pub (tylko do testow)", "boot diagnosis: adb from boot, PC key from FrankenFlasher/adbkey.pub (testing only)", "диагностика загрузки: adb с начала загрузки, ключ ПК из FrankenFlasher/adbkey.pub (только для тестов)"), { frOpt.bootDebug }, { frOpt.bootDebug = it })
         val cTools = ui.card(p4, tr("Narzedzia / testy", "Tools / tests", "Инструменты / тесты"))
+        // pakiet serwisowy OPLUS (rozpakowany OFP: IMAGES/META) -> folder Frankena -> hybrid ZIP do recovery
+        ui.row(cTools, ui.button(tr("Pakiet serwisowy OPLUS (IMAGES/META) -> hybrid ZIP do recovery", "OPLUS service package (IMAGES/META) -> hybrid ZIP for recovery",
+            "Сервисный пакет OPLUS (IMAGES/META) -> гибридный ZIP для recovery"), G) {
+            if (!hasAllFiles()) requestAllFiles()
+            else {
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_SERVICE)
+            }
+        })
         ui.row(cTools, ui.button(tr("Wyciagnij APK z obrazu (system.img, product.img...)", "Extract APKs from an image (system.img, product.img...)", "Извлечь APK из образа (system.img, product.img...)"), G) {
             if (!hasAllFiles()) requestAllFiles()
             else {
@@ -1977,6 +1987,14 @@ class MainActivity : Activity() {
             data?.data?.let { erofsExtractTest(it) }
             return
         }
+        if (requestCode == REQ_SERVICE) {
+            if (resultCode == RESULT_OK) data?.data?.let { u ->
+                val f = treeToFile(u)
+                if (f == null || !f.isDirectory) log(tr("Nie moge zamienic folderu na sciezke - wybierz folder w pamieci wewnetrznej", "Cannot map folder to a path - pick a folder in internal storage", "Не удаётся определить путь папки - выберите папку во внутренней памяти"))
+                else servicePackage(f)
+            }
+            return
+        }
         if (requestCode == REQ_EXTRA_APK) {
             if (resultCode == RESULT_OK && data != null) {
                 val uris = data.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(data.data)
@@ -1994,6 +2012,35 @@ class MainActivity : Activity() {
         imgUri = uri
         imgLabel.text = "${src.name}  (${src.size / (1 shl 20)} MB)"
         if (partEdit.text.isBlank()) log(tr("Plik: ${src.name} - teraz wybierz partycje", "File: ${src.name} - now pick the partition", "Файл: ${src.name} - теперь выберите раздел"))
+    }
+
+    /** Pakiet serwisowy OPLUS -> FrankenFlasher/serwis/<wersja> (uklad Frankena), potem od razu hybrid ZIP do recovery. */
+    private fun servicePackage(root: File) {
+        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
+        if (!pl.luki.frankenflasher.franken.ServicePackage.looksLike(root)) {
+            log(tr("${root.path}: to nie jest pakiet serwisowy OPLUS - wybierz folder z IMAGES i META (tam, gdzie version_info.txt)",
+                "${root.path}: not an OPLUS service package - pick the folder with IMAGES and META (where version_info.txt is)",
+                "${root.path}: это не сервисный пакет OPLUS - выберите папку с IMAGES и META (где version_info.txt)"))
+            return
+        }
+        busy = true
+        exec.execute {
+            var out: File? = null
+            try {
+                val t0 = System.currentTimeMillis()
+                val r = pl.luki.frankenflasher.franken.ServicePackage(::log, ::setStep) { d, t -> setProgress(d, t) }
+                    .convert(root, File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/serwis"), frBase)
+                out = r.out
+                log(tr("Pakiet serwisowy -> ${r.out.path.removePrefix("/storage/emulated/0/")} (${(System.currentTimeMillis() - t0) / 1000} s)",
+                    "Service package -> ${r.out.path.removePrefix("/storage/emulated/0/")} (${(System.currentTimeMillis() - t0) / 1000} s)",
+                    "Сервисный пакет -> ${r.out.path.removePrefix("/storage/emulated/0/")} (${(System.currentTimeMillis() - t0) / 1000} с)"))
+            } catch (e: Exception) {
+                log(tr("Pakiet serwisowy: blad ${e.message}", "Service package: error ${e.message}", "Сервисный пакет: ошибка ${e.message}"))
+            } finally {
+                busy = false
+            }
+            out?.let { d -> runOnUiThread { superFolder = d; buildSuperFlasher(true) } }
+        }
     }
 
     private fun extraDir() = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/apps")
