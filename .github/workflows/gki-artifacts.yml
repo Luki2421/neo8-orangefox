@@ -1,0 +1,65 @@
+name: GKI build artifacts
+
+# Fetches the public artifacts of Google GKI kernel builds (ci.android.com) and
+# publishes them as a release, so that out-of-tree modules can be checked
+# against the exact stock kernel: Image, System.map, vmlinux.symvers,
+# abi_symbollist.raw and the build manifest.
+on:
+  push:
+    branches: [lineage-kernel]
+    paths:
+      - gki_artifacts.txt
+      - .github/workflows/gki-artifacts.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch artifacts
+        run: |
+          set -u
+          fetch() { # build_id artifact dest
+            for u in "https://ci.android.com/builds/submitted/$1/kernel_aarch64/latest/raw/$2" \
+                     "https://androidbuildinternal.googleapis.com/android/internal/build/v3/builds/$1/kernel_aarch64/attempts/latest/artifacts/$2/url?redirect=true"; do
+              if curl -fsSL --retry 3 --retry-delay 5 -o "$3" "$u" && [ -s "$3" ] \
+                 && ! head -c 1024 "$3" | grep -qi '<html'; then
+                echo "  $2: $(stat -c %s "$3") B"; return 0
+              fi
+            done
+            rm -f "$3"; echo "  $2: not available"; return 1
+          }
+          mkdir -p out
+          grep -oE '^[0-9]+' gki_artifacts.txt | while read -r bid; do
+            echo "== $bid"
+            d=out/$bid; mkdir -p "$d"
+            fetch "$bid" Image "$d/Image" || true
+            fetch "$bid" System.map "$d/System.map" || true
+            fetch "$bid" vmlinux.symvers "$d/vmlinux.symvers" || true
+            fetch "$bid" abi_symbollist.raw "$d/abi_symbollist.raw" || true
+            fetch "$bid" "manifest_$bid.xml" "$d/manifest.xml" || true
+            if [ -s "$d/manifest.xml" ]; then
+              grep -E 'path="(common|prebuilts/clang/host/linux-x86)"' "$d/manifest.xml" || true
+            fi
+            ls "$d" | grep -q . || continue
+            tar -C out -czf "out/gki-$bid.tar.gz" "$bid"
+          done
+          ls -la out
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          files=(out/gki-*.tar.gz)
+          [ ${#files[@]} -gt 0 ] || { echo "::error::nothing fetched"; exit 1; }
+          tag=gki-artifacts
+          gh release view "$tag" >/dev/null 2>&1 || \
+            gh release create "$tag" --target "$GITHUB_SHA" --prerelease \
+              --title "GKI build artifacts" --notes "Stock GKI kernel artifacts from ci.android.com (Image, System.map, vmlinux.symvers, abi_symbollist.raw, manifest)."
+          gh release upload "$tag" "${files[@]}" --clobber
