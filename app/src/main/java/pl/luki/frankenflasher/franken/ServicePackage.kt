@@ -15,9 +15,10 @@ import java.io.RandomAccessFile
  *  - partycje fizyczne: IMAGES/rawprogram{N}.xml (label -> plik; ta sama mapa co narzedzie fabryczne w EDL),
  *  - partycje logiczne: META/super_def.<nv_id>.json (nv_id z version_info.txt) - nazwy i pliki obrazow (sparse -> surowe),
  *  - nigdy: partycje z danymi tego egzemplarza (persist, modemst, fsg, devinfo, frp, userdata...) i GPT,
- *  - ARB: indeks anti-rollback z xbl_config (metadane OEM segmentu HASH, jak arbextract) porownany z baza - starszy niz
- *    w bazie = oprogramowanie ukladowe (CRITICAL/EXTRA/MODEM) odlozone do _POMINIETE_ARB (bezpiecznik Qualcomma moze juz
- *    miec wyzsza wartosc i telefon nie wystartuje).
+ *  - ARB: indeks anti-rollback kazdego podpisanego obrazu ELF (metadane OEM segmentu HASH, jak arbextract) porownany
+ *    z tym samym obrazem bazy (albo z xbl_config bazy) - nizszy albo nieporownywalny = obraz odlozony do _POMINIETE_ARB
+ *    (bezpiecznik Qualcomma moze juz miec wyzsza wartosc i telefon nie wystartuje). Obrazy bez podpisu ELF (modem w FAT,
+ *    boot, dtbo, splash...) nie sa sprawdzane przez bezpiecznik lancucha startu - wchodza zawsze.
  */
 class ServicePackage(
     private val log: (String) -> Unit,
@@ -33,10 +34,6 @@ class ServicePackage(
             "spunvm", "uefivarstore", "limits*", "last_parti", "primarygpt", "backupgpt", "cdrom", "ocdt", "param", "carrier",
             // fabryczne: dane bezpieczenstwa linii produkcyjnej i oprogramowanie pamieci UFS/eMMC
             "sec", "sec_smt", "emmc_fw*", "ufs_fw*")
-        /** Zapisywane tylko swiadomie (folder _POMINIETE): konfiguracja regionu/NV (zmiany 5G) i polityka debugowania. */
-        private val OPTIONAL = mapOf("oplusstanvbk" to "konfiguracja regionu/NV (nadpisalaby np. zmiany 5G)",
-            "apdp" to "polityka debugowania Qualcomma (nie ma jej w OTA)")
-
         private fun matches(list: List<String>, n: String) = list.any { if (it.endsWith("*")) n.startsWith(it.dropLast(1)) else n == it }
 
         /**
@@ -117,7 +114,7 @@ class ServicePackage(
             "  super: ${defFile.name} - ${logical.size} разделов: ${logical.keys.joinToString()}"))
         // --- partycje fizyczne z rawprogram ---
         val phys = LinkedHashMap<String, File>()
-        val never = LinkedHashSet<String>(); val optional = LinkedHashMap<String, File>()
+        val never = LinkedHashSet<String>()
         val progs = images.listFiles { f -> Regex("rawprogram\\d+\\.xml").matches(f.name) }.orEmpty().sortedBy { it.name }
         val tag = Regex("<program\\b[^>]*>", RegexOption.IGNORE_CASE)
         fun attr(t: String, k: String) = Regex("\\b$k\\s*=\\s*\"([^\"]*)\"", RegexOption.IGNORE_CASE).find(t)?.groupValues?.get(1)?.trim() ?: ""
@@ -129,38 +126,43 @@ class ServicePackage(
             when {
                 n in logical || n == "super" || file.startsWith("gpt_") || file.startsWith("zeros") -> {}
                 matches(NEVER, n) -> never += n
-                n in OPTIONAL -> optional.putIfAbsent(n, src)
                 else -> phys.putIfAbsent(n, src)
             }
         }
         if (phys.isEmpty()) throw IOException(tr("rawprogram*.xml: brak partycji z plikami", "rawprogram*.xml: no partitions with files", "rawprogram*.xml: нет разделов с файлами"))
         if (never.isNotEmpty()) log(tr("  pominiete zawsze (dane tego telefonu): ${never.joinToString()}", "  always skipped (this phone's data): ${never.joinToString()}",
             "  всегда пропущены (данные этого телефона): ${never.joinToString()}"))
-        // --- ARB: pakiet vs baza ---
-        val pkgArb = phys["xbl_config"]?.let { arbIndex(it) }
-        val baseXbl = base?.let { b -> listOf("CRITICAL/xbl_config.img", "CRITICAL/xbl_config_a.img", "xbl_config.img").map { File(b, it) }.firstOrNull { it.isFile } }
-        val baseArb = baseXbl?.let { arbIndex(it) }
-        val skipFw = pkgArb == null || baseArb == null || pkgArb < baseArb
-        log(when {
-            pkgArb == null -> tr("  ARB: nie odczytano z xbl_config pakietu - oprogramowanie ukladowe odlozone (bezpiecznie: tylko system i boot)",
-                "  ARB: could not read the package xbl_config - firmware set aside (safe: system and boot only)",
-                "  ARB: не прочитан xbl_config пакета - прошивка чипов отложена (безопасно: только system и boot)")
-            baseArb == null -> tr("  ARB pakietu: $pkgArb; brak porownania z baza (wybierz folder bazy we Frankenie) - oprogramowanie ukladowe odlozone do _POMINIETE_ARB",
-                "  package ARB: $pkgArb; no comparison with the base (pick the base folder in Franken) - firmware set aside in _POMINIETE_ARB",
-                "  ARB пакета: $pkgArb; нет сравнения с базой (выберите папку базы во Franken) - прошивка чипов отложена в _POMINIETE_ARB")
-            pkgArb < baseArb -> tr("  ARB pakietu $pkgArb < baza $baseArb - oprogramowanie ukladowe ODLOZONE (starsze moglo by zablokowac telefon)",
-                "  package ARB $pkgArb < base $baseArb - firmware SET ASIDE (older could lock the phone)",
-                "  ARB пакета $pkgArb < база $baseArb - прошивка чипов ОТЛОЖЕНА (старая может заблокировать телефон)")
-            pkgArb > baseArb -> tr("  ARB pakietu $pkgArb > baza $baseArb - po wgraniu bezpiecznik podniesie sie na stale (powrot do bazy z nizszym ARB juz nie)",
-                "  package ARB $pkgArb > base $baseArb - after flashing the fuse goes up for good (no way back to a lower-ARB base)",
-                "  ARB пакета $pkgArb > база $baseArb - после прошивки предохранитель поднимется навсегда")
-            else -> tr("  ARB pakietu = bazy ($pkgArb) - oprogramowanie ukladowe bezpieczne do wgrania",
-                "  package ARB = base ($pkgArb) - firmware safe to flash", "  ARB пакета = базы ($pkgArb) - прошивку чипов можно шить")
-        })
+        // --- ARB: kazdy podpisany obraz pakietu vs ten sam obraz bazy (albo xbl_config bazy) ---
+        fun baseFile(n: String) = base?.let { b -> listOf("CRITICAL", "EXTRA", "MODEM", "BOOTLOADER").flatMap { g -> listOf("$g/$n.img", "$g/${n}_a.img") }
+            .map { File(b, it) }.firstOrNull { it.isFile } }
+        val baseXblArb = baseFile("xbl_config")?.let { arbIndex(it) }
+        val arbSkip = LinkedHashMap<String, String>()   // nazwa -> powod
+        val arbUp = ArrayList<String>()
+        var arbOk = 0
+        for ((n, src) in phys) {
+            val a = arbIndex(src) ?: continue                       // bez podpisu ELF z metadanymi - bezpiecznik go nie dotyczy
+            val b = baseFile(n)?.let { arbIndex(it) } ?: baseXblArb
+            when {
+                b == null -> arbSkip[n] = "ARB $a, " + tr("brak porownania z baza", "no base to compare", "нет сравнения с базой")
+                a < b -> arbSkip[n] = "ARB $a < $b"
+                a > b -> { arbUp += "$n ($b -> $a)"; arbOk++ }
+                else -> arbOk++
+            }
+        }
+        log(tr("  ARB (podpisane obrazy): zgodne z baza $arbOk" + (if (arbUp.isNotEmpty()) ", WYZSZE niz baza (bezpiecznik podniesie sie na stale): ${arbUp.joinToString()}" else "") +
+                (if (arbSkip.isNotEmpty()) "; odlozone do _POMINIETE_ARB: ${arbSkip.entries.joinToString { "${it.key} (${it.value})" }}" else ""),
+            "  ARB (signed images): matching the base $arbOk" + (if (arbUp.isNotEmpty()) ", HIGHER than the base (the fuse goes up for good): ${arbUp.joinToString()}" else "") +
+                (if (arbSkip.isNotEmpty()) "; set aside in _POMINIETE_ARB: ${arbSkip.entries.joinToString { "${it.key} (${it.value})" }}" else ""),
+            "  ARB (подписанные образы): совпадают с базой $arbOk" + (if (arbUp.isNotEmpty()) ", ВЫШЕ базы: ${arbUp.joinToString()}" else "") +
+                (if (arbSkip.isNotEmpty()) "; отложены в _POMINIETE_ARB: ${arbSkip.entries.joinToString { "${it.key} (${it.value})" }}" else "")))
+        if (base == null) log(tr("  UWAGA: nie wybrano folderu bazy - podpisane obrazy (xbl, abl, tz...) odlozone. Wybierz baze (rozpakowane OTA, ktore masz w telefonie) i powtorz, zeby weszly",
+            "  WARNING: no base folder - signed images (xbl, abl, tz...) set aside. Pick the base (extracted OTA you run) and repeat to include them",
+            "  ВНИМАНИЕ: не выбрана папка базы - подписанные образы (xbl, abl, tz...) отложены. Выберите базу и повторите"))
+        val skipFw = arbSkip.isNotEmpty()
         // --- miejsce ---
         val dynSet = logical.keys
         val sizes = logical.values.sumOf { if (SparseRaw.isSparse(it)) SparseRaw.rawSize(it) else it.length() } +
-            phys.values.sumOf { it.length() } + optional.values.sumOf { it.length() }
+            phys.values.sumOf { it.length() }
         val out = File(outParent, version.replace(Regex("[^A-Za-z0-9._()-]"), "_"))
         outParent.mkdirs()
         if (outParent.usableSpace < sizes + (512L shl 20)) throw IOException(tr("Za malo miejsca: potrzeba ${sizes shr 20} MB", "Not enough space: ${sizes shr 20} MB needed",
@@ -178,25 +180,22 @@ class ServicePackage(
             done += dst.length(); progress(done, sizes)
         }
         step(tr("Pakiet serwisowy: partycje fizyczne", "Service package: physical partitions", "Сервисный пакет: физические разделы"))
-        val fwGroups = setOf("CRITICAL", "EXTRA", "MODEM")
         val counts = LinkedHashMap<String, Int>()
         for ((n, src) in phys) {
             val g = Classifier.folder(n, dynSet)
-            val dir = if (skipFw && g in fwGroups) "_POMINIETE_ARB/$g" else g
+            val dir = if (n in arbSkip) "_POMINIETE_ARB/$g" else g
             put(src, File(out, "$dir/$n.img")); counts[dir] = (counts[dir] ?: 0) + 1
         }
-        for ((n, src) in optional) put(src, File(out, "_POMINIETE/$n.img"))
         step(tr("Pakiet serwisowy: super (sparse -> surowe)", "Service package: super (sparse -> raw)", "Сервисный пакет: super (sparse -> raw)"))
         for ((n, src) in logical) { put(src, File(out, "SYSTEM/$n.img")); counts["SYSTEM"] = (counts["SYSTEM"] ?: 0) + 1 }
         defFile.copyTo(File(out, "super_def.json"), overwrite = true)
         File(out, "franken_service.txt").writeText("source=${root.path}\nversion=$version\nnv=${nv ?: ""}\nsuper_def=${defFile.name}\n" +
-            "arb_package=${pkgArb ?: ""}\narb_base=${baseArb ?: ""}\nfirmware_skipped=$skipFw\n")
+            "arb_base_xbl_config=${baseXblArb ?: ""}\narb_skipped=${arbSkip.keys.joinToString(",")}\n")
         log(tr("  gotowe: ${counts.entries.joinToString { "${it.key} ${it.value}" }}" +
-                (if (optional.isNotEmpty()) "; _POMINIETE: ${optional.keys.joinToString { "$it (${OPTIONAL[it]})" }} - przenies do CRITICAL, jesli chcesz je wgrac" else ""),
+                (if ("oplusstanvbk" in phys && "oplusstanvbk" !in arbSkip) " (z oplusstanvbk 515 - konfiguracja regionu/NV wraca do fabrycznej, zmiany 5G trzeba powtorzyc)" else ""),
             "  done: ${counts.entries.joinToString { "${it.key} ${it.value}" }}" +
-                (if (optional.isNotEmpty()) "; _POMINIETE: ${optional.keys.joinToString()} - move to CRITICAL to flash them" else ""),
-            "  готово: ${counts.entries.joinToString { "${it.key} ${it.value}" }}" +
-                (if (optional.isNotEmpty()) "; _POMINIETE: ${optional.keys.joinToString()} - перенесите в CRITICAL, чтобы прошить" else "")))
+                (if ("oplusstanvbk" in phys && "oplusstanvbk" !in arbSkip) " (with 515 oplusstanvbk - region/NV config back to factory, 5G changes must be redone)" else ""),
+            "  готово: ${counts.entries.joinToString { "${it.key} ${it.value}" }}"))
         return Result(out, version, skipFw)
     }
 }
