@@ -1,0 +1,6 @@
+id=neo8_adios
+name=Neo8 ADIOS I/O scheduler
+version=v1 (ADIOS 4.0.0-rc1)
+versionCode=1
+author=Luki2421
+description=ADIOS jako moduł do stockowego kernela RMX8899 A16 (6.12.38). Włącza się po restarcie; Akcja = włącz/wyłącz.
