@@ -888,6 +888,11 @@ class MainActivity : Activity() {
                             "Incomplete download: ${miss.size} chunks missing - skipping ${dmg.size} files inside them",
                             "Неполная загрузка: не хватает ${miss.size} частей - пропускаю файлов: ${dmg.size}"))
                         extractEdl(inUri, d, base, dmg.map { it.name.replace('\\', '/') }.toSet())
+                        if (base) fillPartialBase(d, otaName)
+                        else if (pl.luki.frankenflasher.franken.BaseFill.lost(d).isNotEmpty()) log(tr(
+                            "UWAGA: niepelny pakiet jako DAWCA - brakujace partycje (${pl.luki.frankenflasher.franken.BaseFill.lost(d).joinToString()}) w miksie wzialby z bazy (inna wersja). Lepiej uzyj go jako BAZY",
+                            "WARNING: incomplete package as DONOR - the missing partitions (${pl.luki.frankenflasher.franken.BaseFill.lost(d).joinToString()}) would come from the base in a mix (another version). Better use it as the BASE",
+                            "ВНИМАНИЕ: неполный пакет как ДОНОР - недостающие разделы (${pl.luki.frankenflasher.franken.BaseFill.lost(d).joinToString()}) в миксе возьмутся из базы. Лучше используйте его как БАЗУ"))
                     } else if (otaName.endsWith(".zip", true) && isEdlZip(inUri)) extractEdl(inUri, d, base)
                     else ex.extractToDir(inUri, otaName, d)
                     log(tr("Gotowe w ${(System.currentTimeMillis() - t0) / 1000} s", "Done in ${(System.currentTimeMillis() - t0) / 1000} s", "Готово за ${(System.currentTimeMillis() - t0) / 1000} с"))
@@ -1363,6 +1368,22 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Niepelna baza z pakietu EDL: brakujace my_* z innej pelnej bazy tego telefonu; co zostaje - komunikat. */
+    private fun fillPartialBase(d: File, name: String) {
+        val model = Regex("^([A-Za-z]{2,5}\\d{3,5})").find(name)?.value
+        setStep(tr("Uzupelnianie bazy...", "Filling the base...", "Дополнение базы..."))
+        val r = pl.luki.frankenflasher.franken.BaseFill.fill(d, baseCandidates(d, model), ::log) { a, t -> setProgress(a, t) } ?: return
+        if (r.filled.isNotEmpty()) log(tr("Baza uzupelniona z innej bazy tego telefonu (inna wersja - to tylko my_*, firmware i vendor sa z pakietu): ${r.filled.joinToString()}",
+            "Base filled from another base of this phone (another version - my_* only, firmware and vendor are from the package): ${r.filled.joinToString()}",
+            "База дополнена из другой базы этого телефона (другая версия - только my_*, прошивка и vendor из пакета): ${r.filled.joinToString()}"))
+        if (r.left.isNotEmpty()) log(tr("UWAGA: brak innej pelnej bazy ${model ?: ""} z: ${r.left.joinToString()} - z dawca ColorOS miks pominie poprawke konfiguracji sprzetowej (my_product), z dawca AOSP tych partycji nie bedzie. Rozpakuj jako BAZE dowolne OTA tego telefonu i powtorz Rozpakuj jako BAZA z tego pliku",
+            "WARNING: no other complete ${model ?: ""} base with: ${r.left.joinToString()} - with a ColorOS donor the mix skips the hardware config fix (my_product), with an AOSP donor these partitions will be missing. Extract any OTA of this phone as BASE and repeat Extract as BASE from this file",
+            "ВНИМАНИЕ: нет другой полной базы ${model ?: ""} с: ${r.left.joinToString()} - распакуйте как БАЗУ любую OTA этого телефона и повторите"))
+        if (r.donorSide.isNotEmpty()) log(tr("${r.donorSide.joinToString()}: w miksie zawsze od dawcy - baza jest dobra do miksu, ale NIE do samodzielnego wgrania (flasher z samej bazy zablokowany)",
+            "${r.donorSide.joinToString()}: always from the donor in a mix - the base is fine for a mix, but NOT for flashing on its own (a flasher from the base alone is blocked)",
+            "${r.donorSide.joinToString()}: в миксе всегда от донора - база годится для микса, но НЕ для самостоятельной прошивки"))
+    }
+
     /**
      * Pobieranie stanelo z kilkoma brakujacymi kawalkami: w ktorych plikach ZIP leza; pakiet EDL - ustawia niepelny
      * plik do rozpakowania (Rozpakuj jako BAZA/DAWCA wezmie wszystko, co cale).
@@ -1643,6 +1664,12 @@ class MainActivity : Activity() {
             "Pick a firmware folder with a SYSTEM subfolder (extracted OTA) or use 'OTA zip -> hybrid ZIP' in the OTA tab",
             "Выберите папку прошивки с подпапкой SYSTEM (распакованная OTA) или используйте «OTA zip -> гибридный ZIP» во вкладке OTA")); return }
         if (!hasAllFiles()) { requestAllFiles(); return }
+        pl.luki.frankenflasher.franken.BaseFill.stillMissing(folder).takeIf { it.isNotEmpty() }?.let { miss ->
+            log(tr("Ta baza jest niepelna (brak: ${miss.joinToString()}) - nadaje sie tylko jako BAZA miksu Franken, nie do samodzielnego wgrania",
+                "This base is incomplete (missing: ${miss.joinToString()}) - it works only as a Franken mix BASE, not for flashing on its own",
+                "Эта база неполная (нет: ${miss.joinToString()}) - годится только как БАЗА микса Franken, не для самостоятельной прошивки"))
+            return
+        }
         busy = true
         // rozmiar super: wpisany > z OTA (super_def.json) > zapamietany z telefonu (Polacz) > wyliczony z grupy w payload
         val size = superEdit.text.toString().trim().toLongOrNull()?.takeIf { it > 0 }
