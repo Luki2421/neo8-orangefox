@@ -21,12 +21,18 @@ object SparseRaw {
 
     /** Rozmiar obrazu po rozpakowaniu (z naglowka) albo -1. */
     fun rawSize(f: File): Long = try {
-        f.inputStream().use { i ->
-            val h = ByteArray(28); DataInputStream(i).readFully(h)
-            val b = ByteBuffer.wrap(h).order(ByteOrder.LITTLE_ENDIAN)
-            if (b.getInt(0) != MAGIC) -1 else b.getInt(12).toLong() * (b.getInt(16).toLong() and 0xffffffffL)
-        }
+        f.inputStream().use { i -> val h = ByteArray(28); DataInputStream(i).readFully(h); headerRawSize(h) }
     } catch (_: Exception) { -1 }
+
+    /** Rozmiar po rozpakowaniu z 28-bajtowego naglowka sparse albo -1 (to nie sparse). */
+    fun headerRawSize(h: ByteArray): Long {
+        if (h.size < 28) return -1
+        val b = ByteBuffer.wrap(h).order(ByteOrder.LITTLE_ENDIAN)
+        return if (b.getInt(0) != MAGIC) -1 else b.getInt(12).toLong() * (b.getInt(16).toLong() and 0xffffffffL)
+    }
+
+    /** Czy 4 bajty to poczatek obrazu sparse. */
+    fun isSparseHeader(h: ByteArray) = h.size >= 4 && ByteBuffer.wrap(h).order(ByteOrder.LITTLE_ENDIAN).getInt(0) == MAGIC
 
     private fun skip(i: DataInputStream, n: Long) {
         var r = n
@@ -34,10 +40,15 @@ object SparseRaw {
     }
 
     fun toRaw(src: File, dst: File, progress: (Long, Long) -> Unit = { _, _ -> }) {
-        DataInputStream(src.inputStream().buffered(1 shl 20)).use { inp ->
+        src.inputStream().buffered(1 shl 20).use { toRaw(it, src.name, dst, progress) }
+    }
+
+    /** Wersja strumieniowa (np. obraz czytany prosto z ZIP); [input] zamyka wywolujacy. */
+    fun toRaw(input: java.io.InputStream, name: String, dst: File, progress: (Long, Long) -> Unit = { _, _ -> }) {
+        DataInputStream(input).let { inp ->
             val h = ByteArray(28); inp.readFully(h)
             val b = ByteBuffer.wrap(h).order(ByteOrder.LITTLE_ENDIAN)
-            if (b.getInt(0) != MAGIC) throw IOException("${src.name}: to nie jest obraz sparse")
+            if (b.getInt(0) != MAGIC) throw IOException("$name: to nie jest obraz sparse")
             val fileHdr = b.getShort(8).toInt() and 0xffff
             val chunkHdr = b.getShort(10).toInt() and 0xffff
             val blk = b.getInt(12).toLong()

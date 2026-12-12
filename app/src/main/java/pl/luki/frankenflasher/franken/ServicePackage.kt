@@ -3,18 +3,23 @@ package pl.luki.frankenflasher.franken
 import org.json.JSONObject
 import pl.luki.frankenflasher.ota.Classifier
 import pl.luki.frankenflasher.tr
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.security.MessageDigest
 
 /**
- * Pakiet serwisowy OPLUS (rozpakowany OFP: IMAGES/, META/, version_info.txt, all_files_checksum.txt) -> folder w ukladzie
- * Frankena (CRITICAL/EXTRA/MODEM/BOOTLOADER/SYSTEM + super_def.json), z ktorego Super flasher / hybrid ZIP robi pakiet
- * do recovery albo fastboot.
+ * Pakiet EDL OPLUS (rozpakowany OFP: IMAGES/, META/, version_info.txt, all_files_checksum.txt) - folder albo ZIP -> folder
+ * w ukladzie Frankena (CRITICAL/EXTRA/MODEM/BOOTLOADER/SYSTEM + super_def.json), z ktorego Super flasher / hybrid ZIP robi
+ * pakiet do recovery albo fastboot, a Franken uzywa go jako bazy (jak OTA rozpakowanego z payload.bin).
  *
  *  - partycje fizyczne: IMAGES/rawprogram{N}.xml (label -> plik; ta sama mapa co narzedzie fabryczne w EDL),
  *  - partycje logiczne: META/super_def.<nv_id>.json (nv_id z version_info.txt) - nazwy i pliki obrazow (sparse -> surowe),
  *  - nigdy: partycje z danymi tego egzemplarza (persist, modemst, fsg, devinfo, frp, userdata...) i GPT,
+ *  - sumy: kazdy plik sprawdzany z all_files_checksum.txt (MD5) w trakcie kopiowania - uszkodzony ZIP = przerwanie,
+ *  - jako baza: partycje, ktorych pelne OTA tego telefonu nie wgrywa (oplusstanvbk z konfiguracja NV/5G, apdp...), ida do
+ *    _TYLKO_EDL - mix z taka baza wgrywa to samo, co z bazy rozpakowanej z OTA,
  *  - ARB: indeks anti-rollback kazdego podpisanego obrazu ELF (metadane OEM segmentu HASH, jak arbextract) porownany
  *    z tym samym obrazem bazy (albo z xbl_config bazy) - nizszy albo nieporownywalny = obraz odlozony do _POMINIETE_ARB
  *    (bezpiecznik Qualcomma moze juz miec wyzsza wartosc i telefon nie wystartuje). Obrazy bez podpisu ELF (modem w FAT,
@@ -27,6 +32,21 @@ class ServicePackage(
 ) {
     class Result(val out: File, val version: String, val firmwareSkipped: Boolean)
 
+    /**
+     * [outDir] - jawny folder wyjsciowy (inaczej outParent/<wersja>); [checkArb] - sprawdzanie ARB (dawca: nie, jego
+     * firmware nie jest wgrywane); [asBase] - jak baza z OTA (partycje spoza OTA -> _TYLKO_EDL); [otaNames] - partycje
+     * fizyczne pelnego OTA tego telefonu (z bazy rozpakowanej z OTA), null = odkladane tylko [EDL_ONLY];
+     * [marker] - tresc extract_ok.txt (nazwa pliku zrodlowego); [kind] - nazwa w logu.
+     */
+    class Options(
+        val outDir: File? = null,
+        val checkArb: Boolean = true,
+        val asBase: Boolean = false,
+        val otaNames: Set<String>? = null,
+        val marker: String? = null,
+        val kind: String? = null,
+    )
+
     companion object {
         /** Partycje z danymi egzemplarza / stanem - nie zapisywac nigdy (dokladnie albo prefiks z "*"). */
         private val NEVER = listOf("persist", "vm-persist", "userdata", "metadata", "super", "misc", "frp", "devinfo",
@@ -35,6 +55,10 @@ class ServicePackage(
             // fabryczne: dane bezpieczenstwa linii produkcyjnej i oprogramowanie pamieci UFS/eMMC
             "sec", "sec_smt", "emmc_fw*", "ufs_fw*")
         private fun matches(list: List<String>, n: String) = list.any { if (it.endsWith("*")) n.startsWith(it.dropLast(1)) else n == it }
+
+        /** Bez bazy z OTA do porownania: partycje, ktorych pelne OTA OPLUS nie zawiera (konfiguracja NV/regionu - 5G, polityka debugowania). */
+        val EDL_ONLY = setOf("oplusstanvbk", "apdp")
+        private val RAWPROG = Regex("IMAGES/rawprogram\\d+\\.xml", RegexOption.IGNORE_CASE)
 
         /**
          * Indeks anti-rollback obrazu Qualcomm (ELF64, secboot z metadanymi): ostatni niepusty segment PT_NULL = HASH,
@@ -72,130 +96,221 @@ class ServicePackage(
         /** Folder wyglada na pakiet serwisowy OPLUS. */
         fun looksLike(root: File) = File(root, "IMAGES").isDirectory && File(root, "META").isDirectory &&
             (File(root, "IMAGES").listFiles { f -> f.name.startsWith("rawprogram") }?.isNotEmpty() == true)
+
+        fun looksLike(src: PkgSource): Boolean {
+            val fs = src.files()
+            return fs.any { RAWPROG.matches(it) } && fs.any { it.startsWith("META/", true) }
+        }
+
+        private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
     }
 
-    fun convert(root: File, outParent: File, base: File?): Result {
-        val images = File(root, "IMAGES"); val meta = File(root, "META")
-        if (!looksLike(root)) throw IOException(tr("To nie jest pakiet serwisowy OPLUS (brak IMAGES/rawprogram*.xml i META)",
-            "Not an OPLUS service package (no IMAGES/rawprogram*.xml and META)", "Это не сервисный пакет OPLUS (нет IMAGES/rawprogram*.xml и META)"))
+    fun convert(root: File, outParent: File, base: File?): Result = FolderSource(root).use { convert(it, outParent, base, Options()) }
+
+    fun convert(src: PkgSource, outParent: File, base: File?, o: Options): Result {
+        val kind = o.kind ?: tr("Pakiet serwisowy", "Service package", "Сервисный пакет")
+        if (!looksLike(src)) throw IOException(tr("To nie jest pakiet EDL OPLUS (brak IMAGES/rawprogram*.xml i META)",
+            "Not an OPLUS EDL package (no IMAGES/rawprogram*.xml and META)", "Это не пакет EDL OPLUS (нет IMAGES/rawprogram*.xml и META)"))
+        val files = src.files()
         // --- wersja i nv_id ---
-        val vi = File(root, "version_info.txt").takeIf { it.isFile }?.readText()
+        val vi = if (src.has("version_info.txt")) src.text("version_info.txt") else null
         fun viField(k: String) = vi?.let { Regex("\"$k\"\\s*:\\s*\"([^\"]*)\"").find(it)?.groupValues?.get(1) }
-        val version = viField("version_name") ?: root.name
+        val version = viField("version_name") ?: src.label.substringAfterLast('/').removeSuffix(".zip").removeSuffix(".ZIP")
         val nv = viField("nv_id")
-        log(tr("Pakiet serwisowy: $version" + (nv?.let { ", nv $it" } ?: "") + (viField("platform")?.let { ", $it" } ?: ""),
-            "Service package: $version" + (nv?.let { ", nv $it" } ?: "") + (viField("platform")?.let { ", $it" } ?: ""),
-            "Сервисный пакет: $version" + (nv?.let { ", nv $it" } ?: "") + (viField("platform")?.let { ", $it" } ?: "")))
-        File(root, "OTA").listFiles { f -> f.isFile && f.name.endsWith(".zip", true) }?.firstOrNull()?.let {
-            log(tr("  w folderze OTA jest ${it.name} - to pelne OTA, mozna go tez uzyc wprost (zakladka OTA)",
-                "  the OTA folder has ${it.name} - a full OTA, it can also be used directly (OTA tab)",
-                "  в папке OTA есть ${it.name} - полная OTA, её можно использовать напрямую (вкладка OTA)"))
+        log("$kind: $version" + (nv?.let { ", nv $it" } ?: "") + (viField("platform")?.let { ", $it" } ?: ""))
+        files.firstOrNull { it.startsWith("OTA/", true) && it.count { c -> c == '/' } == 1 && it.endsWith(".zip", true) }?.let {
+            log(tr("  w folderze OTA jest ${it.substringAfter('/')} - to pelne OTA, mozna go tez uzyc wprost (zakladka OTA)",
+                "  the OTA folder has ${it.substringAfter('/')} - a full OTA, it can also be used directly (OTA tab)",
+                "  в папке OTA есть ${it.substringAfter('/')} - полная OTA, её можно использовать напрямую (вкладка OTA)"))
         }
+        // --- sumy MD5 pakietu ---
+        val md5 = HashMap<String, String>()
+        if (src.has("all_files_checksum.txt")) {
+            val rx = Regex("^([0-9a-fA-F]{32})\\s+\\*?(.+?)\\s*$")
+            src.text("all_files_checksum.txt").lineSequence().forEach { l ->
+                rx.find(l)?.let { md5[it.groupValues[2].replace('\\', '/').lowercase()] = it.groupValues[1].lowercase() }
+            }
+        }
+        log(if (md5.isNotEmpty()) tr("  sumy MD5: all_files_checksum.txt (${md5.size}) - kazdy plik sprawdzany przy kopiowaniu",
+                "  MD5 sums: all_files_checksum.txt (${md5.size}) - every file checked while copying",
+                "  суммы MD5: all_files_checksum.txt (${md5.size}) - каждый файл проверяется при копировании")
+            else tr("  brak all_files_checksum.txt - pliki bez sprawdzania sum", "  no all_files_checksum.txt - files not checksummed",
+                "  нет all_files_checksum.txt - файлы без проверки сумм"))
         // --- uklad super ---
-        val defs = meta.listFiles { f -> f.name.startsWith("super_def") && f.name.endsWith(".json") }.orEmpty().sortedBy { it.name }
-        val defFile = defs.firstOrNull { nv != null && it.name == "super_def.$nv.json" } ?: defs.firstOrNull { it.name == "super_def.json" } ?: defs.lastOrNull()
+        val defs = files.filter { it.startsWith("META/", true) && it.substringAfterLast('/').let { n -> n.startsWith("super_def") && n.endsWith(".json") } }.sorted()
+        val defPath = defs.firstOrNull { nv != null && it.equals("META/super_def.$nv.json", true) } ?: defs.firstOrNull { it.equals("META/super_def.json", true) } ?: defs.lastOrNull()
             ?: throw IOException(tr("Brak META/super_def*.json", "No META/super_def*.json", "Нет META/super_def*.json"))
-        val def = JSONObject(defFile.readText())
-        val logical = LinkedHashMap<String, File>()
+        val defName = defPath.substringAfterLast('/')
+        val def = JSONObject(src.text(defPath))
+        val logical = LinkedHashMap<String, String>()
+        val skipLogical = HashSet<String>()
         val parts = def.optJSONArray("partitions")
         for (i in 0 until (parts?.length() ?: 0)) {
             val p = parts!!.getJSONObject(i)
             val name = p.optString("name").removeSuffix("_a").removeSuffix("_b")
-            val path = p.optString("path")
-            if (name.isEmpty() || name in logical) continue
-            if (path.isEmpty()) { if (!p.optString("name").endsWith("_b")) logical.putIfAbsent(name, File("")); continue }
-            File(root, path).takeIf { it.isFile }?.let { logical[name] = it }
-                ?: log(tr("  super: $name - brak pliku $path", "  super: $name - missing $path", "  super: $name - нет файла $path"))
+            val path = p.optString("path").replace('\\', '/').removePrefix("./")
+            if (name.isEmpty() || name in logical || name in skipLogical) continue
+            if (path.isEmpty()) { if (!p.optString("name").endsWith("_b")) skipLogical += name; continue }
+            if (src.has(path)) logical[name] = path
+            else log(tr("  super: $name - brak pliku $path", "  super: $name - missing $path", "  super: $name - нет файла $path"))
         }
-        logical.entries.removeAll { it.value.path.isEmpty() }
-        if (logical.isEmpty()) throw IOException(tr("${defFile.name}: brak partycji z plikami", "${defFile.name}: no partitions with files", "${defFile.name}: нет разделов с файлами"))
-        log(tr("  super: ${defFile.name} - ${logical.size} partycji: ${logical.keys.joinToString()}",
-            "  super: ${defFile.name} - ${logical.size} partitions: ${logical.keys.joinToString()}",
-            "  super: ${defFile.name} - ${logical.size} разделов: ${logical.keys.joinToString()}"))
+        if (logical.isEmpty()) throw IOException(tr("$defName: brak partycji z plikami", "$defName: no partitions with files", "$defName: нет разделов с файлами"))
+        log(tr("  super: $defName - ${logical.size} partycji: ${logical.keys.joinToString()}",
+            "  super: $defName - ${logical.size} partitions: ${logical.keys.joinToString()}",
+            "  super: $defName - ${logical.size} разделов: ${logical.keys.joinToString()}"))
         // --- partycje fizyczne z rawprogram ---
-        val phys = LinkedHashMap<String, File>()
+        val phys = LinkedHashMap<String, String>()
         val never = LinkedHashSet<String>()
-        val progs = images.listFiles { f -> Regex("rawprogram\\d+\\.xml").matches(f.name) }.orEmpty().sortedBy { it.name }
+        val progs = files.filter { RAWPROG.matches(it) }.sortedBy { it.lowercase() }
         val tag = Regex("<program\\b[^>]*>", RegexOption.IGNORE_CASE)
         fun attr(t: String, k: String) = Regex("\\b$k\\s*=\\s*\"([^\"]*)\"", RegexOption.IGNORE_CASE).find(t)?.groupValues?.get(1)?.trim() ?: ""
-        for (x in progs) for (m in tag.findAll(x.readText())) {
+        for (x in progs) for (m in tag.findAll(src.text(x))) {
             val label = attr(m.value, "label"); val file = attr(m.value, "filename")
             if (label.isEmpty() || file.isEmpty()) continue
             val n = label.lowercase().removeSuffix("_a").removeSuffix("_b")
-            val src = File(images, file).takeIf { it.isFile } ?: continue
+            val path = "IMAGES/" + file.replace('\\', '/')
+            if (!src.has(path)) continue
             when {
-                n in logical || n == "super" || file.startsWith("gpt_") || file.startsWith("zeros") -> {}
+                n in logical || n in skipLogical || n == "super" || file.startsWith("gpt_") || file.startsWith("zeros") -> {}
                 matches(NEVER, n) -> never += n
-                else -> phys.putIfAbsent(n, src)
+                else -> phys.putIfAbsent(n, path)
             }
         }
         if (phys.isEmpty()) throw IOException(tr("rawprogram*.xml: brak partycji z plikami", "rawprogram*.xml: no partitions with files", "rawprogram*.xml: нет разделов с файлами"))
         if (never.isNotEmpty()) log(tr("  pominiete zawsze (dane tego telefonu): ${never.joinToString()}", "  always skipped (this phone's data): ${never.joinToString()}",
             "  всегда пропущены (данные этого телефона): ${never.joinToString()}"))
-        // --- ARB: kazdy podpisany obraz pakietu vs ten sam obraz bazy (albo xbl_config bazy) ---
-        fun baseFile(n: String) = base?.let { b -> listOf("CRITICAL", "EXTRA", "MODEM", "BOOTLOADER").flatMap { g -> listOf("$g/$n.img", "$g/${n}_a.img") }
-            .map { File(b, it) }.firstOrNull { it.isFile } }
-        val baseXblArb = baseFile("xbl_config")?.let { arbIndex(it) }
-        val arbSkip = LinkedHashMap<String, String>()   // nazwa -> powod
-        val arbUp = ArrayList<String>()
-        var arbOk = 0
-        for ((n, src) in phys) {
-            val a = arbIndex(src) ?: continue                       // bez podpisu ELF z metadanymi - bezpiecznik go nie dotyczy
-            val b = baseFile(n)?.let { arbIndex(it) } ?: baseXblArb
-            when {
-                b == null -> arbSkip[n] = "ARB $a, " + tr("brak porownania z baza", "no base to compare", "нет сравнения с базой")
-                a < b -> arbSkip[n] = "ARB $a < $b"
-                a > b -> { arbUp += "$n ($b -> $a)"; arbOk++ }
-                else -> arbOk++
-            }
-        }
-        log(tr("  ARB (podpisane obrazy): zgodne z baza $arbOk" + (if (arbUp.isNotEmpty()) ", WYZSZE niz baza (bezpiecznik podniesie sie na stale): ${arbUp.joinToString()}" else "") +
-                (if (arbSkip.isNotEmpty()) "; odlozone do _POMINIETE_ARB: ${arbSkip.entries.joinToString { "${it.key} (${it.value})" }}" else ""),
-            "  ARB (signed images): matching the base $arbOk" + (if (arbUp.isNotEmpty()) ", HIGHER than the base (the fuse goes up for good): ${arbUp.joinToString()}" else "") +
-                (if (arbSkip.isNotEmpty()) "; set aside in _POMINIETE_ARB: ${arbSkip.entries.joinToString { "${it.key} (${it.value})" }}" else ""),
-            "  ARB (подписанные образы): совпадают с базой $arbOk" + (if (arbUp.isNotEmpty()) ", ВЫШЕ базы: ${arbUp.joinToString()}" else "") +
-                (if (arbSkip.isNotEmpty()) "; отложены в _POMINIETE_ARB: ${arbSkip.entries.joinToString { "${it.key} (${it.value})" }}" else "")))
-        if (base == null) log(tr("  UWAGA: nie wybrano folderu bazy - podpisane obrazy (xbl, abl, tz...) odlozone. Wybierz baze (rozpakowane OTA, ktore masz w telefonie) i powtorz, zeby weszly",
-            "  WARNING: no base folder - signed images (xbl, abl, tz...) set aside. Pick the base (extracted OTA you run) and repeat to include them",
-            "  ВНИМАНИЕ: не выбрана папка базы - подписанные образы (xbl, abl, tz...) отложены. Выберите базу и повторите"))
-        val skipFw = arbSkip.isNotEmpty()
+        // --- jako baza: tylko to, co wgrywa pelne OTA ---
+        val edlOnly = LinkedHashSet<String>()
+        if (o.asBase) for (n in phys.keys) if (o.otaNames?.let { n !in it } ?: (n in EDL_ONLY)) edlOnly += n
+        if (edlOnly.isNotEmpty()) log(tr("  _TYLKO_EDL (pelne OTA ich nie wgrywa, mix z ta baza tez nie): ${edlOnly.joinToString()}" +
+                (if ("oplusstanvbk" in edlOnly) " - konfiguracja NV/5G w telefonie zostaje" else ""),
+            "  _TYLKO_EDL (a full OTA doesn't flash them, neither will a mix on this base): ${edlOnly.joinToString()}" +
+                (if ("oplusstanvbk" in edlOnly) " - the phone's NV/5G config stays" else ""),
+            "  _TYLKO_EDL (полная OTA их не прошивает, микс на этой базе тоже): ${edlOnly.joinToString()}" +
+                (if ("oplusstanvbk" in edlOnly) " - конфигурация NV/5G в телефоне сохраняется" else "")))
         // --- miejsce ---
         val dynSet = logical.keys
-        val sizes = logical.values.sumOf { if (SparseRaw.isSparse(it)) SparseRaw.rawSize(it) else it.length() } +
-            phys.values.sumOf { it.length() }
-        val out = File(outParent, version.replace(Regex("[^A-Za-z0-9._()-]"), "_"))
-        outParent.mkdirs()
-        if (outParent.usableSpace < sizes + (512L shl 20)) throw IOException(tr("Za malo miejsca: potrzeba ${sizes shr 20} MB", "Not enough space: ${sizes shr 20} MB needed",
+        fun rawLen(path: String): Long = try {
+            src.open(path).use { i ->
+                val h = ByteArray(28); var r = 0
+                while (r < 28) { val k = i.read(h, r, 28 - r); if (k < 0) break; r += k }
+                if (r == 28) SparseRaw.headerRawSize(h).takeIf { it >= 0 } else null
+            }
+        } catch (_: Exception) { null } ?: src.size(path)
+        val sizes = logical.values.sumOf { rawLen(it) } + phys.values.sumOf { src.size(it) }
+        val out = o.outDir ?: File(outParent, version.replace(Regex("[^A-Za-z0-9._()-]"), "_"))
+        val parent = out.absoluteFile.parentFile ?: outParent
+        parent.mkdirs()
+        if (parent.usableSpace < sizes + (512L shl 20)) throw IOException(tr("Za malo miejsca: potrzeba ${sizes shr 20} MB", "Not enough space: ${sizes shr 20} MB needed",
             "Недостаточно места: нужно ${sizes shr 20} МБ"))
         out.deleteRecursively(); out.mkdirs()
         var done = 0L
-        fun put(src: File, dst: File) {
+        var md5Ok = 0
+        val t0 = System.currentTimeMillis()
+        fun put(path: String, dst: File) {
             dst.parentFile?.mkdirs()
-            if (SparseRaw.isSparse(src)) SparseRaw.toRaw(src, dst) { d, _ -> progress(done + d, sizes) }
-            else src.inputStream().use { i -> dst.outputStream().use { o ->
-                val b = ByteArray(1 shl 20); var n: Int
-                while (i.read(b).also { n = it } > 0) { o.write(b, 0, n); done += n; progress(done, sizes) }
-                done -= src.length()
-            } }
-            done += dst.length(); progress(done, sizes)
+            val md = MessageDigest.getInstance("MD5")
+            val ds = DigestStream(src.open(path), md)
+            val start = done
+            BufferedInputStream(ds, 1 shl 20).use { bin ->
+                bin.mark(64)
+                val h = ByteArray(4); var hn = 0
+                while (hn < 4) { val k = bin.read(h, hn, 4 - hn); if (k < 0) break; hn += k }
+                bin.reset()
+                if (hn == 4 && SparseRaw.isSparseHeader(h)) SparseRaw.toRaw(bin, path, dst) { d, _ -> progress(start + d, sizes) }
+                else dst.outputStream().use { os ->
+                    val b = ByteArray(1 shl 20); var w = 0L
+                    while (true) { val n = bin.read(b); if (n < 0) break; os.write(b, 0, n); w += n; progress(start + w, sizes) }
+                }
+                // suma z calego pliku pakietu (takze bajty za ostatnim fragmentem sparse)
+                val sink = ByteArray(1 shl 16)
+                while (bin.read(sink) >= 0) { }
+            }
+            done = start + dst.length()
+            progress(done, sizes)
+            md5[path.lowercase()]?.let { exp ->
+                val got = hex(md.digest())
+                if (got != exp) throw IOException(tr("ZLA SUMA MD5: $path ($got, w pakiecie $exp) - plik uszkodzony, pobierz pakiet ponownie",
+                    "BAD MD5: $path ($got, package says $exp) - damaged file, download the package again",
+                    "НЕВЕРНАЯ MD5: $path ($got, в пакете $exp) - файл повреждён, скачайте пакет заново"))
+                md5Ok++
+            }
         }
-        step(tr("Pakiet serwisowy: partycje fizyczne", "Service package: physical partitions", "Сервисный пакет: физические разделы"))
-        val counts = LinkedHashMap<String, Int>()
-        for ((n, src) in phys) {
-            val g = Classifier.folder(n, dynSet)
-            val dir = if (n in arbSkip) "_POMINIETE_ARB/$g" else g
-            put(src, File(out, "$dir/$n.img")); counts[dir] = (counts[dir] ?: 0) + 1
+        val physGroup = LinkedHashMap<String, String>()
+        try {
+            step("$kind: " + tr("partycje fizyczne", "physical partitions", "физические разделы"))
+            for ((n, path) in phys) {
+                val g = Classifier.folder(n, dynSet)
+                val dir = if (n in edlOnly) "_TYLKO_EDL/$g" else g
+                put(path, File(out, "$dir/$n.img"))
+                if (n !in edlOnly) physGroup[n] = g
+            }
+            step("$kind: " + tr("super (sparse -> surowe)", "super (sparse -> raw)", "super (sparse -> raw)"))
+            for ((n, path) in logical) put(path, File(out, "SYSTEM/$n.img"))
+        } catch (e: Exception) {
+            out.deleteRecursively()
+            throw e
         }
-        step(tr("Pakiet serwisowy: super (sparse -> surowe)", "Service package: super (sparse -> raw)", "Сервисный пакет: super (sparse -> raw)"))
-        for ((n, src) in logical) { put(src, File(out, "SYSTEM/$n.img")); counts["SYSTEM"] = (counts["SYSTEM"] ?: 0) + 1 }
-        defFile.copyTo(File(out, "super_def.json"), overwrite = true)
-        File(out, "franken_service.txt").writeText("source=${root.path}\nversion=$version\nnv=${nv ?: ""}\nsuper_def=${defFile.name}\n" +
-            "arb_base_xbl_config=${baseXblArb ?: ""}\narb_skipped=${arbSkip.keys.joinToString(",")}\n")
-        log(tr("  gotowe: ${counts.entries.joinToString { "${it.key} ${it.value}" }}" +
-                (if ("oplusstanvbk" in phys && "oplusstanvbk" !in arbSkip) " (z oplusstanvbk 515 - konfiguracja regionu/NV wraca do fabrycznej, zmiany 5G trzeba powtorzyc)" else ""),
-            "  done: ${counts.entries.joinToString { "${it.key} ${it.value}" }}" +
-                (if ("oplusstanvbk" in phys && "oplusstanvbk" !in arbSkip) " (with 515 oplusstanvbk - region/NV config back to factory, 5G changes must be redone)" else ""),
-            "  готово: ${counts.entries.joinToString { "${it.key} ${it.value}" }}"))
-        return Result(out, version, skipFw)
+        val secs = ((System.currentTimeMillis() - t0) / 1000.0).coerceAtLeast(0.001)
+        log(tr("  zapis %.1f MB/s".format(done / secs / (1 shl 20)), "  write %.1f MB/s".format(done / secs / (1 shl 20)), "  запись %.1f МБ/с".format(done / secs / (1 shl 20))) +
+            (if (md5.isNotEmpty()) tr(", sumy MD5 zgodne: $md5Ok", ", MD5 sums OK: $md5Ok", ", суммы MD5 совпадают: $md5Ok") else ""))
+        // --- ARB: kazdy podpisany obraz pakietu vs ten sam obraz bazy (albo xbl_config bazy) ---
+        val arbSkip = LinkedHashMap<String, String>()   // nazwa -> powod
+        var baseXblArb: Int? = null
+        if (o.checkArb) {
+            fun baseFile(n: String) = base?.let { b -> listOf("CRITICAL", "EXTRA", "MODEM", "BOOTLOADER").flatMap { g -> listOf("$g/$n.img", "$g/${n}_a.img") }
+                .map { File(b, it) }.firstOrNull { it.isFile } }
+            baseXblArb = baseFile("xbl_config")?.let { arbIndex(it) }
+            val arbUp = ArrayList<String>()
+            var arbOk = 0
+            for ((n, g) in physGroup) {
+                val a = arbIndex(File(out, "$g/$n.img")) ?: continue      // bez podpisu ELF z metadanymi - bezpiecznik go nie dotyczy
+                val b = baseFile(n)?.let { arbIndex(it) } ?: baseXblArb
+                when {
+                    b == null -> arbSkip[n] = "ARB $a, " + tr("brak porownania z baza", "no base to compare", "нет сравнения с базой")
+                    a < b -> arbSkip[n] = "ARB $a < $b"
+                    a > b -> { arbUp += "$n ($b -> $a)"; arbOk++ }
+                    else -> arbOk++
+                }
+            }
+            for (n in arbSkip.keys) {
+                val g = physGroup.getValue(n)
+                val f = File(out, "$g/$n.img"); val t = File(out, "_POMINIETE_ARB/$g/$n.img")
+                t.parentFile?.mkdirs()
+                if (!f.renameTo(t)) { f.copyTo(t, overwrite = true); f.delete() }
+            }
+            log(tr("  ARB (podpisane obrazy): zgodne z baza $arbOk" + (if (arbUp.isNotEmpty()) ", WYZSZE niz baza (bezpiecznik podniesie sie na stale): ${arbUp.joinToString()}" else "") +
+                    (if (arbSkip.isNotEmpty()) "; odlozone do _POMINIETE_ARB: ${arbSkip.entries.joinToString { "${it.key} (${it.value})" }}" else ""),
+                "  ARB (signed images): matching the base $arbOk" + (if (arbUp.isNotEmpty()) ", HIGHER than the base (the fuse goes up for good): ${arbUp.joinToString()}" else "") +
+                    (if (arbSkip.isNotEmpty()) "; set aside in _POMINIETE_ARB: ${arbSkip.entries.joinToString { "${it.key} (${it.value})" }}" else ""),
+                "  ARB (подписанные образы): совпадают с базой $arbOk" + (if (arbUp.isNotEmpty()) ", ВЫШЕ базы: ${arbUp.joinToString()}" else "") +
+                    (if (arbSkip.isNotEmpty()) "; отложены в _POMINIETE_ARB: ${arbSkip.entries.joinToString { "${it.key} (${it.value})" }}" else "")))
+            if (base == null) log(if (o.asBase)
+                tr("  UWAGA: brak bazy do porownania ARB - podpisane obrazy (xbl, abl, tz...) odlozone; mix z ta baza ich nie wgra (zostaje firmware z telefonu). Ustaw obecna baze (ta, ktorej firmware masz w telefonie) i rozpakuj ponownie, zeby weszly",
+                    "  WARNING: no base to compare ARB - signed images (xbl, abl, tz...) set aside; a mix on this base won't flash them (the phone keeps its firmware). Set your current base (whose firmware the phone runs) and extract again to include them",
+                    "  ВНИМАНИЕ: нет базы для сравнения ARB - подписанные образы (xbl, abl, tz...) отложены; микс на этой базе их не прошьёт. Задайте текущую базу и распакуйте заново")
+            else tr("  UWAGA: nie wybrano folderu bazy - podpisane obrazy (xbl, abl, tz...) odlozone. Wybierz baze (rozpakowane OTA, ktore masz w telefonie) i powtorz, zeby weszly",
+                "  WARNING: no base folder - signed images (xbl, abl, tz...) set aside. Pick the base (extracted OTA you run) and repeat to include them",
+                "  ВНИМАНИЕ: не выбрана папка базы - подписанные образы (xbl, abl, tz...) отложены. Выберите базу и повторите"))
+            else if (o.asBase && arbSkip.isNotEmpty()) log(tr("  UWAGA: czesc firmware odlozona - mix wgra mieszanke (reszta zostaje z telefonu). Bezpieczniej: baza z tym samym ARB co telefon",
+                "  WARNING: part of the firmware set aside - a mix will flash a blend (the rest stays from the phone). Safer: a base with the same ARB as the phone",
+                "  ВНИМАНИЕ: часть прошивки отложена - микс прошьёт смесь. Надёжнее: база с тем же ARB, что и телефон"))
+        }
+        // --- pliki pomocnicze ---
+        src.open(defPath).use { i -> File(out, "super_def.json").outputStream().use { i.copyTo(it) } }
+        File(out, "franken_service.txt").writeText("source=${src.label}\nversion=$version\nnv=${nv ?: ""}\nsuper_def=$defName\n" +
+            "arb_base_xbl_config=${baseXblArb ?: ""}\narb_skipped=${arbSkip.keys.joinToString(",")}\nedl_only=${edlOnly.joinToString(",")}\n")
+        o.marker?.let { File(out, "extract_ok.txt").writeText("$it\n") }
+        val counts = out.listFiles { f -> f.isDirectory }.orEmpty().sortedBy { it.name }.flatMap { d ->
+            if (d.name.startsWith("_")) d.listFiles { f -> f.isDirectory }.orEmpty().map { "${d.name}/${it.name}" to (it.listFiles()?.size ?: 0) }
+            else listOf(d.name to (d.listFiles()?.size ?: 0))
+        }.filter { it.second > 0 }
+        val stanvbk = "oplusstanvbk" in physGroup && "oplusstanvbk" !in arbSkip
+        log(tr("  gotowe: ${counts.joinToString { "${it.first} ${it.second}" }}" +
+                (if (stanvbk) " (z oplusstanvbk z pakietu - konfiguracja regionu/NV wraca do fabrycznej, zmiany 5G trzeba powtorzyc)" else ""),
+            "  done: ${counts.joinToString { "${it.first} ${it.second}" }}" +
+                (if (stanvbk) " (with the package's oplusstanvbk - region/NV config back to factory, 5G changes must be redone)" else ""),
+            "  готово: ${counts.joinToString { "${it.first} ${it.second}" }}"))
+        return Result(out, version, arbSkip.isNotEmpty())
     }
 }

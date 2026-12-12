@@ -140,28 +140,34 @@ object PayloadParser {
 object ZipLocator {
     private fun le(b: ByteArray) = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
 
+    /** Wpis katalogu centralnego (rozmiary i przesuniecie z ZIP64, jesli sa). */
+    class Entry(val name: String, val method: Int, val flags: Int, val comp: Long, val uncomp: Long, val lho: Long) {
+        val encrypted get() = flags and 1 != 0
+        val isDir get() = name.endsWith("/") || name.endsWith("\\")
+    }
+
     /** Plik z ZIP (STORED albo DEFLATE) po nazwie - dla malych plikow typu META/super_def.json. */
     fun readEntry(ch: FileChannel, match: (String) -> Boolean): Pair<String, ByteArray>? {
         var found: Pair<String, ByteArray>? = null
-        scan(ch) { name, method, comp, uncomp, lho ->
-            if (!match(name) || uncomp > (16 shl 20)) return@scan false
-            val lh = le(PayloadParser.readAt(ch, lho, 30))
+        scan(ch) { e ->
+            if (!match(e.name) || e.uncomp > (16 shl 20) || e.encrypted) return@scan false
+            val lh = le(PayloadParser.readAt(ch, e.lho, 30))
             if (lh.getInt(0) != 0x04034b50) return@scan false
-            val data = lho + 30 + (lh.getShort(26).toInt() and 0xFFFF) + (lh.getShort(28).toInt() and 0xFFFF)
-            val raw = PayloadParser.readAt(ch, data, comp.toInt())
-            val bytes = when (method) {
+            val data = e.lho + 30 + (lh.getShort(26).toInt() and 0xFFFF) + (lh.getShort(28).toInt() and 0xFFFF)
+            val raw = PayloadParser.readAt(ch, data, e.comp.toInt())
+            val bytes = when (e.method) {
                 0 -> raw
                 8 -> {
                     val inf = java.util.zip.Inflater(true)
                     inf.setInput(raw)
-                    val out = ByteArray(uncomp.toInt())
+                    val out = ByteArray(e.uncomp.toInt())
                     var n = 0
                     while (n < out.size && !inf.finished()) { val r = inf.inflate(out, n, out.size - n); if (r == 0 && inf.needsInput()) break; n += r }
                     inf.end(); out
                 }
                 else -> return@scan false
             }
-            found = name to bytes
+            found = e.name to bytes
             true
         }
         return found
@@ -169,19 +175,56 @@ object ZipLocator {
 
     fun findStored(ch: FileChannel, entry: String): Long? {
         var res: Long? = null
-        scan(ch) { name, method, _, _, lho ->
-            if (name != entry) return@scan false
-            if (method != 0) throw IllegalArgumentException("$entry w ZIP jest skompresowany - rozpakuj ZIP i wybierz sam payload.bin")
-            val lh = le(PayloadParser.readAt(ch, lho, 30))
-            if (lh.getInt(0) != 0x04034b50) throw IllegalArgumentException("Uszkodzony naglowek ZIP")
-            res = lho + 30 + (lh.getShort(26).toInt() and 0xFFFF) + (lh.getShort(28).toInt() and 0xFFFF)
+        scan(ch) { e ->
+            if (e.name != entry) return@scan false
+            if (e.method != 0) throw IllegalArgumentException("$entry w ZIP jest skompresowany - rozpakuj ZIP i wybierz sam payload.bin")
+            res = dataOffset(ch, e)
             true
         }
         return res
     }
 
+    /** Wszystkie wpisy ZIP (bez czytania danych). */
+    fun entries(ch: FileChannel): List<Entry> {
+        val all = ArrayList<Entry>()
+        scan(ch) { all += it; false }
+        return all
+    }
+
+    /** Poczatek danych wpisu (za naglowkiem lokalnym). */
+    fun dataOffset(ch: FileChannel, e: Entry): Long {
+        val lh = le(PayloadParser.readAt(ch, e.lho, 30))
+        if (lh.getInt(0) != 0x04034b50) throw IllegalArgumentException("Uszkodzony naglowek ZIP (${e.name})")
+        return e.lho + 30 + (lh.getShort(26).toInt() and 0xFFFF) + (lh.getShort(28).toInt() and 0xFFFF)
+    }
+
+    /** Strumien rozpakowanego wpisu (STORED albo DEFLATE) - czytany prosto z ZIP, bez plikow tymczasowych. */
+    fun open(ch: FileChannel, e: Entry): InputStream {
+        if (e.encrypted) throw java.io.IOException(pl.luki.frankenflasher.tr("${e.name}: ZIP zabezpieczony haslem - nieobslugiwany",
+            "${e.name}: password-protected ZIP - not supported", "${e.name}: ZIP с паролем - не поддерживается"))
+        val off = dataOffset(ch, e)
+        return when (e.method) {
+            0 -> RegionInputStream(ch, off, e.uncomp)
+            8 -> {
+                val inf = java.util.zip.Inflater(true)
+                // Inflater w trybie "nowrap" potrzebuje jednego dodatkowego bajtu na koncu danych (jak java.util.zip.ZipFile)
+                val raw = java.io.SequenceInputStream(RegionInputStream(ch, off, e.comp), java.io.ByteArrayInputStream(ByteArray(1)))
+                object : java.util.zip.InflaterInputStream(raw, inf, 1 shl 16) {
+                    override fun close() { try { super.close() } finally { inf.end() } }
+                }
+            }
+            else -> {
+                val m = mapOf(9 to "Deflate64", 12 to "BZip2", 14 to "LZMA", 93 to "Zstandard", 95 to "XZ", 98 to "PPMd")[e.method] ?: "#${e.method}"
+                throw java.io.IOException(pl.luki.frankenflasher.tr(
+                    "${e.name}: kompresja $m (np. z 7-Zip) - nieobslugiwana. Spakuj ponownie zwyklym ZIP (Deflate) albo rozpakuj i uzyj Narzedzia -> Pakiet serwisowy",
+                    "${e.name}: $m compression (e.g. from 7-Zip) - not supported. Re-pack as a plain ZIP (Deflate) or extract it and use Tools -> Service package",
+                    "${e.name}: сжатие $m (напр. из 7-Zip) - не поддерживается. Перепакуйте обычным ZIP (Deflate) или распакуйте и используйте Инструменты -> Сервисный пакет"))
+            }
+        }
+    }
+
     /** Przechodzi katalog centralny; visit zwraca true, aby zakonczyc. */
-    private fun scan(ch: FileChannel, visit: (String, Int, Long, Long, Long) -> Boolean) {
+    private fun scan(ch: FileChannel, visit: (Entry) -> Boolean) {
         val size = ch.size()
         val tailLen = minOf(size, 65_557L).toInt()
         val tail = PayloadParser.readAt(ch, size - tailLen, tailLen)
@@ -205,7 +248,8 @@ object ZipLocator {
         val cd = le(PayloadParser.readAt(ch, cdOff, cdSize.toInt()))
         var p = 0
         for (k in 0 until entries) {
-            if (cd.getInt(p) != 0x02014b50) break
+            if (p + 46 > cd.capacity() || cd.getInt(p) != 0x02014b50) break
+            val flags = cd.getShort(p + 8).toInt() and 0xFFFF
             val method = cd.getShort(p + 10).toInt() and 0xFFFF
             var comp = cd.getInt(p + 20).toLong() and 0xFFFFFFFFL
             var uncomp = cd.getInt(p + 24).toLong() and 0xFFFFFFFFL
@@ -213,6 +257,7 @@ object ZipLocator {
             val extraLen = cd.getShort(p + 30).toInt() and 0xFFFF
             val commLen = cd.getShort(p + 32).toInt() and 0xFFFF
             var lho = cd.getInt(p + 42).toLong() and 0xFFFFFFFFL
+            // bit 11 = nazwa w UTF-8; bez niego CP437 (nazwy ASCII z pakietow OPLUS czytaja sie tak samo)
             val name = String(cd.array(), p + 46, nameLen, Charsets.UTF_8)
             var x = p + 46 + nameLen
             val xEnd = x + extraLen
@@ -227,7 +272,7 @@ object ZipLocator {
                 }
                 x += 4 + sz
             }
-            if (visit(name, method, comp, uncomp, lho)) return
+            if (visit(Entry(name, method, flags, comp, uncomp, lho))) return
             p += 46 + nameLen + extraLen + commLen
         }
     }

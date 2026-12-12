@@ -355,9 +355,12 @@ class MainActivity : Activity() {
         ui.row(cOta, ui.button(tr("Wybierz OTA", "Pick OTA", "Выбрать OTA"), G, ::pickOta), ui.button(tr("Cel", "Target", "Цель"), G, ::pickOtaOut))
         val cOta2 = ui.card(p2, tr("Akcja", "Action", "Действие"))
         ui.row(cOta2, ui.button(tr("Rozpakuj jako BAZA", "Extract as BASE", "Распаковать как БАЗУ"), B) { extractRole(true) }, ui.button(tr("Rozpakuj jako DAWCA", "Extract as DONOR", "Распаковать как ДОНОРА"), B) { extractRole(false) })
-        cOta2.addView(ui.body(tr("Bez wybierania celu: FrankenFlasher/Baza|Dawca/<wersja oprogramowania>, ustawia od razu baze/dawce Frankena.",
-            "No target needed: FrankenFlasher/Baza|Dawca/<firmware version>, sets the Franken base/donor right away.",
-            "Цель не нужна: FrankenFlasher/Baza|Dawca/<версия прошивки>, сразу задаёт базу/донора для Franken.")), ui.lp(bottom = 10))
+        cOta2.addView(ui.body(tr("Bez wybierania celu: FrankenFlasher/Baza|Dawca/<wersja oprogramowania>, ustawia od razu baze/dawce Frankena. " +
+                "Pelne OTA (payload.bin) albo pakiet EDL OPLUS w ZIP (IMAGES/ + META/, np. RMX8899domestic_...zip).",
+            "No target needed: FrankenFlasher/Baza|Dawca/<firmware version>, sets the Franken base/donor right away. " +
+                "A full OTA (payload.bin) or an OPLUS EDL package in a ZIP (IMAGES/ + META/, e.g. RMX8899domestic_...zip).",
+            "Цель не нужна: FrankenFlasher/Baza|Dawca/<версия прошивки>, сразу задаёт базу/донора для Franken. " +
+                "Полная OTA (payload.bin) или пакет EDL OPLUS в ZIP (IMAGES/ + META/, напр. RMX8899domestic_...zip).")), ui.lp(bottom = 10))
         ui.row(cOta2, ui.button(tr("Rozpakuj do wybranego folderu", "Extract to chosen folder", "Распаковать в выбранную папку"), G) { extractOta(false) })
         ui.row(cOta2, ui.button(tr("OTA zip -> hybrid ZIP (super flasher)", "OTA zip -> hybrid ZIP (super flasher)", "OTA zip -> гибридный ZIP (super flasher)"), G) { extractOta(true) })
         ui.row(cOta2, ui.button(tr("Sprawdz sumy folderu z OTA", "Verify folder checksums against OTA", "Сверить контрольные суммы папки с OTA"), G, ::verifyOta))
@@ -858,7 +861,8 @@ class MainActivity : Activity() {
                     log(tr("Rozpakowywanie $otaName -> FrankenFlasher/$role/$name (wolne ${free / (1 shl 30)} GB)", "Extracting $otaName -> FrankenFlasher/$role/$name (free ${free / (1 shl 30)} GB)", "Распаковка $otaName -> FrankenFlasher/$role/$name (свободно ${free / (1 shl 30)} ГБ)"))
                     setStep(tr("Rozpakowywanie ($role)...", "Extracting ($role)...", "Распаковка ($role)..."))
                     val t0 = System.currentTimeMillis()
-                    ex.extractToDir(inUri, otaName, d)
+                    if (otaName.endsWith(".zip", true) && isEdlZip(inUri)) extractEdl(inUri, d, base)
+                    else ex.extractToDir(inUri, otaName, d)
                     log(tr("Gotowe w ${(System.currentTimeMillis() - t0) / 1000} s", "Done in ${(System.currentTimeMillis() - t0) / 1000} s", "Готово за ${(System.currentTimeMillis() - t0) / 1000} с"))
                 }
                 dir = d
@@ -878,6 +882,63 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 log(tr("BLAD rozpakowania: ${e.message ?: e}", "EXTRACTION ERROR: ${e.message ?: e}", "ОШИБКА РАСПАКОВКИ: ${e.message ?: e}")); setStep(tr("BLAD rozpakowania", "EXTRACTION ERROR", "ОШИБКА РАСПАКОВКИ"))
             } finally { busy = false; setProgress(0, 0) }
+        }
+    }
+
+    /** ZIP bez payload.bin, w ktorym jest rozpakowany pakiet EDL OPLUS (IMAGES/rawprogram*.xml + META/). */
+    private fun isEdlZip(uri: Uri): Boolean = try {
+        contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            val ch = java.io.FileInputStream(pfd.fileDescriptor).channel
+            pl.luki.frankenflasher.ota.ZipLocator.findStored(ch, "payload.bin") == null &&
+                pl.luki.frankenflasher.franken.ZipSource.kind(pl.luki.frankenflasher.ota.ZipLocator.entries(ch)) == "edl"
+        } ?: false
+    } catch (_: Exception) { false }
+
+    /** Rozpakowane bazy do porownan: obecna baza Frankena, potem FrankenFlasher/Baza od najnowszej; [model] (np. RMX8899) - tylko ten telefon. */
+    private fun baseCandidates(skip: File, model: String?): List<File> {
+        val all = listOfNotNull(frBase) + File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/Baza")
+            .listFiles { f -> f.isDirectory }.orEmpty().sortedByDescending { it.lastModified() }
+        return all.distinctBy { it.absolutePath }.filter { it.absolutePath != skip.absolutePath && isExtracted(it) }
+            .filter { model == null || it.name.contains(model, true) }
+    }
+
+    /** Partycje fizyczne pelnego OTA tego telefonu - z bazy rozpakowanej z OTA (nie z pakietu EDL/serwisowego). */
+    private fun otaPartitionNames(skip: File, model: String?): Pair<File, Set<String>>? {
+        for (d in baseCandidates(skip, model)) {
+            if (!File(d, "extract_ok.txt").isFile || File(d, "franken_service.txt").isFile) continue
+            val names = listOf("CRITICAL", "EXTRA", "MODEM", "BOOTLOADER").flatMap { g ->
+                File(d, g).listFiles { f -> f.isFile && f.name.endsWith(".img") }.orEmpty()
+                    .map { it.name.removeSuffix(".img").removeSuffix("_a").removeSuffix("_b").lowercase() }
+            }.toSet()
+            if (names.size >= 10) return d to names
+        }
+        return null
+    }
+
+    /** Pakiet EDL OPLUS w ZIP -> FrankenFlasher/Baza|Dawca/<nazwa> w ukladzie Frankena (bez rozpakowywania ZIP na dysk). */
+    private fun extractEdl(inUri: Uri, d: File, base: Boolean) {
+        val pfd = contentResolver.openFileDescriptor(inUri, "r") ?: throw java.io.IOException(tr("Nie mozna otworzyc $otaName", "Cannot open $otaName", "Не удаётся открыть $otaName"))
+        pl.luki.frankenflasher.franken.ZipSource.open(pfd, otaName).use { src ->
+            log(tr("Pakiet EDL OPLUS w ZIP (bez payload.bin): partycje fizyczne z rawprogram*.xml, logiczne z META/super_def" +
+                    (if (src.prefix.isNotEmpty()) ", folder ${src.prefix.trimEnd('/')}" else ""),
+                "OPLUS EDL package in a ZIP (no payload.bin): physical partitions from rawprogram*.xml, logical from META/super_def" +
+                    (if (src.prefix.isNotEmpty()) ", folder ${src.prefix.trimEnd('/')}" else ""),
+                "Пакет EDL OPLUS в ZIP (без payload.bin): физические разделы из rawprogram*.xml, логические из META/super_def" +
+                    (if (src.prefix.isNotEmpty()) ", папка ${src.prefix.trimEnd('/')}" else "")))
+            val model = Regex("^([A-Za-z]{2,5}\\d{3,5})").find(otaName)?.value
+            val ref = if (base) baseCandidates(d, model).firstOrNull() else null
+            val ota = if (base) otaPartitionNames(d, model) else null
+            if (base) {
+                log(tr("  ARB: porownanie z ", "  ARB: compared with ", "  ARB: сравнение с ") +
+                    (ref?.path?.removePrefix("/storage/emulated/0/") ?: tr("- (brak rozpakowanej bazy tego telefonu)", "- (no extracted base of this phone)", "- (нет распакованной базы этого телефона)")))
+                log(ota?.let { tr("  partycje jak w OTA: ${it.first.name} (${it.second.size})", "  partitions as in the OTA: ${it.first.name} (${it.second.size})", "  разделы как в OTA: ${it.first.name} (${it.second.size})") }
+                    ?: tr("  brak bazy z OTA do porownania - do _TYLKO_EDL ida: ${pl.luki.frankenflasher.franken.ServicePackage.EDL_ONLY.joinToString()}",
+                        "  no OTA base to compare - set aside in _TYLKO_EDL: ${pl.luki.frankenflasher.franken.ServicePackage.EDL_ONLY.joinToString()}",
+                        "  нет базы из OTA для сравнения - в _TYLKO_EDL: ${pl.luki.frankenflasher.franken.ServicePackage.EDL_ONLY.joinToString()}"))
+            }
+            pl.luki.frankenflasher.franken.ServicePackage(::log, ::setStep) { a, t -> setProgress(a, t) }.convert(src, d.parentFile ?: d, ref,
+                pl.luki.frankenflasher.franken.ServicePackage.Options(outDir = d, checkArb = base, asBase = base, otaNames = ota?.second,
+                    marker = otaName, kind = tr("Pakiet EDL", "EDL package", "Пакет EDL")))
         }
     }
 

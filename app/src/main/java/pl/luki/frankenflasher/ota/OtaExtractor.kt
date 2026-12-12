@@ -12,6 +12,24 @@ import java.nio.channels.FileChannel
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
+/** Brak payload.bin w ZIP - komunikat zalezny od tego, co jest w srodku (pakiet EDL, zaszyfrowany OFP, cos innego). */
+internal fun noPayloadError(ch: FileChannel): Exception {
+    val es = try { ZipLocator.entries(ch) } catch (_: Exception) { emptyList() }
+    return when (pl.luki.frankenflasher.franken.ZipSource.kind(es)) {
+        "edl" -> IllegalArgumentException(tr("To pakiet EDL OPLUS (IMAGES/ + META/), a nie OTA - uzyj Rozpakuj jako BAZA albo DAWCA",
+            "This is an OPLUS EDL package (IMAGES/ + META/), not an OTA - use Extract as BASE or DONOR",
+            "Это пакет EDL OPLUS (IMAGES/ + META/), а не OTA - используйте «Распаковать как БАЗУ» или «ДОНОРА»"))
+        "ofp" -> IllegalArgumentException(tr("W ZIP jest zaszyfrowany pakiet .ofp/.ops - Franken czyta pakiety EDL rozpakowane (IMAGES/ + META/). " +
+                "Rozpakuj OFP na komputerze (np. OPlus EDL Tool albo oppo_decrypt) i wybierz ZIP albo folder z IMAGES i META",
+            "The ZIP holds an encrypted .ofp/.ops package - Franken reads extracted EDL packages (IMAGES/ + META/). " +
+                "Decrypt the OFP on a PC (e.g. OPlus EDL Tool or oppo_decrypt) and pick a ZIP or folder with IMAGES and META",
+            "В ZIP зашифрованный пакет .ofp/.ops - Franken читает распакованные пакеты EDL (IMAGES/ + META/). " +
+                "Расшифруйте OFP на ПК (напр. OPlus EDL Tool или oppo_decrypt) и выберите ZIP или папку с IMAGES и META"))
+        else -> IllegalArgumentException(tr("W ZIP nie ma payload.bin", "No payload.bin in the ZIP", "В ZIP нет payload.bin") +
+            (if (es.isNotEmpty()) " (" + es.take(6).joinToString { it.name } + (if (es.size > 6) ", ...)" else ")") else ""))
+    }
+}
+
 /** Podzial partycji na foldery jak w FastbootFirmwareFlasher (+ partycje logiczne z metadanych OTA zawsze do SYSTEM). */
 object Classifier {
     private val BOOT = listOf("boot", "init_boot", "recovery", "vbmeta", "vbmeta_system", "vbmeta_vendor", "vendor_boot", "dtbo")
@@ -48,7 +66,7 @@ class OtaExtractor(
         val pfd = ctx.contentResolver.openFileDescriptor(input, "r") ?: throw java.io.IOException(tr("Nie mozna otworzyc $inputName", "Cannot open $inputName", "Не удаётся открыть $inputName"))
         val ch = FileInputStream(pfd.fileDescriptor).channel
         val base = if (inputName.endsWith(".zip", true)) {
-            ZipLocator.findStored(ch, "payload.bin") ?: throw IllegalArgumentException(tr("W ZIP nie ma payload.bin", "No payload.bin in the ZIP", "В ZIP нет payload.bin"))
+            ZipLocator.findStored(ch, "payload.bin") ?: throw noPayloadError(ch)
         } else 0L
         return pfd to PayloadParser.parse(ch, base)
     }
@@ -135,7 +153,7 @@ class OtaExtractor(
     /** Lista partycji OTA bez pobierania calosci (HTTP Range). */
     fun remoteInfo(url: String): Pair<HttpChannel, PayloadInfo> {
         val ch = HttpChannel(url)
-        val base = ZipLocator.findStored(ch, "payload.bin") ?: throw IllegalArgumentException(tr("W ZIP nie ma payload.bin", "No payload.bin in the ZIP", "В ZIP нет payload.bin"))
+        val base = ZipLocator.findStored(ch, "payload.bin") ?: throw noPayloadError(ch)
         return ch to PayloadParser.parse(ch, base)
     }
 
@@ -147,7 +165,7 @@ class OtaExtractor(
     private fun extractChannel(ch: FileChannel, inputName: String, outDir: Out, outName: String, threads: Int, only: Set<String>?) {
         run {
             val base = if (inputName.endsWith(".zip", true)) {
-                ZipLocator.findStored(ch, "payload.bin") ?: throw IllegalArgumentException(tr("W ZIP nie ma payload.bin", "No payload.bin in the ZIP", "В ZIP нет payload.bin"))
+                ZipLocator.findStored(ch, "payload.bin") ?: throw noPayloadError(ch)
             } else 0L
             val info = PayloadParser.parse(ch, base)
             val superDef = if (inputName.endsWith(".zip", true)) try {
