@@ -16,6 +16,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
+          # cache zalezy takze dla tej galezi (domyslnie zapis tylko na glownej) - mniej pobieran z Maven Central (HTTP 429)
+          cache-read-only: false
       - name: Zbuduj erofs-utils (arm64, NDK)
         run: |
           sudo apt-get install -y -qq autoconf automake libtool pkg-config >/dev/null
@@ -27,7 +29,11 @@ jobs:
       - name: Natywny dekoder XZ (liblzma, arm64, NDK)
         run: bash .github/scripts/build-xzjni.sh
       - name: Build release APK
-        run: gradle :app:assembleRelease --stacktrace
+        run: |
+          gradle :app:assembleRelease --stacktrace || {
+            echo "Ponawiam za 90 s (np. HTTP 429 Too Many Requests z Maven Central)"; sleep 90
+            gradle :app:assembleRelease --stacktrace
+          }
       - name: Uprawnienia w APK (privapp)
         run: find app/build/intermediates -name AndroidManifest.xml -path "*merged_manifest*" | head -1 | xargs grep -o 'uses-permission[^/]*' || true
       - name: Nakladka frameworka (RRO) - kontrola
