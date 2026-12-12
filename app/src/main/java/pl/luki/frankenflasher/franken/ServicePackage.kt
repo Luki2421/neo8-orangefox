@@ -63,6 +63,59 @@ class ServicePackage(
         private val RAWPROG = Regex("IMAGES/rawprogram\\d+\\.xml", RegexOption.IGNORE_CASE)
 
         /**
+         * Obrazy odlozone przy rozpakowaniu do _POMINIETE_ARB (brak porownania albo nizszy ARB) - ponowne sprawdzenie
+         * wzgledem [ref]: folderu bazy z firmware, ktore jest teraz w telefonie, albo partycji pobranych z serwera
+         * (<GRUPA>/<nazwa>.img, takze _POMINIETE_ARB i pliki bez grupy). ARB >= odniesienia (tego samego obrazu, a gdy go
+         * nie ma - xbl_config) wraca do swojej grupy; nizszy albo bez odniesienia zostaje. Zwraca (przywrocone, zostaly).
+         */
+        fun recheckArb(base: File, ref: File, log: (String) -> Unit): Pair<List<String>, List<String>> {
+            val bc = base.canonicalPath; val rc = ref.canonicalPath
+            if (rc == bc || rc.startsWith(bc + File.separator) || bc.startsWith(rc + File.separator))
+                throw IOException(tr("Odniesieniem musi byc inny folder niz sama baza (firmware, ktore jest teraz w telefonie)",
+                    "The reference must be a folder other than the base itself (the firmware now on the phone)",
+                    "Эталоном должна быть другая папка, не сама база (прошивка, что сейчас в телефоне)"))
+            val aside = File(base, "_POMINIETE_ARB")
+            val files = aside.walkTopDown().filter { it.isFile && it.name.endsWith(".img") }.toList()
+            if (files.isEmpty()) return emptyList<String>() to emptyList()
+            val refs = ref.walkTopDown().maxDepth(4).filter { it.isFile && it.name.endsWith(".img", true) }
+                .groupBy { it.name.substringBeforeLast('.').removeSuffix("_a").lowercase() }
+            fun refArb(n: String) = refs[n.lowercase()]?.firstNotNullOfOrNull { arbIndex(it) }
+            val refXbl = refArb("xbl_config")
+            if (refs.isEmpty() || (refXbl == null && files.none { refArb(it.name.removeSuffix(".img")) != null }))
+                throw IOException(tr("${ref.name}: brak podpisanych obrazow firmware (xbl_config, xbl, tz...) do porownania",
+                    "${ref.name}: no signed firmware images (xbl_config, xbl, tz...) to compare with",
+                    "${ref.name}: нет подписанных образов прошивки (xbl_config, xbl, tz...) для сравнения"))
+            val back = ArrayList<String>(); val up = ArrayList<String>(); val kept = ArrayList<String>()
+            for (f in files.sortedBy { it.name }) {
+                val n = f.name.removeSuffix(".img"); val g = f.parentFile!!.name
+                val a = arbIndex(f)
+                val b = refArb(n) ?: refXbl
+                when {
+                    a == null || b == null -> kept += "$n (" + tr("brak odniesienia", "no reference", "нет эталона") + ")"
+                    a < b -> kept += "$n (ARB $a < $b)"
+                    else -> {
+                        val t = File(base, "$g/$n.img"); t.parentFile?.mkdirs()
+                        if (!f.renameTo(t)) { f.copyTo(t, overwrite = true); f.delete() }
+                        back += n
+                        if (a > b) up += "$n ($b -> $a)"
+                    }
+                }
+            }
+            aside.walkBottomUp().filter { it.isDirectory && it.list()?.isEmpty() == true }.forEach { it.delete() }
+            log(tr("ARB wzgledem ${ref.name}: przywrocone ${back.size}" + (if (back.isNotEmpty()) " (${back.joinToString()})" else ""),
+                "ARB against ${ref.name}: restored ${back.size}" + (if (back.isNotEmpty()) " (${back.joinToString()})" else ""),
+                "ARB относительно ${ref.name}: возвращено ${back.size}" + (if (back.isNotEmpty()) " (${back.joinToString()})" else "")))
+            if (up.isNotEmpty()) log(tr("  WYZSZE niz w telefonie - po wgraniu bezpiecznik podniesie sie na stale: ${up.joinToString()}",
+                "  HIGHER than on the phone - flashing raises the fuse for good: ${up.joinToString()}",
+                "  ВЫШЕ, чем в телефоне - после прошивки предохранитель поднимется навсегда: ${up.joinToString()}"))
+            if (kept.isNotEmpty()) log(tr("  zostaja w _POMINIETE_ARB (mix ich nie wgra, zostanie firmware z telefonu): ${kept.joinToString()}",
+                "  stay in _POMINIETE_ARB (the mix won't flash them, the phone's firmware stays): ${kept.joinToString()}",
+                "  остаются в _POMINIETE_ARB (микс их не прошьёт, останется прошивка телефона): ${kept.joinToString()}"))
+            File(base, "franken_service.txt").takeIf { it.isFile }?.appendText("arb_recheck=${ref.name}\narb_restored=${back.joinToString(",")}\n")
+            return back to kept
+        }
+
+        /**
          * Indeks anti-rollback obrazu Qualcomm (ELF64, secboot z metadanymi): ostatni niepusty segment PT_NULL = HASH,
          * naglowek {version, common, qti, oem, hash_table, ...} (36 B), metadane OEM: major, minor, anti_rollback.
          */
@@ -303,9 +356,9 @@ class ServicePackage(
                 "  ARB (подписанные образы): совпадают с базой $arbOk" + (if (arbUp.isNotEmpty()) ", ВЫШЕ базы: ${arbUp.joinToString()}" else "") +
                     (if (arbSkip.isNotEmpty()) "; отложены в _POMINIETE_ARB: ${arbSkip.entries.joinToString { "${it.key} (${it.value})" }}" else "")))
             if (base == null) log(if (o.asBase)
-                tr("  UWAGA: brak bazy do porownania ARB - podpisane obrazy (xbl, abl, tz...) odlozone; mix z ta baza ich nie wgra (zostaje firmware z telefonu). Ustaw obecna baze (ta, ktorej firmware masz w telefonie) i rozpakuj ponownie, zeby weszly",
-                    "  WARNING: no base to compare ARB - signed images (xbl, abl, tz...) set aside; a mix on this base won't flash them (the phone keeps its firmware). Set your current base (whose firmware the phone runs) and extract again to include them",
-                    "  ВНИМАНИЕ: нет базы для сравнения ARB - подписанные образы (xbl, abl, tz...) отложены; микс на этой базе их не прошьёт. Задайте текущую базу и распакуйте заново")
+                tr("  UWAGA: brak bazy do porownania ARB - podpisane obrazy (xbl, abl, tz...) odlozone; mix z ta baza ich nie wgra (zostaje firmware z telefonu). Bez ponownego rozpakowania: Narzedzia -> ARB: porownaj odlozone obrazy (folder bazy z firmware, ktore masz w telefonie, albo partycje pobrane z serwera)",
+                    "  WARNING: no base to compare ARB - signed images (xbl, abl, tz...) set aside; a mix on this base won't flash them (the phone keeps its firmware). Without extracting again: Tools -> ARB: compare set-aside images (a base folder with the firmware your phone runs, or partitions downloaded from the server)",
+                    "  ВНИМАНИЕ: нет базы для сравнения ARB - подписанные образы (xbl, abl, tz...) отложены; микс на этой базе их не прошьёт. Без повторной распаковки: Инструменты -> ARB: сравнить отложенные образы")
             else tr("  UWAGA: nie wybrano folderu bazy - podpisane obrazy (xbl, abl, tz...) odlozone. Wybierz baze (rozpakowane OTA, ktore masz w telefonie) i powtorz, zeby weszly",
                 "  WARNING: no base folder - signed images (xbl, abl, tz...) set aside. Pick the base (extracted OTA you run) and repeat to include them",
                 "  ВНИМАНИЕ: не выбрана папка базы - подписанные образы (xbl, abl, tz...) отложены. Выберите базу и повторите"))

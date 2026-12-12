@@ -58,6 +58,7 @@ class MainActivity : Activity() {
         private const val REQ_EXTRA_APK = 20
         private const val REQ_SERVICE = 21
         private const val REQ_EDL_DIR = 22
+        private const val REQ_ARB_REF = 23
     }
 
     private val usb by lazy { getSystemService(Context.USB_SERVICE) as UsbManager }
@@ -457,6 +458,15 @@ class MainActivity : Activity() {
             else {
                 @Suppress("DEPRECATION")
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_SERVICE)
+            }
+        })
+        ui.row(cTools, ui.button(tr("ARB: porownaj odlozone obrazy bazy z firmware z telefonu (folder bazy albo pobrane partycje)",
+            "ARB: compare the base's set-aside images with the phone's firmware (base folder or downloaded partitions)",
+            "ARB: сравнить отложенные образы базы с прошивкой телефона (папка базы или скачанные разделы)"), G) {
+            if (!hasAllFiles()) requestAllFiles()
+            else {
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_ARB_REF)
             }
         })
         ui.row(cTools, ui.button(tr("Pakiet EDL - rozpakowany folder (IMAGES/META) -> BAZA Frankena", "EDL package - extracted folder (IMAGES/META) -> Franken BASE",
@@ -864,7 +874,10 @@ class MainActivity : Activity() {
                 val ex = OtaExtractor(this, ::log, ::setProgress)
                 // niedokonczone pobieranie pakietu EDL (.zip.part + mapa) - rozpakowanie tego, co cale
                 val partial = otaName.endsWith(".zip.part", true)
-                val name = ex.versionName(inUri, otaName.removeSuffix(".part"))
+                // pakiet EDL: nazwa z version_info.txt (pliki z serwerow z plikami bywaja nazwane losowo, np. c1ffabcd...zip)
+                val name = (if (otaName.endsWith(".zip", true) || partial) edlVersionName(inUri) else null)
+                    ?.replace(Regex("""[\\/:*?"<>|\s]+"""), "_")?.take(80)
+                    ?: ex.versionName(inUri, otaName.removeSuffix(".part"))
                 val role = if (base) "Baza" else "Dawca"
                 val d = File(File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/$role"), name)
                 if (isExtracted(d) && File(d, "extract_ok.txt").takeIf { it.isFile }?.readText()?.trim().let { it == null || it == otaName }) {
@@ -963,7 +976,7 @@ class MainActivity : Activity() {
 
     /** Wspolna czesc: pakiet EDL (ZIP albo folder) -> folder bazy/dawcy; [name] - nazwa zrodla (model telefonu, extract_ok.txt). */
     private fun convertEdl(src: pl.luki.frankenflasher.franken.PkgSource, d: File, base: Boolean, name: String, skip: Set<String> = emptySet()) {
-        val model = Regex("^([A-Za-z]{2,5}\\d{3,5})").find(name)?.value
+        val model = (Regex("^([A-Za-z]{2,5}\\d{3,5})").find(d.name) ?: Regex("^([A-Za-z]{2,5}\\d{3,5})").find(name))?.value
         val ref = if (base) baseCandidates(d, model).firstOrNull() else null
         val ota = if (base) otaPartitionNames(d, model) else null
         if (base) {
@@ -1365,6 +1378,44 @@ class MainActivity : Activity() {
                 setStep(tr("BLAD pobierania", "Download ERROR", "ОШИБКА загрузки"))
                 try { offerPartial(out, pkg.size) } catch (_: Exception) {}
             } finally { busy = false; setProgress(0, 0) }
+        }
+    }
+
+    /** Wersja pakietu EDL z version_info.txt (version_name) albo null. */
+    private fun edlVersionName(uri: Uri): String? = try {
+        contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            val ch = java.io.FileInputStream(pfd.fileDescriptor).channel
+            val es = pl.luki.frankenflasher.ota.ZipLocator.entries(ch)
+            if (pl.luki.frankenflasher.franken.ZipSource.kind(es) != "edl") null
+            else {
+                val pre = pl.luki.frankenflasher.franken.ZipSource.prefixOf(es) ?: ""
+                pl.luki.frankenflasher.ota.ZipLocator.readEntry(ch) { it.replace('\\', '/').equals(pre + "version_info.txt", true) }?.second
+                    ?.let { Regex("\"version_name\"\\s*:\\s*\"([^\"]+)\"").find(String(it))?.groupValues?.get(1) }
+            }
+        }
+    } catch (_: Exception) { null }
+
+    /** Obrazy bazy odlozone do _POMINIETE_ARB - porownanie z firmware, ktore jest w telefonie ([ref]: folder bazy albo pobrane partycje). */
+    private fun arbRecheck(ref: File) {
+        val b = frBase
+        if (b == null) { log(tr("Najpierw ustaw baze (Rozpakuj jako BAZA)", "Set the base first (Extract as BASE)", "Сначала задайте базу (Распаковать как БАЗУ)")); return }
+        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
+        busy = true
+        exec.execute {
+            try {
+                log(tr("ARB: baza ${b.name}, odniesienie (firmware w telefonie): ${ref.path.removePrefix("/storage/emulated/0/")}",
+                    "ARB: base ${b.name}, reference (firmware on the phone): ${ref.path.removePrefix("/storage/emulated/0/")}",
+                    "ARB: база ${b.name}, эталон (прошивка в телефоне): ${ref.path.removePrefix("/storage/emulated/0/")}"))
+                val (back, _) = pl.luki.frankenflasher.franken.ServicePackage.recheckArb(b, ref, ::log)
+                if (back.isEmpty() && !File(b, "_POMINIETE_ARB").exists()) log(tr("Baza nie ma odlozonych obrazow - nic do zrobienia", "The base has no set-aside images - nothing to do", "В базе нет отложенных образов - делать нечего"))
+                val fw = dirFirmware(b)
+                firmware = fw
+                runOnUiThread { fwSummary.text = fw.summary() }
+                log(fw.summary())
+                setStep(tr("ARB sprawdzone", "ARB checked", "ARB проверен"))
+            } catch (e: Exception) {
+                log(tr("ARB: ${e.message ?: e}", "ARB: ${e.message ?: e}", "ARB: ${e.message ?: e}")); setStep(tr("BLAD", "ERROR", "ОШИБКА"))
+            } finally { busy = false }
         }
     }
 
@@ -2200,6 +2251,14 @@ class MainActivity : Activity() {
         }
         if (requestCode == REQ_EROFS_TEST && resultCode == RESULT_OK) {
             data?.data?.let { erofsExtractTest(it) }
+            return
+        }
+        if (requestCode == REQ_ARB_REF) {
+            if (resultCode == RESULT_OK) data?.data?.let { u ->
+                val f = treeToFile(u)
+                if (f == null || !f.isDirectory) log(tr("Nie moge zamienic folderu na sciezke - wybierz folder w pamieci wewnetrznej", "Cannot map folder to a path - pick a folder in internal storage", "Не удаётся определить путь папки - выберите папку во внутренней памяти"))
+                else arbRecheck(f)
+            }
             return
         }
         if (requestCode == REQ_EDL_DIR) {
