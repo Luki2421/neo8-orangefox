@@ -29,6 +29,7 @@ Nie stanowi to gwarancji braku innych błędów startu.
 - Zachowane parametry partycji, obraz v4 bez kernela i limit 100 MiB z Neo8.
 - Konfiguracja AERA dla realme GT8 Pro (`lafa`) pomaga w doborze flag AERA;
   nie kopiujemy z niej sterowników, rozmiarów partycji ani konfiguracji ekranu.
+  Jedyny przeniesiony kod to ochrona termiczna (sekcja z 12.12.2026).
 - `prepare.py` porównuje rzeczywiste miejsca docelowe plików urządzenia z
   działającym ramdiskiem i odtwarza różniące się pliki obecne w obu bazach.
   Lokalnie odtworzył 107 plików, a także pobrał fstab z wzorca.
@@ -291,6 +292,10 @@ kończy się jawnym błędem przed podłączeniem pliku do urządzenia loop.
 To usuwa założenie, że każdy APEX jest ext4; rzeczywisty format `tzdata`
 na telefonie musi jeszcze zostać potwierdzony w nowym logu.
 
+Od 12.12.2026 obraz jest budowany bez APEX (`TW_EXCLUDE_APEX`), więc kod
+łatek `0003` i `0009` nie jest kompilowany. Łatki i ich testy zostają na wypadek
+powrotu APEX.
+
 Patch `0008` zeruje `sys.usb.ffs.mtp.ready` przed zamknięciem endpointów
 lub uchwytu kontrolnego oraz przed zapisaniem nowych deskryptorów.
 Gotowość wraca dopiero po udanym zapisie deskryptorów i ciągów znaków.
@@ -493,3 +498,26 @@ modemu, który w recovery jest wyłączony (`Unable to get MAC from DMS after re
 a HAL kończy pierwszą próbę po 20 s (`Driver Loading Timed-out`). Wymusza to drzewo
 urządzenia (`use-nv-mac`); plik MAC tego nie omija, więc bez modemu lub zmiany jądra/DT
 nie da się tego skrócić.
+
+## Z drzewa AERA dla GT8 Pro (lafa) — 12.12.2026
+
+Porównanie z oficjalnym drzewem `AERA-Recovery/android_device_realme_lafa-AERA`
+(`d4d1645`): ta sama platforma canoe, ale SM8850 zamiast SM8845, inny moduł KGSL
+(jądro 6.12.23, Neo8 ma 6.12.69), inne Wi-Fi (PCIe, bez HAL), eSE NXP zamiast TMS.
+Przeniesione są tylko dwie rzeczy niezależne od plików binarnych (`lafa_ports.py`):
+
+- **Ochrona termiczna.** `aera/thermal/ThermalGuard.cpp` to bajt w bajt
+  `thermalguard/ThermalGuard.cpp` z drzew lafa i infiniti (identyczne, SHA-256
+  `2d81bf70…`). Budowana jako `neo8_thermal_guard`, bo manifest AERA synchronizuje
+  też infiniti z modułem `aera_thermal_guard`. Co 3 s czyta strefy `cpu-*`, `cpullc-*`
+  i `qmx-*`, a przy 78/83/90/97 °C obniża `scaling_max_freq` do 80/70/55/35 %
+  (powrót poniżej 72/77/84/90 °C po 30 s) i przywraca tylko limity, które sama
+  ustawiła. Usługa `neo8-thermal-guard` startuje po odszyfrowaniu, jak w lafa, ale jest
+  `oneshot`: bez pasujących stref kończy się raz, zamiast restartować co 5 s.
+  Na telefonie: `dmesg | grep aera-thermal-guard` i `getprop | grep aera.thermal`.
+- **Bez APEX** (`TW_EXCLUDE_APEX := true`), jak w lafa. Na ROM-ie Neo8 AERA znajdowała
+  tylko pakiet CTS shim; tzdata, ART i swcodec nie są tam w formie, którą umie
+  załadować. W recovery.log powinno być `Apex is disabled in this build`.
+
+`test_lafa_ports.py` sprawdza konfigurację drzewa i obrazu oraz kompiluje
+`ThermalGuard.cpp` z `-Werror`; `verify_runtime_image.py` sprawdza gotowy obraz.

@@ -15,6 +15,7 @@ from regdb import validate_regdb
 from wifi_config import validate_wifi_image
 from audio_config import validate_audio_image
 from runtime_fixes import validate_runtime_fixes
+from lafa_ports import validate_lafa_ports_image
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
@@ -32,6 +33,7 @@ if __name__ == '__main__':
     report['ota_sideload'] = validate_ota_sideload(entries, reference)
     report['regdb'] = validate_regdb(entries)
     report['usb_and_strongbox'] = validate_runtime_fixes(entries, reference)
+    report['lafa_ports'] = validate_lafa_ports_image(entries)
     etc = entries.get('etc', {})
     if not stat.S_ISLNK(etc.get('mode', 0)) or etc['data'] != b'/system/etc':
         raise ValueError('Expected /etc -> /system/etc for logd profiles')

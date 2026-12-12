@@ -40,6 +40,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends bc bison build-essential ca-certificates curl flex git git-lfs gnupg gperf lib32z1-dev libelf-dev libncurses-dev libsdl2-dev libssl-dev libsqlite3-dev libxml2-utils lz4 python3 rsync unzip wireless-regdb zip zlib1g-dev
           python3 aera/test_regdb.py
           python3 aera/test_audio.py
+          python3 aera/test_lafa_ports.py
           ls -l /lib/firmware/regulatory.db /lib/firmware/regulatory.db.p7s
           git config --global user.name 'Neo8 build'
           git config --global user.email 'aera-build@users.noreply.github.com'
@@ -85,6 +86,7 @@ jobs:
           python3 aera/test_wifi.py --device "$ANDROID_ROOT/device/realme/RE6402L1" --reference /tmp/twrp-nullguard.img
           python3 aera/test_ota_sideload.py --device "$ANDROID_ROOT/device/realme/RE6402L1" --reference /tmp/twrp-nullguard.img
           python3 aera/test_screen_config.py --device "$ANDROID_ROOT/device/realme/RE6402L1"
+          python3 aera/test_lafa_ports.py --device "$ANDROID_ROOT/device/realme/RE6402L1"
           python3 aera/test_runtime_fixes.py --device "$ANDROID_ROOT/device/realme/RE6402L1" --recovery-root "$ANDROID_ROOT/bootable/recovery" --reference /tmp/twrp-nullguard.img
           python3 aera/test_apex_loop.py --recovery-root "$ANDROID_ROOT/bootable/recovery"
           python3 aera/test_mtp_readiness.py --recovery-root "$ANDROID_ROOT/bootable/recovery"

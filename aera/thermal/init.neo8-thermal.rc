@@ -1,0 +1,18 @@
+# AERA thermal guard, ported unchanged from the official AERA lafa (Realme GT8 Pro)
+# tree. It reads the cpu-*/cpullc-*/qmx-* thermal zones every 3 s and lowers
+# scaling_max_freq in steps (78/83/90/97 C). It restores the limits it wrote.
+# Like lafa, it starts only after decryption, outside the decryption path.
+# oneshot: if the zones are missing it exits once instead of restarting every 5 s.
+service neo8-thermal-guard /system/bin/neo8_thermal_guard
+    class core
+    user root
+    group root
+    disabled
+    oneshot
+    seclabel u:r:recovery:s0
+
+on property:twrp.decrypt.done=true
+    start neo8-thermal-guard
+
+on property:ro.crypto.state=unencrypted
+    start neo8-thermal-guard

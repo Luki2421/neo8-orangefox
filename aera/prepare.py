@@ -23,6 +23,7 @@ from screen_config import enable_screen_timeout
 from wifi_config import configure_wifi
 from audio_config import configure_audio
 from runtime_fixes import configure_runtime_fixes
+from lafa_ports import configure_lafa_ports
 
 REFERENCE_SHA = '80b0cbb97a969b4df1ec4c9e51056c4a6433e3536364e987666186f3c5fd7573'
 
@@ -88,6 +89,7 @@ def main():
     report['regdb'] = configure_regdb(device, args.regdb_dir)
     report['usb_and_strongbox'] = configure_runtime_fixes(device, root / 'bootable/recovery', entries)
     report['screen_timeout'] = enable_screen_timeout(device)
+    report['lafa_ports'] = configure_lafa_ports(device)
     prop = device / 'system.prop'
     text = prop.read_text().replace('ro.crypto.metadata_init_delete_all_keys.enabled=true',
                                     'ro.crypto.metadata_init_delete_all_keys.enabled=false')
