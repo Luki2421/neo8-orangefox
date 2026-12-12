@@ -1227,7 +1227,8 @@ class MainActivity : Activity() {
                 otaRequery = null
                 val txt = otaText(l.result, "link") + l.warnings.joinToString("") { "\n" + tr("Uwaga: ", "Note: ", "Примечание: ") + it }
                 runOnUiThread { otaLinkFound.text = txt; otaFound.text = txt }
-                log(tr("Link: ${l.result.versionName} (${l.result.best()!!.size / (1 shl 20)} MB)", "Link: ${l.result.versionName} (${l.result.best()!!.size / (1 shl 20)} MB)", "Ссылка: ${l.result.versionName} (${l.result.best()!!.size / (1 shl 20)} МБ)"))
+                val lhost = try { java.net.URL(l.result.best()!!.url).host } catch (_: Exception) { "?" }
+                log(tr("Link: ${l.result.versionName} (${l.result.best()!!.size / (1 shl 20)} MB, $lhost)", "Link: ${l.result.versionName} (${l.result.best()!!.size / (1 shl 20)} MB, $lhost)", "Ссылка: ${l.result.versionName} (${l.result.best()!!.size / (1 shl 20)} МБ, $lhost)"))
                 l.warnings.forEach { log(tr("Uwaga: ", "Note: ", "Примечание: ") + it) }
                 setStep(tr("Link wczytany - Pobierz cale OTA albo Wybrane partycje", "Link loaded - Download full OTA or Selected partitions", "Ссылка загружена - «Скачать полную OTA» или «Выбранные разделы»"))
             } catch (e: Exception) {

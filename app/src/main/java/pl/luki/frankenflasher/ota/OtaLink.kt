@@ -39,9 +39,27 @@ object OtaLink {
                     }
                 } catch (_: Exception) {}
                 val payload = try { ZipLocator.findStored(ch, "payload.bin") != null } catch (_: Exception) { false }
-                if (!payload) warnings += tr("W ZIP nie ma payload.bin - to nie jest pelne OTA A/B; pobranie mozliwe, rozpakowanie nie",
-                    "No payload.bin in the ZIP - not a full A/B OTA; download works, extraction does not",
-                    "В ZIP нет payload.bin - это не полная A/B OTA; скачивание работает, распаковка - нет")
+                if (!payload) {
+                    val es = try { ZipLocator.entries(ch) } catch (_: Exception) { emptyList() }
+                    when (pl.luki.frankenflasher.franken.ZipSource.kind(es)) {
+                        "edl" -> {
+                            // nazwa pliku zostaje z adresu (wznawianie istniejacego .part), wersja z version_info.txt tylko do opisu
+                            val pre = pl.luki.frankenflasher.franken.ZipSource.prefixOf(es) ?: ""
+                            val vi = try { ZipLocator.readEntry(ch) { it.equals(pre + "version_info.txt", true) }?.second?.let { String(it) } } catch (_: Exception) { null }
+                            fun field(k: String) = vi?.let { Regex("\"$k\"\\s*:\\s*\"?([^\",}]*)").find(it)?.groupValues?.get(1)?.trim() }?.takeIf { it.isNotEmpty() }
+                            val info = listOfNotNull(field("version_name"), field("platform"), field("nv_id")?.let { "nv $it" }).joinToString(", ")
+                            warnings += tr("Pakiet EDL OPLUS (IMAGES/ + META/" + (if (info.isNotEmpty()) ": $info" else "") + ") - po pobraniu Rozpakuj jako BAZA albo DAWCA",
+                                "OPLUS EDL package (IMAGES/ + META/" + (if (info.isNotEmpty()) ": $info" else "") + ") - after download Extract as BASE or DONOR",
+                                "Пакет EDL OPLUS (IMAGES/ + META/" + (if (info.isNotEmpty()) ": $info" else "") + ") - после скачивания «Распаковать как БАЗУ» или «ДОНОРА»")
+                        }
+                        "ofp" -> warnings += tr("W ZIP jest zaszyfrowany pakiet .ofp/.ops - po pobraniu trzeba go odszyfrowac na komputerze (Franken czyta pakiety z IMAGES/ + META/)",
+                            "The ZIP holds an encrypted .ofp/.ops package - it must be decrypted on a PC after download (Franken reads packages with IMAGES/ + META/)",
+                            "В ZIP зашифрованный пакет .ofp/.ops - после скачивания его нужно расшифровать на ПК (Franken читает пакеты с IMAGES/ + META/)")
+                        else -> warnings += tr("W ZIP nie ma payload.bin - to nie jest pelne OTA A/B; pobranie mozliwe, rozpakowanie nie",
+                            "No payload.bin in the ZIP - not a full A/B OTA; download works, extraction does not",
+                            "В ZIP нет payload.bin - это не полная A/B OTA; скачивание работает, распаковка - нет")
+                    }
+                }
                 log(tr("Odczytano z serwera ${ch.bytesRead / 1024} KB (naglowek ZIP i metadata)", "Read ${ch.bytesRead / 1024} KB from server (ZIP header and metadata)", "Прочитано ${ch.bytesRead / 1024} КБ с сервера (заголовок ZIP и метаданные)"))
             }
         } catch (e: IOException) {
