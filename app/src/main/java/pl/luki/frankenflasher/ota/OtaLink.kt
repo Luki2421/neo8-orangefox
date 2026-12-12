@@ -19,7 +19,8 @@ object OtaLink {
     /** Pierwszy link http(s) z wklejonego tekstu (np. z opisem albo w cudzyslowie). */
     fun extract(text: String): String? = URL_RE.find(text)?.value?.trimEnd('.', ',', ')', ']', ';')
 
-    class Loaded(val result: OplusOta.Result, val ranged: Boolean, val warnings: List<String>)
+    /** [expires] - waznosc podpisanego linku z jego parametrow (ms od epoki) albo null. */
+    class Loaded(val result: OplusOta.Result, val ranged: Boolean, val warnings: List<String>, val expires: Long? = null)
 
     fun load(text: String, log: (String) -> Unit): Loaded {
         val link = extract(text) ?: throw IllegalArgumentException(tr("Brak linku http(s) w wklejonym tekscie", "No http(s) link in the pasted text", "В вставленном тексте нет ссылки http(s)"))
@@ -91,6 +92,11 @@ object OtaLink {
         val name = (version ?: "ota_link").replace(Regex("""[\\/:*?"<>|\s]+"""), "_").take(80)
         val r = OplusOta.Result(0, null, version ?: name, props["ota_target_version"], android, props["os_version"] ?: props["display_os_version"],
             props["post-security-patch-level"], published, null, listOf(OplusOta.Package("$name.zip", link, size, null)))
-        return Loaded(r, ranged, warnings)
+        val expires = LinkExpiry.of(url) ?: LinkExpiry.of(link)
+        if (expires != null && expires < System.currentTimeMillis())
+            warnings += tr("Link ${LinkExpiry.describe(expires)} - serwer moze oddac tylko czesc pliku (to, co ma w pamieci podrecznej); wez nowy link",
+                "Link ${LinkExpiry.describe(expires)} - the server may serve only part of the file (what it has cached); get a new link",
+                "Ссылка ${LinkExpiry.describe(expires)} - сервер может отдать только часть файла (что есть в кэше); получите новую ссылку")
+        return Loaded(r, ranged, warnings, expires)
     }
 }

@@ -1229,6 +1229,19 @@ class MainActivity : Activity() {
                 runOnUiThread { otaLinkFound.text = txt; otaFound.text = txt }
                 val lhost = try { java.net.URL(l.result.best()!!.url).host } catch (_: Exception) { "?" }
                 log(tr("Link: ${l.result.versionName} (${l.result.best()!!.size / (1 shl 20)} MB, $lhost)", "Link: ${l.result.versionName} (${l.result.best()!!.size / (1 shl 20)} MB, $lhost)", "Ссылка: ${l.result.versionName} (${l.result.best()!!.size / (1 shl 20)} МБ, $lhost)"))
+                l.expires?.takeIf { it > System.currentTimeMillis() }?.let { log(tr("Link ", "Link ", "Ссылка ") + pl.luki.frankenflasher.ota.LinkExpiry.describe(it)) }
+                // niedokonczone pobieranie tego pliku - Pobierz je dokonczy (nie usuwac)
+                run {
+                    val pkg = l.result.best()!!
+                    val nm = (l.result.versionName ?: l.result.otaVersion ?: "ota").replace(Regex("""[\\/:*?"<>|\s]+"""), "_").take(80)
+                    val part = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/OTA/$nm.zip.part")
+                    if (part.isFile && pkg.size > 0) {
+                        val have = pl.luki.frankenflasher.ota.FastDownload.downloadedBytes(part, pkg.size)
+                        log(tr("Niedokonczone pobieranie tego pliku: ${have / (1 shl 20)} z ${pkg.size / (1 shl 20)} MB - Pobierz dociagnie tylko brakujace kawalki",
+                            "Unfinished download of this file: ${have / (1 shl 20)} of ${pkg.size / (1 shl 20)} MB - Download fetches only the missing chunks",
+                            "Незавершённая загрузка этого файла: ${have / (1 shl 20)} из ${pkg.size / (1 shl 20)} МБ - «Скачать» докачает только недостающие части"))
+                    }
+                }
                 l.warnings.forEach { log(tr("Uwaga: ", "Note: ", "Примечание: ") + it) }
                 setStep(tr("Link wczytany - Pobierz cale OTA albo Wybrane partycje", "Link loaded - Download full OTA or Selected partitions", "Ссылка загружена - «Скачать полную OTA» или «Выбранные разделы»"))
             } catch (e: Exception) {

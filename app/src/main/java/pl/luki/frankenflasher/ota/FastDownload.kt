@@ -92,6 +92,12 @@ object FastDownload {
 
     private class Expired(msg: String) : IOException(msg)
 
+    /** Te same czesci pliku ciagle odmawiane (AccessDenied), reszta pobrana - link nie daje juz do nich dostepu. */
+    private class Stuck(val why: String) : IOException(why)
+
+    /** Odmowa dostepu z magazynu (S3/OSS: AccessDenied, wygasly podpis), a nie limit zapytan. */
+    private fun isDenied(why: String) = Regex("AccessDenied|Access Denied|SignatureDoesNotMatch|Request has expired|expired|InvalidAccessKeyId", RegexOption.IGNORE_CASE).containsMatchIn(why)
+
     /** Czy serwer oddaje fragmenty (206 na Range). Chwilowa odmowa: kilka prob z przerwa, potem nowy adres. */
     private fun probe(link: Link, cancel: () -> Boolean): Boolean {
         var tries = 0
@@ -196,7 +202,22 @@ object FastDownload {
             }
             ch.force(false)
         }
-        job.failed.get()?.let { throw it }
+        job.failed.get()?.let { e ->
+            if (e is Stuck) {
+                val left = (0 until n).count { it !in readMap(map) }
+                val mb = (0 until n).filter { it !in readMap(map) }.sumOf { minOf(CHUNK, size - it * CHUNK) } shr 20
+                throw IOException(tr("serwer nie oddaje $left z $n kawalkow ($mb MB): ${e.why}${link.expiredNote()}. " +
+                        "Ten link nie daje juz dostepu do tych czesci pliku (najpewniej wygasl - reszta szla z pamieci podrecznej serwera). " +
+                        "Wczytaj NOWY link do tego samego pliku i nacisnij Pobierz - dociagnie tylko brakujace kawalki. Nie usuwaj niedokonczonego pobierania",
+                    "the server won't serve $left of $n chunks ($mb MB): ${e.why}${link.expiredNote()}. " +
+                        "This link no longer gives access to those parts (most likely expired - the rest came from the server cache). " +
+                        "Load a NEW link to the same file and tap Download - it fetches only the missing chunks. Don't delete the unfinished download",
+                    "сервер не отдаёт $left из $n частей ($mb МБ): ${e.why}${link.expiredNote()}. " +
+                        "Эта ссылка больше не даёт доступа к этим частям (скорее всего истекла - остальное шло из кэша сервера). " +
+                        "Загрузите НОВУЮ ссылку на тот же файл и нажмите «Скачать» - докачаются только недостающие части. Не удаляйте незавершённую загрузку"))
+            }
+            throw e
+        }
         val have = job.got.get()
         val secs = ((now() - t0) / 1000.0).coerceAtLeast(0.001)
         log(tr("Srednio %.1f MB/s".format((have - startBytes) / secs / (1 shl 20)), "Average %.1f MB/s".format((have - startBytes) / secs / (1 shl 20)), "В среднем %.1f МБ/с".format((have - startBytes) / secs / (1 shl 20))) +
@@ -215,6 +236,10 @@ object FastDownload {
 
     /** Wspolny dla watkow adres; odswiezany raz na wygasniecie. */
     private class Link(@Volatile var url: String, val refresh: ((Int) -> String)?, val log: (String) -> Unit) {
+        /** Waznosc z parametrow podpisanego linku (Expires, X-Amz-Expires...) albo null. */
+        @Volatile var expires: Long? = LinkExpiry.of(url)
+        /** ", link wygasl o 12:05 (...)" - do komunikatow, gdy wiadomo, ze wygasl. */
+        fun expiredNote(): String = expires?.takeIf { it < now() }?.let { ", link " + LinkExpiry.describe(it) } ?: ""
         var count = 0
         private var lastSame = 0L
         private var errors = 0
@@ -240,12 +265,13 @@ object FastDownload {
             }
             if (fresh == failed) {
                 lastSame = now()
-                log(tr("  serwer daje ten sam adres - to limit serwera, nie wygasniecie: czekam i ponawiam",
-                    "  server gives the same URL - a server limit, not expiry: waiting and retrying",
-                    "  сервер выдаёт тот же URL - это лимит сервера, а не истечение: жду и повторяю"))
+                log(tr("  nowego adresu brak (ten sam link) - czekam i ponawiam",
+                    "  no new URL (same link) - waiting and retrying",
+                    "  нового адреса нет (та же ссылка) - жду и повторяю"))
                 return failed
             }
             url = fresh
+            expires = LinkExpiry.of(fresh)
             worked = false
             return fresh
         }
@@ -458,13 +484,14 @@ object FastDownload {
                     c?.disconnect()
                     gate.release()
                 }
-                if (refused != 0) handleRefusal(refused, why, ra, url, ++refusedInRow)
+                if (refused != 0) handleRefusal(refused, why, ra, url, ++refusedInRow, (pos / CHUNK).toInt())
             }
         }
 
-        private fun handleRefusal(code: Int, why: String, retryAfter: Long?, url: String, inRow: Int) {
+        private fun handleRefusal(code: Int, why: String, retryAfter: Long?, url: String, inRow: Int, chunk: Int) {
             refusals++
             lastWhy = why
+            val denied = isDenied(why)
             // podpisany link (downloadCheck) mogl naprawde wygasnac - nowy adres i od razu dalej
             if (code == 403 || code == 404 || code == 410) {
                 if (link.renewOrSame(url) != url) return
@@ -473,15 +500,21 @@ object FastDownload {
             if (!link.worked && inRow >= 4) throw Expired(tr("$why - link wygasl albo serwer blokuje, Szukaj albo Wczytaj link ponownie, Pobierz wznowi",
                 "$why - link expired or blocked by the server, Search or Load link again, Download resumes",
                 "$why - ссылка устарела или сервер блокирует, выполните поиск или загрузите ссылку заново, «Скачать» продолжит"))
+            // ten sam kawalek ciagle odmawiany "brak dostepu", a od 2 min nikt nic nie pobral - wszystko, co sie dalo, jest;
+            // dalsze czekanie nic nie da (wygasly link + pamiec podreczna serwera)
+            if ((denied || link.expiredNote().isNotEmpty()) && inRow >= 3 && now() - lastProgress.get() > 120_000 * timeScale) throw Stuck(why)
             val (ms, fresh) = backoff.hit(retryAfter)
             val secs = ((ms / timeScale).toLong() + 999) / 1000
-            if (fresh) link.log(tr("Serwer ogranicza pobieranie ($why) - czekam $secs s i pobieram dalej",
-                "Server is throttling ($why) - waiting $secs s and continuing",
-                "Сервер ограничивает скачивание ($why) - жду $secs с и продолжаю"))
+            if (fresh) link.log(if (denied) tr("Serwer odmawia dostepu do kawalka #$chunk ($why${link.expiredNote()}) - czekam $secs s i ponawiam",
+                    "Server denies access to chunk #$chunk ($why${link.expiredNote()}) - waiting $secs s and retrying",
+                    "Сервер запрещает доступ к части #$chunk ($why${link.expiredNote()}) - жду $secs с и повторяю")
+                else tr("Serwer ogranicza pobieranie (kawalek #$chunk, $why) - czekam $secs s i pobieram dalej",
+                    "Server is throttling (chunk #$chunk, $why) - waiting $secs s and continuing",
+                    "Сервер ограничивает скачивание (часть #$chunk, $why) - жду $secs с и продолжаю"))
             val before = got.get()
             pause(ms, cancel, ::check)
-            // drugi raz pod rzad odmowa, a inne polaczenia w tym czasie pobieraja - limit liczby polaczen
-            gate.afterRefusal(inRow >= 2 && got.get() > before)?.let { l ->
+            // drugi raz pod rzad odmowa, a inne polaczenia w tym czasie pobieraja - limit liczby polaczen (nie przy "brak dostepu")
+            gate.afterRefusal(!denied && inRow >= 2 && got.get() > before)?.let { l ->
                 link.log(tr("  serwer ogranicza liczbe polaczen - pobieram $l polaczeniami (z $workers)",
                     "  server limits connections - downloading with $l connections (of $workers)",
                     "  сервер ограничивает число соединений - качаю $l соединениями (из $workers)"))
