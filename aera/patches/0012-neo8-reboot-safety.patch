@@ -1,0 +1,38 @@
+diff --git a/partition.cpp b/partition.cpp
+index 38905bc..7b5a244 100644
+--- a/partition.cpp
++++ b/partition.cpp
+@@ -3482,8 +3482,12 @@ bool TWPartition::Update_Size(bool Display_Error) {
+ 	// A normal /vendor size-probe mount can cover RAM runtime bindings while
+ 	// the post-decrypt helper publishes them. Inspect the actual logical image
+ 	// through a private read-only path instead; explicit mounts stay unchanged.
++	// Neo8: always use the private probe, not only with aera-runtime-stage. A
++	// probe mount of stock /vendor or /odm covers the recovery's own HAL trees
++	// (/odm/bin/hw links into the ramdisk /vendor/odm) and the Wi-Fi config
++	// binds, so HALs (re)started meanwhile ran from the stock partitions.
+ 	if (Is_Super && Can_Be_Mounted && !Is_Storage && !Has_Data_Media &&
+-			!Is_Encrypted && access("/system/bin/aera-runtime-stage", X_OK) == 0) {
++			!Is_Encrypted) {
+ 		Check_FS_Type();
+ 		struct statfs stats{};
+ 		std::string error;
+diff --git a/partitionmanager.cpp b/partitionmanager.cpp
+index f38afe9..95ba219 100755
+--- a/partitionmanager.cpp
++++ b/partitionmanager.cpp
+@@ -458,6 +458,15 @@ bool QuiesceDynamicPartitionUsers(bool stop_bootstrap = false,
+ void RestartDynamicServices(const std::vector<std::string>& services) {
+ 	for (const auto& service : services) {
+ 		if (android::base::GetProperty("init.svc." + service, "") == "running") continue;
++		// Neo8: the Wi-Fi service reruns the whole WLAN bring-up (WPSS, driver,
++		// vendor HAL; up to a minute). A reboot requested meanwhile, often right
++		// after an install, can hang in the kernel's WLAN shutdown. Leave Wi-Fi
++		// off; the Wi-Fi screen starts it again on request.
++		if (service == "wpa_supplicant") {
++			LOGINFO("Neo8: not restarting Wi-Fi after the partition operation\n");
++			gui_print("Wi-Fi was turned off for this operation. Turn it on again on the Wi-Fi screen.\n");
++			continue;
++		}
+ 		LOGINFO("Restarting init service %s after restoring partition dependencies\n", service.c_str());
+ 		property_set("ctl.start", service.c_str());
+ 	}

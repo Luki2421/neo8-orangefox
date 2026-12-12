@@ -24,6 +24,7 @@ from wifi_config import configure_wifi
 from audio_config import configure_audio
 from runtime_fixes import configure_runtime_fixes
 from lafa_ports import configure_lafa_ports
+from reboot_safety import configure_reboot_safety
 
 REFERENCE_SHA = '80b0cbb97a969b4df1ec4c9e51056c4a6433e3536364e987666186f3c5fd7573'
 
@@ -90,6 +91,7 @@ def main():
     report['usb_and_strongbox'] = configure_runtime_fixes(device, root / 'bootable/recovery', entries)
     report['screen_timeout'] = enable_screen_timeout(device)
     report['lafa_ports'] = configure_lafa_ports(device)
+    report['reboot_safety'] = configure_reboot_safety(device)
     prop = device / 'system.prop'
     text = prop.read_text().replace('ro.crypto.metadata_init_delete_all_keys.enabled=true',
                                     'ro.crypto.metadata_init_delete_all_keys.enabled=false')
@@ -121,6 +123,7 @@ def main():
                              ('0008-mtp-readiness-lifetime.patch', recovery),
                              ('0010-neo8-ota-vendor-unmount.patch', recovery),
                              ('0011-neo8-stop-leftover-flash-users.patch', recovery),
+                             ('0012-neo8-reboot-safety.patch', recovery),
                              ('0005-fastboot-manifest-owner.patch', root / 'hardware/interfaces'),
                              ('0006-fastboot-recovery-domain.patch', root / 'hardware/interfaces')]:
         run('git', 'apply', '--check', str(HERE / 'patches' / patch), cwd=directory)

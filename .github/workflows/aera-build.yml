@@ -41,6 +41,7 @@ jobs:
           python3 aera/test_regdb.py
           python3 aera/test_audio.py
           python3 aera/test_lafa_ports.py
+          python3 aera/test_reboot_safety.py
           ls -l /lib/firmware/regulatory.db /lib/firmware/regulatory.db.p7s
           git config --global user.name 'Neo8 build'
           git config --global user.email 'aera-build@users.noreply.github.com'
@@ -87,6 +88,7 @@ jobs:
           python3 aera/test_ota_sideload.py --device "$ANDROID_ROOT/device/realme/RE6402L1" --reference /tmp/twrp-nullguard.img
           python3 aera/test_screen_config.py --device "$ANDROID_ROOT/device/realme/RE6402L1"
           python3 aera/test_lafa_ports.py --device "$ANDROID_ROOT/device/realme/RE6402L1"
+          python3 aera/test_reboot_safety.py --device "$ANDROID_ROOT/device/realme/RE6402L1" --recovery-root "$ANDROID_ROOT/bootable/recovery"
           python3 aera/test_runtime_fixes.py --device "$ANDROID_ROOT/device/realme/RE6402L1" --recovery-root "$ANDROID_ROOT/bootable/recovery" --reference /tmp/twrp-nullguard.img
           python3 aera/test_apex_loop.py --recovery-root "$ANDROID_ROOT/bootable/recovery"
           python3 aera/test_mtp_readiness.py --recovery-root "$ANDROID_ROOT/bootable/recovery"

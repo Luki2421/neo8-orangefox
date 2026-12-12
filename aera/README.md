@@ -521,3 +521,42 @@ Przeniesione są tylko dwie rzeczy niezależne od plików binarnych (`lafa_ports
 
 `test_lafa_ports.py` sprawdza konfigurację drzewa i obrazu oraz kompiluje
 `ThermalGuard.cpp` z `-Werror`; `verify_runtime_image.py` sprawdza gotowy obraz.
+
+## Restart po instalacji i zawieszenia — 12.12.2026
+
+Przy każdej instalacji ZIP AERA zatrzymuje usługi korzystające z partycji Super,
+a potem uruchamia je ponownie (`partitionmanager.cpp`, ścieżka ZIP). Na Neo8 oznaczało
+to także całe Wi-Fi: WPSS, sterownik i stockowy HAL (do minuty, HAL bywał w stanie D).
+Restart w tym czasie mógł utknąć w wyłączaniu sterownika WLAN w jądrze: ekran z
+ostatnim obrazem, martwy dotyk, pomaga tylko przytrzymanie przycisków. Zmiany:
+
+- **Łatka 0012, rozmiary partycji.** AERA liczy rozmiary partycji Super przez prywatny,
+  tymczasowy montaż tylko do odczytu (`aera::ReadOnlyPartitionStats`), a nie przez
+  montowanie stockowego `/vendor` czy `/odm` na drzewach recovery. Upstream robi to tylko
+  z opcją RAM runtime (`aera-runtime-stage`). Bez tego HAL-e z `/odm/bin/hw` (linki do
+  `/vendor/odm` w ramdysku) uruchamiane w tym czasie brały pliki ze stockowej partycji.
+  Przypadek z logu 19.11 (zablokowane odmontowanie przez bindy Wi-Fi) naprawił już
+  `f575cf0`; teraz skan w ogóle nie zasłania tych katalogów.
+- **Łatka 0012, Wi-Fi po instalacji.** `RestartDynamicServices` nie uruchamia ponownie
+  `wpa_supplicant` (całego Wi-Fi) po instalacji, flashowaniu obrazu ani powrocie z
+  fastbootd. Recovery pokazuje komunikat; Wi-Fi włącza się z ekranu Wi-Fi.
+- **`/system/bin/beforereboot.sh`** (AERA uruchamia go w `Run_Before_Reboot`, przed
+  odmontowaniem /data). Zatrzymuje przeglądarkę i gry (klienci GPU), dźwięk (strumień,
+  potem demony DSP w chroocie), Wi-Fi (`ctl.stop`, potem cnss-daemon i HAL), wyłącza
+  `wlan0` i odłącza własne montowania tylko do odczytu. Nic nie blokuje restartu: co
+  może utknąć w jądrze, działa w tle z limitem czasu (razem maks. ok. 10 s). Zadania,
+  które przeżyją SIGKILL, trafiają do logu ze stanem, `wchan` i stosem jądra. Log:
+  `AERA/logs/neo8-before-reboot.log` (poprzedni: `.prev.log`).
+- **Kolejny start HAL-i szyfrowania**, adaptacja `vendor.crypto-hal-delay` z lafa.
+  `zz-neo8-crypto-order.rc` (generowany z ostatecznych definicji, dodaje tylko
+  `disabled` i `override`) zabiera NFC, Secure Element i Weaver z `class hal`;
+  `neo8-crypto-hal-order.sh` startuje je `on boot` co 1 s: NFC, SE, Weaver. Najpierw
+  czeka maks. 5 s, aż zniknie przejściowy montaż stockowego `/vendor` lub `/odm`, ale w
+  odróżnieniu od lafa niczego nie odmontowuje na siłę (vold i prepdecrypt mogą wtedy
+  czytać te partycje). StrongBox zostaje bez zmian: działa z /system, a keystore2 czeka
+  na niego tylko 5 s. vold czeka na Weaver bez limitu, więc start później o 1–2 s tylko
+  opóźnia odszyfrowanie. Log: `/tmp/neo8-crypto-hal.log`.
+
+`test_reboot_safety.py` sprawdza skrypty (w tym przebieg hooka z zadaniem ignorującym
+SIGTERM i jego limit czasu), kolejność startu, generowanie rc i kompiluje
+`RestartDynamicServices` z łatki; `verify_runtime_image.py` sprawdza gotowy obraz.
