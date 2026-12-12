@@ -74,17 +74,62 @@ class ServicePackage(
                 throw IOException(tr("Odniesieniem musi byc inny folder niz sama baza (firmware, ktore jest teraz w telefonie)",
                     "The reference must be a folder other than the base itself (the firmware now on the phone)",
                     "Эталоном должна быть другая папка, не сама база (прошивка, что сейчас в телефоне)"))
+            val refs = ref.walkTopDown().maxDepth(4).filter { it.isFile && it.name.endsWith(".img", true) }
+                .groupBy { it.name.substringBeforeLast('.').removeSuffix("_a").lowercase() }
+            val refVer = File(ref, "franken_service.txt").takeIf { it.isFile }?.readLines()?.firstOrNull { it.startsWith("version=") }?.substringAfter('=')
+            return recheckArb(base, ref.name, refVer, { n -> refs[n.lowercase()]?.firstNotNullOfOrNull { arbIndex(it) } }, log)
+        }
+
+        /**
+         * Odniesienie z pakietu EDL (ZIP albo folder z IMAGES/rawprogram*.xml) bez rozpakowania: obraz partycji
+         * kopiowany do [tmp] tylko na czas odczytu ARB.
+         */
+        fun recheckArb(base: File, ref: PkgSource, tmp: File, log: (String) -> Unit): Pair<List<String>, List<String>> {
+            val tag = Regex("<program\\b[^>]*>", RegexOption.IGNORE_CASE)
+            fun attr(t: String, k: String) = Regex("\\b$k\\s*=\\s*\"([^\"]*)\"", RegexOption.IGNORE_CASE).find(t)?.groupValues?.get(1)?.trim() ?: ""
+            val files = ref.files()
+            val map = HashMap<String, String>()
+            for (x in files.filter { RAWPROG.matches(it) }.sortedBy { it.lowercase() }) for (m in tag.findAll(ref.text(x))) {
+                val label = attr(m.value, "label"); val file = attr(m.value, "filename")
+                if (label.isEmpty() || file.isEmpty()) continue
+                val path = "IMAGES/" + file.replace('\\', '/')
+                if (ref.has(path)) map.putIfAbsent(label.lowercase().removeSuffix("_a").removeSuffix("_b"), path)
+            }
+            val refVer = files.firstOrNull { it.equals("version_info.txt", true) }?.let { vi ->
+                Regex("\"version_name\"\\s*:\\s*\"([^\"]+)\"").find(ref.text(vi))?.groupValues?.get(1) }
+            val cache = HashMap<String, Int>()
+            val none = HashSet<String>()
+            fun refArb(n: String): Int? {
+                val k = n.lowercase()
+                cache[k]?.let { return it }
+                if (k in none) return null
+                val p = map[k]
+                val a = if (p == null || ref.size(p) > (256L shl 20)) null else {
+                    tmp.mkdirs()
+                    val f = File(tmp, "$k.img")
+                    try { ref.open(p).use { i -> f.outputStream().use { o -> i.copyTo(o) } }; arbIndex(f) } finally { f.delete() }
+                }
+                if (a == null) none += k else cache[k] = a
+                return a
+            }
+            return recheckArb(base, ref.label.substringAfterLast('/'), refVer, ::refArb, log)
+        }
+
+        private fun recheckArb(base: File, refName: String, refVer: String?, refArb: (String) -> Int?, log: (String) -> Unit): Pair<List<String>, List<String>> {
+            val baseVer = File(base, "franken_service.txt").takeIf { it.isFile }?.readLines()?.firstOrNull { it.startsWith("version=") }?.substringAfter('=')
+            if (refVer != null && baseVer != null && refVer == baseVer)
+                throw IOException(tr("$refName to ta sama wersja co baza ($baseVer) - odniesieniem ma byc firmware, ktore jest teraz w telefonie",
+                    "$refName is the same version as the base ($baseVer) - the reference must be the firmware now on the phone",
+                    "$refName - та же версия, что и база ($baseVer) - эталоном должна быть прошивка, что сейчас в телефоне"))
             val aside = File(base, "_POMINIETE_ARB")
             val files = aside.walkTopDown().filter { it.isFile && it.name.endsWith(".img") }.toList()
             if (files.isEmpty()) return emptyList<String>() to emptyList()
-            val refs = ref.walkTopDown().maxDepth(4).filter { it.isFile && it.name.endsWith(".img", true) }
-                .groupBy { it.name.substringBeforeLast('.').removeSuffix("_a").lowercase() }
-            fun refArb(n: String) = refs[n.lowercase()]?.firstNotNullOfOrNull { arbIndex(it) }
             val refXbl = refArb("xbl_config")
-            if (refs.isEmpty() || (refXbl == null && files.none { refArb(it.name.removeSuffix(".img")) != null }))
-                throw IOException(tr("${ref.name}: brak podpisanych obrazow firmware (xbl_config, xbl, tz...) do porownania",
-                    "${ref.name}: no signed firmware images (xbl_config, xbl, tz...) to compare with",
-                    "${ref.name}: нет подписанных образов прошивки (xbl_config, xbl, tz...) для сравнения"))
+            if (refXbl == null && files.none { refArb(it.name.removeSuffix(".img")) != null })
+                throw IOException(tr("$refName: brak podpisanych obrazow firmware (xbl_config, xbl, tz...) do porownania",
+                    "$refName: no signed firmware images (xbl_config, xbl, tz...) to compare with",
+                    "$refName: нет подписанных образов прошивки (xbl_config, xbl, tz...) для сравнения"))
+            val ref = File(refName)
             val back = ArrayList<String>(); val up = ArrayList<String>(); val kept = ArrayList<String>()
             for (f in files.sortedBy { it.name }) {
                 val n = f.name.removeSuffix(".img"); val g = f.parentFile!!.name

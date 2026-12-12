@@ -59,6 +59,7 @@ class MainActivity : Activity() {
         private const val REQ_SERVICE = 21
         private const val REQ_EDL_DIR = 22
         private const val REQ_ARB_REF = 23
+        private const val REQ_ARB_ZIP = 24
     }
 
     private val usb by lazy { getSystemService(Context.USB_SERVICE) as UsbManager }
@@ -460,15 +461,9 @@ class MainActivity : Activity() {
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_SERVICE)
             }
         })
-        ui.row(cTools, ui.button(tr("ARB: porownaj odlozone obrazy bazy z firmware z telefonu (folder bazy albo pobrane partycje)",
-            "ARB: compare the base's set-aside images with the phone's firmware (base folder or downloaded partitions)",
-            "ARB: сравнить отложенные образы базы с прошивкой телефона (папка базы или скачанные разделы)"), G) {
-            if (!hasAllFiles()) requestAllFiles()
-            else {
-                @Suppress("DEPRECATION")
-                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_ARB_REF)
-            }
-        })
+        ui.row(cTools, ui.button(tr("ARB: porownaj odlozone obrazy bazy z firmware z telefonu (baza, pakiet EDL ZIP albo pobrane partycje)",
+            "ARB: compare the base's set-aside images with the phone's firmware (base, EDL package ZIP or downloaded partitions)",
+            "ARB: сравнить отложенные образы базы с прошивкой телефона (папка базы или скачанные разделы)"), G) { arbTool() })
         ui.row(cTools, ui.button(tr("Pakiet EDL - rozpakowany folder (IMAGES/META) -> BAZA Frankena", "EDL package - extracted folder (IMAGES/META) -> Franken BASE",
             "Пакет EDL - распакованная папка (IMAGES/META) -> БАЗА Franken"), G) {
             if (!hasAllFiles()) requestAllFiles()
@@ -1395,24 +1390,90 @@ class MainActivity : Activity() {
         }
     } catch (_: Exception) { null }
 
-    /** Obrazy bazy odlozone do _POMINIETE_ARB - porownanie z firmware, ktore jest w telefonie ([ref]: folder bazy albo pobrane partycje). */
-    private fun arbRecheck(ref: File) {
-        val b = frBase
-        if (b == null) { log(tr("Najpierw ustaw baze (Rozpakuj jako BAZA)", "Set the base first (Extract as BASE)", "Сначала задайте базу (Распаковать как БАЗУ)")); return }
+    /** Baza, dla ktorej wybierane jest odniesienie ARB (folder / ZIP z wyborem pliku). */
+    private var arbTarget: File? = null
+
+    private fun asideCount(d: File) = File(d, "_POMINIETE_ARB").walkTopDown().count { it.isFile && it.name.endsWith(".img") }
+
+    /** Folder z podpisanymi obrazami firmware (baza, dawca, pobrane partycje). */
+    private fun hasSigned(d: File) = d.walkTopDown().maxDepth(3).any {
+        it.isFile && it.name.substringBeforeLast('.').removeSuffix("_a").lowercase() in setOf("xbl_config", "xbl", "tz", "abl", "hyp")
+    }
+
+    /** Narzedzia -> ARB: ktora baza (ma odlozone obrazy), potem odniesienie = firmware, ktore jest teraz w telefonie. */
+    private fun arbTool() {
+        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
+        if (!hasAllFiles()) { requestAllFiles(); return }
+        val root = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher")
+        val targets = (listOfNotNull(frBase) + File(root, "Baza").listFiles { f -> f.isDirectory }.orEmpty().sortedByDescending { it.lastModified() })
+            .distinctBy { it.absolutePath }.filter { asideCount(it) > 0 }
+        when (targets.size) {
+            0 -> log(tr("Zadna baza nie ma obrazow odlozonych do _POMINIETE_ARB - nie ma czego porownywac", "No base has images set aside in _POMINIETE_ARB - nothing to compare",
+                "Ни в одной базе нет образов в _POMINIETE_ARB - сравнивать нечего"))
+            1 -> arbPickRef(targets[0])
+            else -> AlertDialog.Builder(this).setTitle(tr("Ktora baza? (odlozone obrazy)", "Which base? (set-aside images)", "Какая база? (отложенные образы)"))
+                .setItems(targets.map { "${it.name}  ·  ${asideCount(it)}" + (if (it.absolutePath == frBase?.absolutePath) tr("  (obecna)", "  (current)", "  (текущая)") else "") }.toTypedArray()) { _, i -> arbPickRef(targets[i]) }
+                .setNegativeButton(tr("Anuluj", "Cancel", "Отмена"), null).show()
+        }
+    }
+
+    private fun arbPickRef(target: File) {
+        arbTarget = target
+        val root = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher")
+        val refs = listOf("Baza", "Dawca", "Partycje").flatMap { g -> File(root, g).listFiles { f -> f.isDirectory }.orEmpty().toList() }
+            .filter { it.absolutePath != target.absolutePath && hasSigned(it) }.sortedByDescending { it.lastModified() }
+        val items = refs.map { "${it.parentFile?.name}/${it.name}" } +
+            listOf(tr("Wybierz pakiet EDL (ZIP)...", "Pick an EDL package (ZIP)...", "Выбрать пакет EDL (ZIP)..."), tr("Wybierz folder...", "Pick a folder...", "Выбрать папку..."))
+        AlertDialog.Builder(this).setTitle(tr("Firmware, ktore jest TERAZ w telefonie (odniesienie dla ${target.name})", "Firmware NOW on the phone (reference for ${target.name})",
+            "Прошивка, которая СЕЙЧАС в телефоне (эталон для ${target.name})"))
+            .setItems(items.toTypedArray()) { _, i ->
+                @Suppress("DEPRECATION")
+                when {
+                    i < refs.size -> arbRecheck(target, refs[i], null)
+                    i == refs.size -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_ARB_ZIP)
+                    else -> startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_ARB_REF)
+                }
+            }
+            .setNegativeButton(tr("Anuluj", "Cancel", "Отмена"), null).show()
+    }
+
+    /** Porownanie odlozonych obrazow bazy [target] z odniesieniem: folder [ref] albo pakiet EDL [zip]. */
+    private fun arbRecheck(target: File, ref: File?, zip: Uri?) {
         if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
         busy = true
         exec.execute {
             try {
-                log(tr("ARB: baza ${b.name}, odniesienie (firmware w telefonie): ${ref.path.removePrefix("/storage/emulated/0/")}",
-                    "ARB: base ${b.name}, reference (firmware on the phone): ${ref.path.removePrefix("/storage/emulated/0/")}",
-                    "ARB: база ${b.name}, эталон (прошивка в телефоне): ${ref.path.removePrefix("/storage/emulated/0/")}"))
-                val (back, _) = pl.luki.frankenflasher.franken.ServicePackage.recheckArb(b, ref, ::log)
-                if (back.isEmpty() && !File(b, "_POMINIETE_ARB").exists()) log(tr("Baza nie ma odlozonych obrazow - nic do zrobienia", "The base has no set-aside images - nothing to do", "В базе нет отложенных образов - делать нечего"))
-                val fw = dirFirmware(b)
+                val (back, _) = if (zip != null) {
+                    val nm = contentResolver.query(zip, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "pakiet.zip"
+                    log(tr("ARB: baza ${target.name}, odniesienie (firmware w telefonie): pakiet $nm", "ARB: base ${target.name}, reference (firmware on the phone): package $nm",
+                        "ARB: база ${target.name}, эталон (прошивка в телефоне): пакет $nm"))
+                    setStep(tr("ARB: czytanie pakietu...", "ARB: reading the package...", "ARB: чтение пакета..."))
+                    val pfd = contentResolver.openFileDescriptor(zip, "r") ?: throw java.io.IOException(tr("Nie mozna otworzyc $nm", "Cannot open $nm", "Не удаётся открыть $nm"))
+                    val tmp = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/tmp/arb")
+                    try {
+                        pl.luki.frankenflasher.franken.ZipSource.open(pfd, nm).use { src ->
+                            pl.luki.frankenflasher.franken.ServicePackage.recheckArb(target, src, tmp, ::log)
+                        }
+                    } finally { tmp.deleteRecursively() }
+                } else {
+                    log(tr("ARB: baza ${target.name}, odniesienie (firmware w telefonie): ${ref!!.path.removePrefix("/storage/emulated/0/")}",
+                        "ARB: base ${target.name}, reference (firmware on the phone): ${ref!!.path.removePrefix("/storage/emulated/0/")}",
+                        "ARB: база ${target.name}, эталон (прошивка в телефоне): ${ref!!.path.removePrefix("/storage/emulated/0/")}"))
+                    pl.luki.frankenflasher.franken.ServicePackage.recheckArb(target, ref, ::log)
+                }
+                // poprawiana baza staje sie baza Frankena (do miksu)
+                if (frBase?.absolutePath != target.absolutePath) runOnUiThread {
+                    frBase = target; frBaseView.text = target.path.removePrefix("/storage/emulated/0/")
+                    frResult = null
+                    saveFranken(null)
+                }
+                val fw = dirFirmware(target)
                 firmware = fw
+                superFolder = target
                 runOnUiThread { fwSummary.text = fw.summary() }
-                log(fw.summary())
-                setStep(tr("ARB sprawdzone", "ARB checked", "ARB проверен"))
+                log(tr("Franken: BAZA = ${target.path.removePrefix("/storage/emulated/0/")}\n", "Franken: BASE = ${target.path.removePrefix("/storage/emulated/0/")}\n",
+                    "Franken: БАЗА = ${target.path.removePrefix("/storage/emulated/0/")}\n") + fw.summary())
+                setStep(tr("ARB sprawdzone - przywrocono ${back.size}", "ARB checked - restored ${back.size}", "ARB проверен - возвращено ${back.size}"))
             } catch (e: Exception) {
                 log(tr("ARB: ${e.message ?: e}", "ARB: ${e.message ?: e}", "ARB: ${e.message ?: e}")); setStep(tr("BLAD", "ERROR", "ОШИБКА"))
             } finally { busy = false }
@@ -2254,11 +2315,17 @@ class MainActivity : Activity() {
             return
         }
         if (requestCode == REQ_ARB_REF) {
-            if (resultCode == RESULT_OK) data?.data?.let { u ->
+            val t = arbTarget
+            if (resultCode == RESULT_OK && t != null) data?.data?.let { u ->
                 val f = treeToFile(u)
                 if (f == null || !f.isDirectory) log(tr("Nie moge zamienic folderu na sciezke - wybierz folder w pamieci wewnetrznej", "Cannot map folder to a path - pick a folder in internal storage", "Не удаётся определить путь папки - выберите папку во внутренней памяти"))
-                else arbRecheck(f)
+                else arbRecheck(t, f, null)
             }
+            return
+        }
+        if (requestCode == REQ_ARB_ZIP) {
+            val t = arbTarget
+            if (resultCode == RESULT_OK && t != null) data?.data?.let { u -> arbRecheck(t, null, u) }
             return
         }
         if (requestCode == REQ_EDL_DIR) {
