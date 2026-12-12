@@ -6,6 +6,7 @@ import pl.luki.frankenflasher.tr
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 
@@ -324,32 +325,69 @@ class ServicePackage(
         val t0 = System.currentTimeMillis()
         fun put(path: String, dst: File) {
             dst.parentFile?.mkdirs()
-            val md = MessageDigest.getInstance("MD5")
-            val ds = DigestStream(src.open(path), md)
             val start = done
-            BufferedInputStream(ds, 1 shl 20).use { bin ->
-                bin.mark(64)
-                val h = ByteArray(4); var hn = 0
-                while (hn < 4) { val k = bin.read(h, hn, 4 - hn); if (k < 0) break; hn += k }
-                bin.reset()
-                if (hn == 4 && SparseRaw.isSparseHeader(h)) SparseRaw.toRaw(bin, path, dst) { d, _ -> progress(start + d, sizes) }
-                else dst.outputStream().use { os ->
-                    val b = ByteArray(1 shl 20); var w = 0L
-                    while (true) { val n = bin.read(b); if (n < 0) break; os.write(b, 0, n); w += n; progress(start + w, sizes) }
+            val exp = md5[path.lowercase()]
+            /** Jedno przejscie: obraz (sparse -> raw albo kopia) do [dst]; zwraca MD5 calego pliku z pakietu. */
+            fun once(input: InputStream): String {
+                val md = MessageDigest.getInstance("MD5")
+                BufferedInputStream(DigestStream(input, md), 1 shl 20).use { bin ->
+                    bin.mark(64)
+                    val h = ByteArray(4); var hn = 0
+                    while (hn < 4) { val k = bin.read(h, hn, 4 - hn); if (k < 0) break; hn += k }
+                    bin.reset()
+                    if (hn == 4 && SparseRaw.isSparseHeader(h)) SparseRaw.toRaw(bin, path, dst) { d, _ -> progress(start + d, sizes) }
+                    else dst.outputStream().use { os ->
+                        val b = ByteArray(1 shl 20); var w = 0L
+                        while (true) { val n = bin.read(b); if (n < 0) break; os.write(b, 0, n); w += n; progress(start + w, sizes) }
+                    }
+                    // suma z calego pliku pakietu (takze bajty za ostatnim fragmentem sparse)
+                    val sink = ByteArray(1 shl 16)
+                    while (bin.read(sink) >= 0) { }
                 }
-                // suma z calego pliku pakietu (takze bajty za ostatnim fragmentem sparse)
-                val sink = ByteArray(1 shl 16)
-                while (bin.read(sink) >= 0) { }
+                return hex(md.digest())
+            }
+            var err: IOException? = null
+            var got: String? = try { once(src.open(path)) } catch (e: IOException) { err = e; null }
+            if (err != null || (exp != null && got != exp)) {
+                val first = err?.message ?: tr("zla suma MD5 ($got)", "bad MD5 ($got)", "неверная MD5 ($got)")
+                val alt = try { src.openAlt(path) } catch (_: Exception) { null }
+                if (alt != null) {
+                    log(tr("  $path: $first - czytam ponownie systemowym czytnikiem ZIP", "  $path: $first - reading again with the system ZIP reader",
+                        "  $path: $first - читаю заново системным ZIP"))
+                    done = start; progress(done, sizes)
+                    err = null
+                    got = try { once(alt) } catch (e: IOException) { err = e; null }
+                    if (err == null && (exp == null || got == exp)) log(tr("  $path: systemowy czytnik ZIP - dobrze, suma zgodna", "  $path: system ZIP reader - fine, checksum OK",
+                        "  $path: системный ZIP - нормально, сумма совпадает"))
+                }
+            }
+            val e2 = err
+            if (e2 != null || (exp != null && got != exp)) {
+                // diagnoza: czy same dane pliku w pakiecie sa cale (MD5 surowych bajtow)
+                val raw = try {
+                    src.open(path).use { i ->
+                        val md = MessageDigest.getInstance("MD5"); val b = ByteArray(1 shl 20)
+                        while (true) { val n = i.read(b); if (n < 0) break; md.update(b, 0, n) }
+                        hex(md.digest())
+                    }
+                } catch (_: Exception) { null }
+                val info = (src as? ZipSource)?.let { " [" + it.describe(path) + "]" } ?: ""
+                throw IOException(when {
+                    exp != null && raw != null && raw != exp -> tr(
+                        "PLIK USZKODZONY w pakiecie: $path$info - suma MD5 $raw, a w pakiecie $exp" + (if (e2 != null) " (${e2.message})" else "") + ". Pakiet pobrany z bledem - pobierz go ponownie",
+                        "DAMAGED FILE in the package: $path$info - MD5 $raw, the package says $exp" + (if (e2 != null) " (${e2.message})" else "") + ". The package was downloaded with errors - download it again",
+                        "ПОВРЕЖДЁННЫЙ ФАЙЛ в пакете: $path$info - MD5 $raw, в пакете $exp" + (if (e2 != null) " (${e2.message})" else "") + ". Пакет скачан с ошибками - скачайте заново")
+                    e2 != null && exp != null && raw == exp -> tr("$path$info: dane pliku cale (MD5 zgodne), ale: ${e2.message}",
+                        "$path$info: the file data is intact (MD5 OK), but: ${e2.message}", "$path$info: данные файла целые (MD5 совпадает), но: ${e2.message}")
+                    e2 != null -> tr("$path$info: ${e2.message}", "$path$info: ${e2.message}", "$path$info: ${e2.message}")
+                    else -> tr("ZLA SUMA MD5: $path$info ($got, w pakiecie $exp) - plik uszkodzony, pobierz pakiet ponownie",
+                        "BAD MD5: $path$info ($got, package says $exp) - damaged file, download the package again",
+                        "НЕВЕРНАЯ MD5: $path$info ($got, в пакете $exp) - файл повреждён, скачайте пакет заново")
+                })
             }
             done = start + dst.length()
             progress(done, sizes)
-            md5[path.lowercase()]?.let { exp ->
-                val got = hex(md.digest())
-                if (got != exp) throw IOException(tr("ZLA SUMA MD5: $path ($got, w pakiecie $exp) - plik uszkodzony, pobierz pakiet ponownie",
-                    "BAD MD5: $path ($got, package says $exp) - damaged file, download the package again",
-                    "НЕВЕРНАЯ MD5: $path ($got, в пакете $exp) - файл повреждён, скачайте пакет заново"))
-                md5Ok++
-            }
+            if (exp != null) md5Ok++
         }
         val physGroup = LinkedHashMap<String, String>()
         try {

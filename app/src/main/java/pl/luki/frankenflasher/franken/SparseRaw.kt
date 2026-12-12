@@ -56,20 +56,24 @@ object SparseRaw {
             val chunks = b.getInt(20).toLong() and 0xffffffffL
             if (fileHdr > 28) skip(inp, (fileHdr - 28).toLong())
             val total = blk * totalBlks
+            var inPos = maxOf(28, fileHdr).toLong()     // miejsce w obrazie sparse (do komunikatow o bledach)
             RandomAccessFile(dst, "rw").use { out ->
                 out.setLength(0)
                 val buf = ByteArray(1 shl 20)
                 var pos = 0L
                 val ch = ByteArray(chunkHdr)
                 for (c in 0 until chunks) {
+                    val at = inPos
                     inp.readFully(ch)
                     val cb = ByteBuffer.wrap(ch).order(ByteOrder.LITTLE_ENDIAN)
                     val type = cb.getShort(0).toInt() and 0xffff
                     val len = (cb.getInt(4).toLong() and 0xffffffffL) * blk
                     val dataSz = (cb.getInt(8).toLong() and 0xffffffffL) - chunkHdr
+                    inPos += chunkHdr + maxOf(0L, dataSz)
+                    fun where() = " (fragment ${c + 1}/$chunks, bajt $at obrazu)"
                     when (type) {
                         RAW -> {
-                            if (dataSz != len) throw IOException("sparse: zly rozmiar fragmentu RAW")
+                            if (dataSz != len) throw IOException("sparse: zly rozmiar fragmentu RAW" + where())
                             out.seek(pos)
                             var r = len
                             while (r > 0) { val k = minOf(r, buf.size.toLong()).toInt(); inp.readFully(buf, 0, k); out.write(buf, 0, k); r -= k }
@@ -85,7 +89,7 @@ object SparseRaw {
                             }
                         }
                         DONT_CARE, CRC -> if (dataSz > 0) skip(inp, dataSz)
-                        else -> throw IOException("sparse: nieznany typ fragmentu 0x${type.toString(16)}")
+                        else -> throw IOException("sparse: nieznany typ fragmentu 0x${type.toString(16)}" + where())
                     }
                     if (type != CRC) pos += len
                     progress(pos, total)

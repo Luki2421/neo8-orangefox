@@ -958,7 +958,8 @@ class MainActivity : Activity() {
     /** Pakiet EDL OPLUS w ZIP -> FrankenFlasher/Baza|Dawca/<nazwa> w ukladzie Frankena (bez rozpakowywania ZIP na dysk). */
     private fun extractEdl(inUri: Uri, d: File, base: Boolean, damaged: Set<String> = emptySet()) {
         val pfd = contentResolver.openFileDescriptor(inUri, "r") ?: throw java.io.IOException(tr("Nie mozna otworzyc $otaName", "Cannot open $otaName", "Не удаётся открыть $otaName"))
-        pl.luki.frankenflasher.franken.ZipSource.open(pfd, otaName).use { src ->
+        // drugi, systemowy czytnik ZIP tego samego pliku (sciezka deskryptora) - ponowienie, gdy pierwszy da zle dane
+        pl.luki.frankenflasher.franken.ZipSource.open(pfd, otaName, File("/proc/self/fd/${pfd.fd}")).use { src ->
             log(tr("Pakiet EDL OPLUS w ZIP (bez payload.bin): partycje fizyczne z rawprogram*.xml, logiczne z META/super_def" +
                     (if (src.prefix.isNotEmpty()) ", folder ${src.prefix.trimEnd('/')}" else ""),
                 "OPLUS EDL package in a ZIP (no payload.bin): physical partitions from rawprogram*.xml, logical from META/super_def" +
@@ -1451,7 +1452,7 @@ class MainActivity : Activity() {
                     val pfd = contentResolver.openFileDescriptor(zip, "r") ?: throw java.io.IOException(tr("Nie mozna otworzyc $nm", "Cannot open $nm", "Не удаётся открыть $nm"))
                     val tmp = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/tmp/arb")
                     try {
-                        pl.luki.frankenflasher.franken.ZipSource.open(pfd, nm).use { src ->
+                        pl.luki.frankenflasher.franken.ZipSource.open(pfd, nm, File("/proc/self/fd/${pfd.fd}")).use { src ->
                             pl.luki.frankenflasher.franken.ServicePackage.recheckArb(target, src, tmp, ::log)
                         }
                     } finally { tmp.deleteRecursively() }

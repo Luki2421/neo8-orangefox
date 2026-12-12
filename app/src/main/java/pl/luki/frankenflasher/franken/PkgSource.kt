@@ -23,6 +23,8 @@ interface PkgSource : Closeable {
     fun size(path: String): Long
     fun open(path: String): InputStream
     fun text(path: String): String = open(path).use { String(it.readBytes()) }
+    /** Drugi, niezalezny czytnik tego samego pliku (np. systemowy ZipFile) albo null - do ponowienia, gdy pierwszy da zle dane. */
+    fun openAlt(path: String): InputStream? = null
     override fun close() {}
 }
 
@@ -45,6 +47,8 @@ class ZipSource private constructor(
     entries: List<ZipLocator.Entry>,
     /** Folder nadrzedny pakietu w ZIP ("" albo np. "RMX8899domestic_11_.../"). */
     val prefix: String,
+    /** Systemowy czytnik ZIP tego samego pliku (java.util.zip.ZipFile) - drugi, niezalezny odczyt. */
+    private val sys: java.util.zip.ZipFile?,
 ) : PkgSource {
     private val byPath = LinkedHashMap<String, ZipLocator.Entry>()
     private val names = ArrayList<String>()
@@ -64,7 +68,12 @@ class ZipSource private constructor(
     override fun has(path: String) = byPath.containsKey(path.replace('\\', '/').lowercase())
     override fun size(path: String) = entry(path).uncomp
     override fun open(path: String): InputStream = ZipLocator.open(ch, entry(path))
-    override fun close() { try { pfd?.close() } catch (_: Exception) {} }
+    override fun openAlt(path: String): InputStream? = sys?.let { z -> z.getEntry(entry(path).name)?.let { z.getInputStream(it) } }
+    /** Opis wpisu do komunikatow o bledach (metoda, rozmiary, przesuniecie). */
+    fun describe(path: String): String = entry(path).let { e ->
+        "${if (e.method == 0) "STORED" else if (e.method == 8) "DEFLATE" else "#${e.method}"}, ${e.comp} -> ${e.uncomp} B, @${e.lho}"
+    }
+    override fun close() { try { sys?.close() } catch (_: Exception) {}; try { pfd?.close() } catch (_: Exception) {} }
 
     companion object {
         private val RAWPROG = Regex("^(.*?)IMAGES/rawprogram\\d+\\.xml$", RegexOption.IGNORE_CASE)
@@ -84,8 +93,11 @@ class ZipSource private constructor(
             else -> null
         }
 
-        /** Otwiera ZIP z pakietem EDL; [pfd] zamyka [ZipSource.close]. */
-        fun open(pfd: ParcelFileDescriptor, label: String): ZipSource {
+        /**
+         * Otwiera ZIP z pakietem EDL; [pfd] zamyka [ZipSource.close]. [systemZip] - sciezka tego samego pliku dla
+         * drugiego czytnika (na telefonie /proc/self/fd/N), null = bez drugiego czytnika.
+         */
+        fun open(pfd: ParcelFileDescriptor, label: String, systemZip: File? = null): ZipSource {
             val ch = FileInputStream(pfd.fileDescriptor).channel
             val all = ZipLocator.entries(ch)
             val pre = prefixOf(all) ?: run {
@@ -94,7 +106,8 @@ class ZipSource private constructor(
                     "$label: no EDL package in the ZIP (IMAGES/rawprogram*.xml and META/)",
                     "$label: в ZIP нет пакета EDL (IMAGES/rawprogram*.xml и META/)"))
             }
-            return ZipSource(pfd, ch, label, all, pre)
+            val sys = systemZip?.let { try { java.util.zip.ZipFile(it) } catch (_: Exception) { null } }
+            return ZipSource(pfd, ch, label, all, pre, sys)
         }
     }
 }
