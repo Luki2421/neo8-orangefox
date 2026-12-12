@@ -57,6 +57,7 @@ class MainActivity : Activity() {
         private const val REQ_APK_IMG = 19
         private const val REQ_EXTRA_APK = 20
         private const val REQ_SERVICE = 21
+        private const val REQ_EDL_DIR = 22
     }
 
     private val usb by lazy { getSystemService(Context.USB_SERVICE) as UsbManager }
@@ -356,11 +357,14 @@ class MainActivity : Activity() {
         val cOta2 = ui.card(p2, tr("Akcja", "Action", "Действие"))
         ui.row(cOta2, ui.button(tr("Rozpakuj jako BAZA", "Extract as BASE", "Распаковать как БАЗУ"), B) { extractRole(true) }, ui.button(tr("Rozpakuj jako DAWCA", "Extract as DONOR", "Распаковать как ДОНОРА"), B) { extractRole(false) })
         cOta2.addView(ui.body(tr("Bez wybierania celu: FrankenFlasher/Baza|Dawca/<wersja oprogramowania>, ustawia od razu baze/dawce Frankena. " +
-                "Pelne OTA (payload.bin) albo pakiet EDL OPLUS w ZIP (IMAGES/ + META/, np. RMX8899domestic_...zip).",
+                "Pelne OTA (payload.bin) albo pakiet EDL OPLUS w ZIP (IMAGES/ + META/, np. RMX8899domestic_...zip). " +
+                "Pakiet EDL rozpakowany wczesniej (np. ZArchiverem): Narzedzia -> Pakiet EDL - rozpakowany folder.",
             "No target needed: FrankenFlasher/Baza|Dawca/<firmware version>, sets the Franken base/donor right away. " +
-                "A full OTA (payload.bin) or an OPLUS EDL package in a ZIP (IMAGES/ + META/, e.g. RMX8899domestic_...zip).",
+                "A full OTA (payload.bin) or an OPLUS EDL package in a ZIP (IMAGES/ + META/, e.g. RMX8899domestic_...zip). " +
+                "An EDL package extracted earlier (e.g. with ZArchiver): Tools -> EDL package - extracted folder.",
             "Цель не нужна: FrankenFlasher/Baza|Dawca/<версия прошивки>, сразу задаёт базу/донора для Franken. " +
-                "Полная OTA (payload.bin) или пакет EDL OPLUS в ZIP (IMAGES/ + META/, напр. RMX8899domestic_...zip).")), ui.lp(bottom = 10))
+                "Полная OTA (payload.bin) или пакет EDL OPLUS в ZIP (IMAGES/ + META/, напр. RMX8899domestic_...zip). " +
+                "Пакет EDL, распакованный заранее (напр. ZArchiver): Инструменты -> Пакет EDL - распакованная папка.")), ui.lp(bottom = 10))
         ui.row(cOta2, ui.button(tr("Rozpakuj do wybranego folderu", "Extract to chosen folder", "Распаковать в выбранную папку"), G) { extractOta(false) })
         ui.row(cOta2, ui.button(tr("OTA zip -> hybrid ZIP (super flasher)", "OTA zip -> hybrid ZIP (super flasher)", "OTA zip -> гибридный ZIP (super flasher)"), G) { extractOta(true) })
         ui.row(cOta2, ui.button(tr("Sprawdz sumy folderu z OTA", "Verify folder checksums against OTA", "Сверить контрольные суммы папки с OTA"), G, ::verifyOta))
@@ -453,6 +457,14 @@ class MainActivity : Activity() {
             else {
                 @Suppress("DEPRECATION")
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_SERVICE)
+            }
+        })
+        ui.row(cTools, ui.button(tr("Pakiet EDL - rozpakowany folder (IMAGES/META) -> BAZA Frankena", "EDL package - extracted folder (IMAGES/META) -> Franken BASE",
+            "Пакет EDL - распакованная папка (IMAGES/META) -> БАЗА Franken"), G) {
+            if (!hasAllFiles()) requestAllFiles()
+            else {
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_EDL_DIR)
             }
         })
         ui.row(cTools, ui.button(tr("Wyciagnij APK z obrazu (system.img, product.img...)", "Extract APKs from an image (system.img, product.img...)", "Извлечь APK из образа (system.img, product.img...)"), G) {
@@ -925,20 +937,79 @@ class MainActivity : Activity() {
                     (if (src.prefix.isNotEmpty()) ", folder ${src.prefix.trimEnd('/')}" else ""),
                 "Пакет EDL OPLUS в ZIP (без payload.bin): физические разделы из rawprogram*.xml, логические из META/super_def" +
                     (if (src.prefix.isNotEmpty()) ", папка ${src.prefix.trimEnd('/')}" else "")))
-            val model = Regex("^([A-Za-z]{2,5}\\d{3,5})").find(otaName)?.value
-            val ref = if (base) baseCandidates(d, model).firstOrNull() else null
-            val ota = if (base) otaPartitionNames(d, model) else null
-            if (base) {
-                log(tr("  ARB: porownanie z ", "  ARB: compared with ", "  ARB: сравнение с ") +
-                    (ref?.path?.removePrefix("/storage/emulated/0/") ?: tr("- (brak rozpakowanej bazy tego telefonu)", "- (no extracted base of this phone)", "- (нет распакованной базы этого телефона)")))
-                log(ota?.let { tr("  partycje jak w OTA: ${it.first.name} (${it.second.size})", "  partitions as in the OTA: ${it.first.name} (${it.second.size})", "  разделы как в OTA: ${it.first.name} (${it.second.size})") }
-                    ?: tr("  brak bazy z OTA do porownania - do _TYLKO_EDL ida: ${pl.luki.frankenflasher.franken.ServicePackage.EDL_ONLY.joinToString()}",
-                        "  no OTA base to compare - set aside in _TYLKO_EDL: ${pl.luki.frankenflasher.franken.ServicePackage.EDL_ONLY.joinToString()}",
-                        "  нет базы из OTA для сравнения - в _TYLKO_EDL: ${pl.luki.frankenflasher.franken.ServicePackage.EDL_ONLY.joinToString()}"))
-            }
-            pl.luki.frankenflasher.franken.ServicePackage(::log, ::setStep) { a, t -> setProgress(a, t) }.convert(src, d.parentFile ?: d, ref,
-                pl.luki.frankenflasher.franken.ServicePackage.Options(outDir = d, checkArb = base, asBase = base, otaNames = ota?.second,
-                    marker = otaName, kind = tr("Pakiet EDL", "EDL package", "Пакет EDL")))
+            convertEdl(src, d, base, otaName)
+        }
+    }
+
+    /** Wspolna czesc: pakiet EDL (ZIP albo folder) -> folder bazy/dawcy; [name] - nazwa zrodla (model telefonu, extract_ok.txt). */
+    private fun convertEdl(src: pl.luki.frankenflasher.franken.PkgSource, d: File, base: Boolean, name: String) {
+        val model = Regex("^([A-Za-z]{2,5}\\d{3,5})").find(name)?.value
+        val ref = if (base) baseCandidates(d, model).firstOrNull() else null
+        val ota = if (base) otaPartitionNames(d, model) else null
+        if (base) {
+            log(tr("  ARB: porownanie z ", "  ARB: compared with ", "  ARB: сравнение с ") +
+                (ref?.path?.removePrefix("/storage/emulated/0/") ?: tr("- (brak rozpakowanej bazy tego telefonu)", "- (no extracted base of this phone)", "- (нет распакованной базы этого телефона)")))
+            log(ota?.let { tr("  partycje jak w OTA: ${it.first.name} (${it.second.size})", "  partitions as in the OTA: ${it.first.name} (${it.second.size})", "  разделы как в OTA: ${it.first.name} (${it.second.size})") }
+                ?: tr("  brak bazy z OTA do porownania - do _TYLKO_EDL ida: ${pl.luki.frankenflasher.franken.ServicePackage.EDL_ONLY.joinToString()}",
+                    "  no OTA base to compare - set aside in _TYLKO_EDL: ${pl.luki.frankenflasher.franken.ServicePackage.EDL_ONLY.joinToString()}",
+                    "  нет базы из OTA для сравнения - в _TYLKO_EDL: ${pl.luki.frankenflasher.franken.ServicePackage.EDL_ONLY.joinToString()}"))
+        }
+        pl.luki.frankenflasher.franken.ServicePackage(::log, ::setStep) { a, t -> setProgress(a, t) }.convert(src, d.parentFile ?: d, ref,
+            pl.luki.frankenflasher.franken.ServicePackage.Options(outDir = d, checkArb = base, asBase = base, otaNames = ota?.second,
+                marker = name, kind = tr("Pakiet EDL", "EDL package", "Пакет EDL")))
+    }
+
+    /** Rozpakowany pakiet EDL (folder z IMAGES/META, np. po ZArchiverze) -> FrankenFlasher/Baza/<wersja>, ustawiony jako baza. */
+    private fun edlFolderToBase(picked: File) {
+        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
+        fun looks(f: File) = pl.luki.frankenflasher.franken.ServicePackage.looksLike(f)
+        // po rozpakowaniu ZIP czesto jest jeszcze jeden folder posrodku - wtedy wchodzimy do niego sami
+        val root = if (looks(picked)) picked else picked.listFiles { f -> f.isDirectory }?.singleOrNull { looks(it) }
+        if (root == null) {
+            log(tr("${picked.path}: to nie jest pakiet EDL OPLUS - wybierz folder z IMAGES i META (tam, gdzie version_info.txt)",
+                "${picked.path}: not an OPLUS EDL package - pick the folder with IMAGES and META (where version_info.txt is)",
+                "${picked.path}: это не пакет EDL OPLUS - выберите папку с IMAGES и META (где version_info.txt)"))
+            return
+        }
+        busy = true
+        exec.execute {
+            try {
+                val vi = File(root, "version_info.txt").takeIf { it.isFile }?.readText()
+                val ver = vi?.let { Regex("\"version_name\"\\s*:\\s*\"([^\"]*)\"").find(it)?.groupValues?.get(1) } ?: root.name
+                val name = ver.replace(Regex("""[\\/:*?"<>|\s]+"""), "_").take(80)
+                val d = File(File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/Baza"), name)
+                val rc = root.canonicalPath; val dc = d.canonicalPath
+                if (rc == dc || rc.startsWith(dc + File.separator)) throw java.io.IOException(tr(
+                    "Rozpakowany pakiet lezy w FrankenFlasher/Baza/$name, ktory zostalby nadpisany - przenies go gdzie indziej (np. do Download)",
+                    "The extracted package is inside FrankenFlasher/Baza/$name, which would be overwritten - move it elsewhere (e.g. Download)",
+                    "Распакованный пакет лежит в FrankenFlasher/Baza/$name, которая будет перезаписана - перенесите его (напр. в Download)"))
+                if (isExtracted(d) && File(d, "extract_ok.txt").takeIf { it.isFile }?.readText()?.trim() == name) {
+                    log(tr("Baza: $name juz przygotowana - pomijam", "Base: $name already prepared - skipping", "База: $name уже подготовлена - пропускаю"))
+                } else {
+                    log(tr("Pakiet EDL (folder) ${root.path.removePrefix("/storage/emulated/0/")} -> FrankenFlasher/Baza/$name",
+                        "EDL package (folder) ${root.path.removePrefix("/storage/emulated/0/")} -> FrankenFlasher/Baza/$name",
+                        "Пакет EDL (папка) ${root.path.removePrefix("/storage/emulated/0/")} -> FrankenFlasher/Baza/$name"))
+                    setStep(tr("Pakiet EDL -> baza...", "EDL package -> base...", "Пакет EDL -> база..."))
+                    val t0 = System.currentTimeMillis()
+                    pl.luki.frankenflasher.franken.FolderSource(root).use { convertEdl(it, d, true, name) }
+                    log(tr("Gotowe w ${(System.currentTimeMillis() - t0) / 1000} s", "Done in ${(System.currentTimeMillis() - t0) / 1000} s", "Готово за ${(System.currentTimeMillis() - t0) / 1000} с"))
+                }
+                val fw = dirFirmware(d)
+                firmware = fw
+                runOnUiThread { fwSummary.text = fw.summary() }
+                prefs.edit().putString("lastExtract", d.path).putString("lastExtractOta", name).apply()
+                superFolder = d
+                runOnUiThread {
+                    frBase = d; frBaseView.text = d.path.removePrefix("/storage/emulated/0/")
+                    frResult = null
+                    saveFranken(null)
+                }
+                log(tr("Franken: BAZA = FrankenFlasher/Baza/$name\n", "Franken: BASE = FrankenFlasher/Baza/$name\n", "Franken: БАЗА = FrankenFlasher/Baza/$name\n") + fw.summary())
+                setStep(tr("Gotowe (baza: $name)", "Done (base: $name)", "Готово (база: $name)"))
+            } catch (e: Exception) {
+                log(tr("Pakiet EDL: blad ${e.message ?: e}", "EDL package: error ${e.message ?: e}", "Пакет EDL: ошибка ${e.message ?: e}"))
+                setStep(tr("BLAD", "ERROR", "ОШИБКА"))
+            } finally { busy = false; setProgress(0, 0) }
         }
     }
 
@@ -2046,6 +2117,14 @@ class MainActivity : Activity() {
         }
         if (requestCode == REQ_EROFS_TEST && resultCode == RESULT_OK) {
             data?.data?.let { erofsExtractTest(it) }
+            return
+        }
+        if (requestCode == REQ_EDL_DIR) {
+            if (resultCode == RESULT_OK) data?.data?.let { u ->
+                val f = treeToFile(u)
+                if (f == null || !f.isDirectory) log(tr("Nie moge zamienic folderu na sciezke - wybierz folder w pamieci wewnetrznej", "Cannot map folder to a path - pick a folder in internal storage", "Не удаётся определить путь папки - выберите папку во внутренней памяти"))
+                else edlFolderToBase(f)
+            }
             return
         }
         if (requestCode == REQ_SERVICE) {

@@ -150,10 +150,8 @@ object ZipLocator {
     fun readEntry(ch: FileChannel, match: (String) -> Boolean): Pair<String, ByteArray>? {
         var found: Pair<String, ByteArray>? = null
         scan(ch) { e ->
-            if (!match(e.name) || e.uncomp > (16 shl 20) || e.encrypted) return@scan false
-            val lh = le(PayloadParser.readAt(ch, e.lho, 30))
-            if (lh.getInt(0) != 0x04034b50) return@scan false
-            val data = e.lho + 30 + (lh.getShort(26).toInt() and 0xFFFF) + (lh.getShort(28).toInt() and 0xFFFF)
+            if (!match(e.name) || e.uncomp > (16 shl 20) || e.comp > (16 shl 20) || e.encrypted) return@scan false
+            val data = try { dataOffset(ch, e) } catch (_: Exception) { return@scan false }
             val raw = PayloadParser.readAt(ch, data, e.comp.toInt())
             val bytes = when (e.method) {
                 0 -> raw
@@ -191,12 +189,174 @@ object ZipLocator {
         return all
     }
 
-    /** Poczatek danych wpisu (za naglowkiem lokalnym). */
+    /**
+     * Poczatek danych wpisu (za naglowkiem lokalnym). Gdy pod przesunieciem z katalogu nie ma naglowka (ZIP > 4 GB bez
+     * ZIP64 - przesuniecie obciete do 32 bitow), szuka go o wielokrotnosci 4 GB dalej, sprawdzajac nazwe pliku.
+     */
     fun dataOffset(ch: FileChannel, e: Entry): Long {
-        val lh = le(PayloadParser.readAt(ch, e.lho, 30))
-        if (lh.getInt(0) != 0x04034b50) throw IllegalArgumentException("Uszkodzony naglowek ZIP (${e.name})")
-        return e.lho + 30 + (lh.getShort(26).toInt() and 0xFFFF) + (lh.getShort(28).toInt() and 0xFFFF)
+        val size = ch.size()
+        val want = e.name.toByteArray(Charsets.UTF_8)
+        for (k in 0..15) {
+            val lho = e.lho + k * (1L shl 32)
+            if (lho + 30 > size) break
+            val lh = le(PayloadParser.readAt(ch, lho, 30))
+            if (lh.getInt(0) != 0x04034b50) continue
+            val n = lh.getShort(26).toInt() and 0xFFFF
+            val x = lh.getShort(28).toInt() and 0xFFFF
+            if (k > 0 && (n != want.size || !PayloadParser.readAt(ch, lho + 30, n).contentEquals(want))) continue
+            return lho + 30 + n + x
+        }
+        throw IllegalArgumentException("Uszkodzony naglowek ZIP (${e.name})")
     }
+
+    /** Ostatni powod, dla ktorego nie znaleziono katalogu centralnego (do komunikatow). */
+    @Volatile var lastProblem: String? = null
+        private set
+
+    /** [shift] - dane doklejone przed ZIP (np. naglowek SFX): o tyle przesuniete sa wszystkie przesuniecia z katalogu. */
+    private class Cd(val off: Long, val size: Long, val zip64: Boolean, val shift: Long) {
+        /** ZIP > 4 GB bez ZIP64: przesuniecia i rozmiary w katalogu obciete do 32 bitow - poprawiane w [scan]. */
+        var wrapped = false
+        /** Katalog juz wczytany z konca pliku (bez ponownego odczytu - wazne dla [HttpChannel]). */
+        var bytes: ByteArray? = null
+    }
+
+    /** Wczytany koniec pliku: odczyty, ktore sie w nim mieszcza, ida z pamieci (HttpChannel - kazdy skok to nowe polaczenie). */
+    private class Tail(val ch: FileChannel, val start: Long, val b: ByteArray) {
+        fun has(pos: Long, len: Long) = pos >= start && pos + len <= start + b.size
+        fun get(pos: Long, len: Int): ByteArray =
+            if (has(pos, len.toLong())) b.copyOfRange((pos - start).toInt(), (pos - start).toInt() + len) else PayloadParser.readAt(ch, pos, len)
+    }
+
+    private fun u16(b: ByteBuffer, o: Int) = b.getShort(o).toInt() and 0xFFFF
+    private fun u32(b: ByteBuffer, o: Int) = b.getInt(o).toLong() and 0xFFFFFFFFL
+
+    /** Szuka wstecz od [from] (max [range] B) sygnatury [sig]; zwraca jej pozycje. */
+    private fun searchBack(t: Tail, from: Long, sig: Int, range: Int): Long? {
+        val start = maxOf(0L, from - range)
+        val len = (from - start).toInt()
+        if (len < 4) return null
+        val b = le(t.get(start, len))
+        for (i in len - 4 downTo 0) if (b.getInt(i) == sig) return start + i
+        return null
+    }
+
+    /** Katalog centralny wg rekordu EOCD w [pos]; kilka prob, gdy przesuniecie nie pasuje (ZIP64, obciete 32 bity, SFX). */
+    private fun parseEocd(t: Tail, pos: Long, size: Long): Cd? {
+        val e = le(t.get(pos, 22))
+        var disk = u16(e, 4).toLong(); var cdDisk = u16(e, 6).toLong()
+        var count = u16(e, 10).toLong(); var cdSize = u32(e, 12); var cdOff = u32(e, 16)
+        var end = pos
+        var zip64 = false
+        if (count == 0xFFFFL || cdSize == 0xFFFFFFFFL || cdOff == 0xFFFFFFFFL || disk == 0xFFFFL || cdDisk == 0xFFFFL) {
+            var z64: Long? = null
+            if (pos >= 20) {
+                val loc = le(t.get(pos - 20, 20))
+                if (loc.getInt(0) == 0x07064b50) z64 = loc.getLong(8)
+            }
+            if (z64 == null || z64 < 0 || z64 + 56 > size || le(t.get(z64, 4)).getInt(0) != 0x06064b50)
+                z64 = searchBack(t, pos, 0x06064b50, 1 shl 16)
+            if (z64 != null) {
+                val z = le(t.get(z64, 56))
+                disk = u32(z, 16); cdDisk = u32(z, 20); count = z.getLong(32); cdSize = z.getLong(40); cdOff = z.getLong(48)
+                end = z64; zip64 = true
+            } else if (disk == 0xFFFFL && cdDisk == 0xFFFFL) { disk = 0; cdDisk = 0 }
+        }
+        if (disk != 0L || cdDisk != 0L) {
+            lastProblem = pl.luki.frankenflasher.tr("archiwum wieloczesciowe (czesc ${disk + 1}) - potrzebne wszystkie czesci; polacz je albo rozpakuj na komputerze",
+                "multi-part archive (part ${disk + 1}) - all parts needed; join them or extract on a PC",
+                "многотомный архив (часть ${disk + 1}) - нужны все части")
+            return null
+        }
+        val cands = LinkedHashSet<Long>()
+        cands += cdOff
+        if (cdSize in 1..end) cands += end - cdSize
+        var k = cdOff + (1L shl 32)
+        while (k < size && cands.size < 20) { cands += k; k += 1L shl 32 }
+        for (c in cands) {
+            if (c < 0 || c + 46 > size) continue
+            if (le(t.get(c, 4)).getInt(0) != 0x02014b50) continue
+            val len = if (c < end) end - c else cdSize
+            if (len < 46 || len > (1L shl 30)) continue
+            val shift = if ((c - cdOff) % (1L shl 32) != 0L) c - cdOff else 0L
+            return Cd(c, len, zip64, shift).also {
+                it.wrapped = !zip64 && shift == 0L && c != cdOff
+                if (t.has(c, len)) it.bytes = t.get(c, len.toInt())
+            }
+        }
+        lastProblem = pl.luki.frankenflasher.tr("jest koniec ZIP (EOCD), ale katalog centralny nie pasuje (wpisow $count, przesuniecie $cdOff)",
+            "the ZIP end record (EOCD) is there but the central directory doesn't match (entries $count, offset $cdOff)",
+            "есть конец ZIP (EOCD), но центральный каталог не совпадает (записей $count, смещение $cdOff)")
+        return null
+    }
+
+    /** Katalog centralny: EOCD w ostatnich 64 KB, a gdy go nie ma (dane doklejone za ZIP) - dalej wstecz, do 16 MB. */
+    private fun locate(ch: FileChannel): Cd? {
+        val size = ch.size()
+        if (size < 22) {
+            lastProblem = pl.luki.frankenflasher.tr("rozmiar $size B - plik pusty albo niedostepny do odczytu losowego (skopiuj go do pamieci telefonu i wybierz stamtad)",
+                "size $size B - empty file or no random access (copy it to the phone storage and pick it there)",
+                "размер $size Б - пустой файл или нет произвольного доступа (скопируйте его в память телефона)")
+            return null
+        }
+        var window = minOf(size, 65_557L)
+        var done = size          // od tej pozycji w gore juz przeszukane
+        var problem: String? = null
+        while (true) {
+            val start = size - window
+            val t = Tail(ch, start, PayloadParser.readAt(ch, start, (minOf(done + 3, size) - start).toInt()))
+            val buf = t.b
+            // pierwsze okno: EOCD (22 B) musi sie zmiescic przed koncem pliku; kolejne - tylko pozycje ponizej juz przeszukanych
+            for (i in (if (done == size) buf.size - 22 else (done - start).toInt() - 1) downTo 0) {
+                if (buf[i] == 0x50.toByte() && buf[i + 1] == 0x4b.toByte() && buf[i + 2] == 0x05.toByte() && buf[i + 3] == 0x06.toByte()) {
+                    lastProblem = null
+                    parseEocd(t, start + i, size)?.let { return it }
+                    if (problem == null) problem = lastProblem   // najblizszy konca EOCD jest najpewniej prawdziwy
+                }
+            }
+            done = start
+            if (window >= size || window >= (16L shl 20)) break
+            window = minOf(size, if (window < (1L shl 20)) 1L shl 20 else 16L shl 20)
+        }
+        lastProblem = problem ?: (pl.luki.frankenflasher.tr("brak konca ZIP (EOCD) w ostatnich ${(minOf(size, 16L shl 20) + 1023) shr 10} KB - plik niepelny (przerwane pobieranie/kopiowanie?) albo to nie ZIP",
+            "no ZIP end record (EOCD) in the last ${(minOf(size, 16L shl 20) + 1023) shr 10} KB - incomplete file (interrupted download/copy?) or not a ZIP",
+            "нет конца ZIP (EOCD) в последних ${(minOf(size, 16L shl 20) + 1023) shr 10} КБ - файл неполный (прерванная загрузка/копирование?) или это не ZIP") + sizeHint(size))
+        return null
+    }
+
+    /** Podpowiedz z samego rozmiaru: obciecie FAT32 albo okragly rozmiar czesci archiwum dzielonego. */
+    private fun sizeHint(size: Long): String = when {
+        size == 0xFFFFFFFFL || size == 1L shl 32 -> pl.luki.frankenflasher.tr("; rozmiar = dokladnie 4 GB - obciety przy kopiowaniu przez FAT32 (karta SD/pendrive)?",
+            "; size = exactly 4 GB - cut when copied via FAT32 (SD card/USB stick)?", "; размер = ровно 4 ГБ - обрезан при копировании через FAT32?")
+        size % (1L shl 20) == 0L || size % 1_000_000L == 0L -> pl.luki.frankenflasher.tr("; rozmiar okragly (${size / 1_000_000} MB) - to wyglada na czesc archiwum dzielonego (.001/.z01/.part1), potrzebne wszystkie czesci",
+            "; round size (${size / 1_000_000} MB) - looks like one part of a split archive (.001/.z01/.part1), all parts needed",
+            "; круглый размер (${size / 1_000_000} МБ) - похоже на часть разделённого архива (.001/.z01/.part1)")
+        else -> ""
+    }
+
+    /** Opis pliku do komunikatu o bledzie: rozmiar, format z naglowka, pierwszy wpis, katalog centralny. */
+    fun describe(ch: FileChannel): String = try {
+        val size = ch.size()
+        val head = if (size >= 8) PayloadParser.readAt(ch, 0, 8) else ByteArray(0)
+        fun at(i: Int, v: Int) = head.size > i && (head[i].toInt() and 0xFF) == v
+        val fmt = when {
+            at(0, 0x50) && at(1, 0x4B) && at(2, 3) && at(3, 4) -> "ZIP"
+            at(0, 0x50) && at(1, 0x4B) && at(2, 7) && at(3, 8) -> pl.luki.frankenflasher.tr("ZIP dzielony (czesc 1)", "split ZIP (part 1)", "разделённый ZIP (часть 1)")
+            at(0, 0x37) && at(1, 0x7A) && at(2, 0xBC) && at(3, 0xAF) -> pl.luki.frankenflasher.tr("7z - to nie ZIP, mimo nazwy", "7z - not a ZIP despite the name", "7z - это не ZIP")
+            at(0, 0x52) && at(1, 0x61) && at(2, 0x72) && at(3, 0x21) -> pl.luki.frankenflasher.tr("RAR - to nie ZIP, mimo nazwy", "RAR - not a ZIP despite the name", "RAR - это не ZIP")
+            head.isEmpty() -> "-"
+            else -> pl.luki.frankenflasher.tr("nieznany naglowek ", "unknown header ", "неизвестный заголовок ") + head.joinToString(" ") { "%02X".format(it) }
+        }
+        val first = if (fmt == "ZIP" && size >= 30) {
+            val lh = le(PayloadParser.readAt(ch, 0, 30))
+            val n = minOf(lh.getShort(26).toInt() and 0xFFFF, 200)
+            ", " + pl.luki.frankenflasher.tr("pierwszy plik", "first file", "первый файл") + ": " + String(PayloadParser.readAt(ch, 30, n), Charsets.UTF_8)
+        } else ""
+        val cd = locate(ch)
+        val cdTxt = if (cd != null) ", " + pl.luki.frankenflasher.tr("katalog centralny", "central directory", "центральный каталог") +
+            " @${cd.off} (${cd.size} B${if (cd.zip64) ", ZIP64" else ""}${if (cd.shift != 0L) ", +${cd.shift} B" else ""})" else ", " + (lastProblem ?: "?")
+        "%d B (%.2f GB), %s%s%s".format(size, size / 1073741824.0, fmt, first, cdTxt)
+    } catch (e: Exception) { e.toString() }
 
     /** Strumien rozpakowanego wpisu (STORED albo DEFLATE) - czytany prosto z ZIP, bez plikow tymczasowych. */
     fun open(ch: FileChannel, e: Entry): InputStream {
@@ -216,39 +376,68 @@ object ZipLocator {
             else -> {
                 val m = mapOf(9 to "Deflate64", 12 to "BZip2", 14 to "LZMA", 93 to "Zstandard", 95 to "XZ", 98 to "PPMd")[e.method] ?: "#${e.method}"
                 throw java.io.IOException(pl.luki.frankenflasher.tr(
-                    "${e.name}: kompresja $m (np. z 7-Zip) - nieobslugiwana. Spakuj ponownie zwyklym ZIP (Deflate) albo rozpakuj i uzyj Narzedzia -> Pakiet serwisowy",
-                    "${e.name}: $m compression (e.g. from 7-Zip) - not supported. Re-pack as a plain ZIP (Deflate) or extract it and use Tools -> Service package",
-                    "${e.name}: сжатие $m (напр. из 7-Zip) - не поддерживается. Перепакуйте обычным ZIP (Deflate) или распакуйте и используйте Инструменты -> Сервисный пакет"))
+                    "${e.name}: kompresja $m (np. z 7-Zip) - nieobslugiwana. Spakuj ponownie zwyklym ZIP (Deflate) albo rozpakuj (np. ZArchiver) i uzyj Narzedzia -> Pakiet EDL - rozpakowany folder",
+                    "${e.name}: $m compression (e.g. from 7-Zip) - not supported. Re-pack as a plain ZIP (Deflate) or extract it (e.g. ZArchiver) and use Tools -> EDL package - extracted folder",
+                    "${e.name}: сжатие $m (напр. из 7-Zip) - не поддерживается. Перепакуйте обычным ZIP (Deflate) или распакуйте (напр. ZArchiver) и используйте Инструменты -> Пакет EDL - распакованная папка"))
             }
         }
     }
 
     /** Przechodzi katalog centralny; visit zwraca true, aby zakonczyc. */
     private fun scan(ch: FileChannel, visit: (Entry) -> Boolean) {
-        val size = ch.size()
-        val tailLen = minOf(size, 65_557L).toInt()
-        val tail = PayloadParser.readAt(ch, size - tailLen, tailLen)
-        var e = -1
-        for (i in tailLen - 22 downTo 0) {
-            if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4b.toByte() && tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()) { e = i; break }
+        val loc = locate(ch) ?: return
+        if (loc.wrapped) {
+            val all = ArrayList<Entry>()
+            scanCd(ch, loc) { all += it; false }
+            for (e in unwrap(ch, all, loc.off)) if (visit(e)) return
+            return
         }
-        if (e < 0) return
-        val eb = le(tail)
-        var entries = (eb.getShort(e + 10).toInt() and 0xFFFF).toLong()
-        var cdSize = eb.getInt(e + 12).toLong() and 0xFFFFFFFFL
-        var cdOff = eb.getInt(e + 16).toLong() and 0xFFFFFFFFL
-        if (cdOff == 0xFFFFFFFFL || cdSize == 0xFFFFFFFFL || entries == 0xFFFFL) {
-            val locPos = size - tailLen + e - 20
-            val loc = le(PayloadParser.readAt(ch, locPos, 20))
-            if (loc.getInt(0) == 0x07064b50) {
-                val z = le(PayloadParser.readAt(ch, loc.getLong(8), 56))
-                if (z.getInt(0) == 0x06064b50) { entries = z.getLong(32); cdSize = z.getLong(40); cdOff = z.getLong(48) }
+        scanCd(ch, loc, visit)
+    }
+
+    /**
+     * ZIP > 4 GB zapisany bez ZIP64: przesuniecia i rozmiary w katalogu sa modulo 4 GB. Prawdziwe przesuniecie to
+     * najmniejsze takie samo modulo 4 GB nie mniejsze niz koniec poprzedniego wpisu (z naglowkiem lokalnym o tej nazwie),
+     * a rozmiar spakowany - najwiekszy mieszczacy sie do poczatku nastepnego wpisu.
+     */
+    private fun unwrap(ch: FileChannel, es: List<Entry>, cdStart: Long): List<Entry> {
+        val g = 1L shl 32
+        val lhos = LongArray(es.size)
+        val datas = LongArray(es.size)
+        var prev = 0L
+        for ((i, e) in es.withIndex()) {
+            val want = e.name.toByteArray(Charsets.UTF_8)
+            var p = e.lho + ((maxOf(0L, prev - e.lho) + g - 1) / g) * g
+            var found = -1L
+            while (p + 30 <= cdStart) {
+                val lh = le(PayloadParser.readAt(ch, p, 30))
+                val n = lh.getShort(26).toInt() and 0xFFFF
+                if (lh.getInt(0) == 0x04034b50 && n == want.size && PayloadParser.readAt(ch, p + 30, n).contentEquals(want)) {
+                    found = p; datas[i] = p + 30 + n + (lh.getShort(28).toInt() and 0xFFFF); break
+                }
+                p += g
             }
+            if (found < 0) return es              // uklad nie pasuje - zostaw jak w katalogu (dataOffset sprobuje sam)
+            lhos[i] = found
+            prev = datas[i]
         }
-        val cd = le(PayloadParser.readAt(ch, cdOff, cdSize.toInt()))
+        return es.mapIndexed { i, e ->
+            val room = (if (i + 1 < es.size) lhos[i + 1] else cdStart) - datas[i]
+            var comp = e.comp
+            while (comp + g <= room) comp += g
+            val uncomp = if (e.method == 0) comp else {
+                var u = e.uncomp
+                while (u + g <= comp - comp / 1000 - 4096) u += g
+                u
+            }
+            Entry(e.name, e.method, e.flags, comp, uncomp, lhos[i])
+        }
+    }
+
+    private fun scanCd(ch: FileChannel, loc: Cd, visit: (Entry) -> Boolean) {
+        val cd = le(loc.bytes ?: PayloadParser.readAt(ch, loc.off, loc.size.toInt()))
         var p = 0
-        for (k in 0 until entries) {
-            if (p + 46 > cd.capacity() || cd.getInt(p) != 0x02014b50) break
+        while (p + 46 <= cd.capacity() && cd.getInt(p) == 0x02014b50) {
             val flags = cd.getShort(p + 8).toInt() and 0xFFFF
             val method = cd.getShort(p + 10).toInt() and 0xFFFF
             var comp = cd.getInt(p + 20).toLong() and 0xFFFFFFFFL
@@ -257,6 +446,7 @@ object ZipLocator {
             val extraLen = cd.getShort(p + 30).toInt() and 0xFFFF
             val commLen = cd.getShort(p + 32).toInt() and 0xFFFF
             var lho = cd.getInt(p + 42).toLong() and 0xFFFFFFFFL
+            if (p + 46 + nameLen + extraLen + commLen > cd.capacity()) break
             // bit 11 = nazwa w UTF-8; bez niego CP437 (nazwy ASCII z pakietow OPLUS czytaja sie tak samo)
             val name = String(cd.array(), p + 46, nameLen, Charsets.UTF_8)
             var x = p + 46 + nameLen
@@ -272,7 +462,7 @@ object ZipLocator {
                 }
                 x += 4 + sz
             }
-            if (visit(Entry(name, method, flags, comp, uncomp, lho))) return
+            if (visit(Entry(name, method, flags, comp, uncomp, lho + loc.shift))) return
             p += 46 + nameLen + extraLen + commLen
         }
     }

@@ -26,7 +26,8 @@ internal fun noPayloadError(ch: FileChannel): Exception {
             "В ZIP зашифрованный пакет .ofp/.ops - Franken читает распакованные пакеты EDL (IMAGES/ + META/). " +
                 "Расшифруйте OFP на ПК (напр. OPlus EDL Tool или oppo_decrypt) и выберите ZIP или папку с IMAGES и META"))
         else -> IllegalArgumentException(tr("W ZIP nie ma payload.bin", "No payload.bin in the ZIP", "В ZIP нет payload.bin") +
-            (if (es.isNotEmpty()) " (" + es.take(6).joinToString { it.name } + (if (es.size > 6) ", ...)" else ")") else ""))
+            (if (es.isNotEmpty()) " (" + es.take(6).joinToString { it.name } + (if (es.size > 6) ", ...)" else ")")
+            else tr(" - nie da sie odczytac spisu plikow ZIP: ", " - cannot read the ZIP file list: ", " - не удаётся прочитать список файлов ZIP: ") + ZipLocator.describe(ch)))
     }
 }
 
