@@ -862,7 +862,9 @@ class MainActivity : Activity() {
             var dir: File? = null
             try {
                 val ex = OtaExtractor(this, ::log, ::setProgress)
-                val name = ex.versionName(inUri, otaName)
+                // niedokonczone pobieranie pakietu EDL (.zip.part + mapa) - rozpakowanie tego, co cale
+                val partial = otaName.endsWith(".zip.part", true)
+                val name = ex.versionName(inUri, otaName.removeSuffix(".part"))
                 val role = if (base) "Baza" else "Dawca"
                 val d = File(File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/$role"), name)
                 if (isExtracted(d) && File(d, "extract_ok.txt").takeIf { it.isFile }?.readText()?.trim().let { it == null || it == otaName }) {
@@ -873,7 +875,20 @@ class MainActivity : Activity() {
                     log(tr("Rozpakowywanie $otaName -> FrankenFlasher/$role/$name (wolne ${free / (1 shl 30)} GB)", "Extracting $otaName -> FrankenFlasher/$role/$name (free ${free / (1 shl 30)} GB)", "Распаковка $otaName -> FrankenFlasher/$role/$name (свободно ${free / (1 shl 30)} ГБ)"))
                     setStep(tr("Rozpakowywanie ($role)...", "Extracting ($role)...", "Распаковка ($role)..."))
                     val t0 = System.currentTimeMillis()
-                    if (otaName.endsWith(".zip", true) && isEdlZip(inUri)) extractEdl(inUri, d, base)
+                    if (partial) {
+                        val f = inUri.path?.let { File(it) }?.takeIf { it.isFile }
+                            ?: throw java.io.IOException(tr("Niepelny plik: brak dostepu do ${otaName}", "Incomplete file: cannot access $otaName", "Неполный файл: нет доступа к $otaName"))
+                        val miss = pl.luki.frankenflasher.ota.FastDownload.missingChunks(f, f.length()) ?: emptyList()
+                        val dmg = pl.luki.frankenflasher.ota.PartialZip.damaged(f, miss)
+                            ?: throw java.io.IOException(tr("Niepelny plik: spis ZIP lezy w brakujacym kawalku - dokoncz pobieranie", "Incomplete file: the ZIP directory is in a missing chunk - finish the download", "Неполный файл: каталог ZIP в недостающей части - докачайте"))
+                        if (!isEdlZip(inUri)) throw java.io.IOException(tr("Niepelny plik da sie rozpakowac tylko jako pakiet EDL (IMAGES/ + META/) - OTA trzeba pobrac do konca",
+                            "Only an EDL package (IMAGES/ + META/) can be extracted from an incomplete file - an OTA must be fully downloaded",
+                            "Из неполного файла можно распаковать только пакет EDL - OTA нужно скачать полностью"))
+                        log(tr("Niepelne pobieranie: brakuje ${miss.size} kawalkow - pomijam ${dmg.size} plikow, ktore w nich leza",
+                            "Incomplete download: ${miss.size} chunks missing - skipping ${dmg.size} files inside them",
+                            "Неполная загрузка: не хватает ${miss.size} частей - пропускаю файлов: ${dmg.size}"))
+                        extractEdl(inUri, d, base, dmg.map { it.name.replace('\\', '/') }.toSet())
+                    } else if (otaName.endsWith(".zip", true) && isEdlZip(inUri)) extractEdl(inUri, d, base)
                     else ex.extractToDir(inUri, otaName, d)
                     log(tr("Gotowe w ${(System.currentTimeMillis() - t0) / 1000} s", "Done in ${(System.currentTimeMillis() - t0) / 1000} s", "Готово за ${(System.currentTimeMillis() - t0) / 1000} с"))
                 }
@@ -928,7 +943,7 @@ class MainActivity : Activity() {
     }
 
     /** Pakiet EDL OPLUS w ZIP -> FrankenFlasher/Baza|Dawca/<nazwa> w ukladzie Frankena (bez rozpakowywania ZIP na dysk). */
-    private fun extractEdl(inUri: Uri, d: File, base: Boolean) {
+    private fun extractEdl(inUri: Uri, d: File, base: Boolean, damaged: Set<String> = emptySet()) {
         val pfd = contentResolver.openFileDescriptor(inUri, "r") ?: throw java.io.IOException(tr("Nie mozna otworzyc $otaName", "Cannot open $otaName", "Не удаётся открыть $otaName"))
         pl.luki.frankenflasher.franken.ZipSource.open(pfd, otaName).use { src ->
             log(tr("Pakiet EDL OPLUS w ZIP (bez payload.bin): partycje fizyczne z rawprogram*.xml, logiczne z META/super_def" +
@@ -937,12 +952,12 @@ class MainActivity : Activity() {
                     (if (src.prefix.isNotEmpty()) ", folder ${src.prefix.trimEnd('/')}" else ""),
                 "Пакет EDL OPLUS в ZIP (без payload.bin): физические разделы из rawprogram*.xml, логические из META/super_def" +
                     (if (src.prefix.isNotEmpty()) ", папка ${src.prefix.trimEnd('/')}" else "")))
-            convertEdl(src, d, base, otaName)
+            convertEdl(src, d, base, otaName, damaged.map { it.removePrefix(src.prefix) }.toSet())
         }
     }
 
     /** Wspolna czesc: pakiet EDL (ZIP albo folder) -> folder bazy/dawcy; [name] - nazwa zrodla (model telefonu, extract_ok.txt). */
-    private fun convertEdl(src: pl.luki.frankenflasher.franken.PkgSource, d: File, base: Boolean, name: String) {
+    private fun convertEdl(src: pl.luki.frankenflasher.franken.PkgSource, d: File, base: Boolean, name: String, skip: Set<String> = emptySet()) {
         val model = Regex("^([A-Za-z]{2,5}\\d{3,5})").find(name)?.value
         val ref = if (base) baseCandidates(d, model).firstOrNull() else null
         val ota = if (base) otaPartitionNames(d, model) else null
@@ -956,7 +971,7 @@ class MainActivity : Activity() {
         }
         pl.luki.frankenflasher.franken.ServicePackage(::log, ::setStep) { a, t -> setProgress(a, t) }.convert(src, d.parentFile ?: d, ref,
             pl.luki.frankenflasher.franken.ServicePackage.Options(outDir = d, checkArb = base, asBase = base, otaNames = ota?.second,
-                marker = name, kind = tr("Pakiet EDL", "EDL package", "Пакет EDL")))
+                marker = name, kind = tr("Pakiet EDL", "EDL package", "Пакет EDL"), skip = skip))
     }
 
     /** Rozpakowany pakiet EDL (folder z IMAGES/META, np. po ZArchiverze) -> FrankenFlasher/Baza/<wersja>, ustawiony jako baza. */
@@ -1343,8 +1358,35 @@ class MainActivity : Activity() {
                     "Download ERROR: ${e.message ?: e} - Download resumes where it stopped (after a URL error: Search first)",
                     "ОШИБКА загрузки: ${e.message ?: e} - «Скачать» продолжит с места остановки (после ошибки URL: сначала «Искать»)"))
                 setStep(tr("BLAD pobierania", "Download ERROR", "ОШИБКА загрузки"))
+                try { offerPartial(out, pkg.size) } catch (_: Exception) {}
             } finally { busy = false; setProgress(0, 0) }
         }
+    }
+
+    /**
+     * Pobieranie stanelo z kilkoma brakujacymi kawalkami: w ktorych plikach ZIP leza; pakiet EDL - ustawia niepelny
+     * plik do rozpakowania (Rozpakuj jako BAZA/DAWCA wezmie wszystko, co cale).
+     */
+    private fun offerPartial(out: File, size: Long) {
+        val part = File(out.path + ".part")
+        val miss = pl.luki.frankenflasher.ota.FastDownload.missingChunks(part, size) ?: return
+        if (miss.isEmpty() || miss.size > 32) return
+        val dmg = pl.luki.frankenflasher.ota.PartialZip.damaged(part, miss) ?: return
+        val edl = try {
+            java.nio.channels.FileChannel.open(part.toPath()).use { ch ->
+                pl.luki.frankenflasher.franken.ZipSource.kind(pl.luki.frankenflasher.ota.ZipLocator.entries(ch)) == "edl"
+            }
+        } catch (_: Exception) { false }
+        log(tr("Brakujace kawalki (${miss.joinToString { "#$it" }}) leza w plikach: ", "The missing chunks (${miss.joinToString { "#$it" }}) are inside: ",
+            "Недостающие части (${miss.joinToString { "#$it" }}) находятся в файлах: ") +
+            dmg.joinToString { "${it.name.substringAfterLast('/')} (${it.uncomp shr 20} MB)" })
+        if (!edl) return
+        otaUri = Uri.fromFile(part); otaName = part.name
+        prefs.edit().putString("otaUri", otaUri.toString()).putString("otaName", otaName).apply()
+        updateOtaView()
+        log(tr("Ustawiono niepelny plik: Rozpakuj jako BAZA albo DAWCA wezmie wszystko, co cale (sprawdzane sumami MD5), bez tych ${dmg.size} plikow. Pobierz i tak dokonczy plik, gdy serwer zacznie oddawac brakujace kawalki",
+            "Incomplete file set: Extract as BASE or DONOR takes everything complete (MD5-checked), without those ${dmg.size} files. Download still finishes the file once the server serves the missing chunks",
+            "Выбран неполный файл: «Распаковать как БАЗУ/ДОНОРА» возьмёт всё целое (проверка MD5), без этих файлов (${dmg.size}). «Скачать» докачает файл, когда сервер начнёт отдавать недостающие части"))
     }
 
     private fun verifyOta() {

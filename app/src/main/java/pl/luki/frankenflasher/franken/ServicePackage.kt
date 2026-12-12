@@ -45,6 +45,8 @@ class ServicePackage(
         val otaNames: Set<String>? = null,
         val marker: String? = null,
         val kind: String? = null,
+        /** Pliki pakietu do pominiecia (niedokonczone pobieranie - leza w brakujacych kawalkach). */
+        val skip: Set<String> = emptySet(),
     )
 
     companion object {
@@ -112,6 +114,15 @@ class ServicePackage(
         if (!looksLike(src)) throw IOException(tr("To nie jest pakiet EDL OPLUS (brak IMAGES/rawprogram*.xml i META)",
             "Not an OPLUS EDL package (no IMAGES/rawprogram*.xml and META)", "Это не пакет EDL OPLUS (нет IMAGES/rawprogram*.xml и META)"))
         val files = src.files()
+        val skipLc = o.skip.map { it.replace('\\', '/').lowercase() }.toSet()
+        fun skipped(p: String) = p.replace('\\', '/').lowercase() in skipLc
+        // metadane pakietu musza byc cale - bez nich nie wiadomo, co gdzie wgrac
+        (listOf("version_info.txt", "all_files_checksum.txt") + files.filter { RAWPROG.matches(it) || it.startsWith("META/", true) })
+            .firstOrNull { skipped(it) }?.let {
+                throw IOException(tr("$it lezy w brakujacym kawalku pobierania - bez niego nie da sie rozpakowac; dokoncz pobieranie (nowy link albo inne zrodlo)",
+                    "$it is in a missing download chunk - can't extract without it; finish the download (new link or another source)",
+                    "$it находится в недостающей части загрузки - без него распаковать нельзя; докачайте файл"))
+            }
         // --- wersja i nv_id ---
         val vi = if (src.has("version_info.txt")) src.text("version_info.txt") else null
         fun viField(k: String) = vi?.let { Regex("\"$k\"\\s*:\\s*\"([^\"]*)\"").find(it)?.groupValues?.get(1) }
@@ -155,6 +166,8 @@ class ServicePackage(
             else log(tr("  super: $name - brak pliku $path", "  super: $name - missing $path", "  super: $name - нет файла $path"))
         }
         if (logical.isEmpty()) throw IOException(tr("$defName: brak partycji z plikami", "$defName: no partitions with files", "$defName: нет разделов с файлами"))
+        val lost = ArrayList<String>()
+        for (n in logical.filterValues { skipped(it) }.keys.toList()) { logical.remove(n); lost += n }
         log(tr("  super: $defName - ${logical.size} partycji: ${logical.keys.joinToString()}",
             "  super: $defName - ${logical.size} partitions: ${logical.keys.joinToString()}",
             "  super: $defName - ${logical.size} разделов: ${logical.keys.joinToString()}"))
@@ -177,6 +190,10 @@ class ServicePackage(
             }
         }
         if (phys.isEmpty()) throw IOException(tr("rawprogram*.xml: brak partycji z plikami", "rawprogram*.xml: no partitions with files", "rawprogram*.xml: нет разделов с файлами"))
+        for (n in phys.filterValues { skipped(it) }.keys.toList()) { phys.remove(n); lost += n }
+        if (lost.isNotEmpty()) log(tr("  NIEPELNE POBIERANIE - pominiete (ich pliki leza w brakujacych kawalkach): ${lost.joinToString()}. Reszta cala, sprawdzana sumami MD5",
+            "  INCOMPLETE DOWNLOAD - skipped (their files are in missing chunks): ${lost.joinToString()}. The rest is complete, MD5-checked",
+            "  НЕПОЛНАЯ ЗАГРУЗКА - пропущены (их файлы в недостающих частях): ${lost.joinToString()}. Остальное целое, проверяется MD5"))
         if (never.isNotEmpty()) log(tr("  pominiete zawsze (dane tego telefonu): ${never.joinToString()}", "  always skipped (this phone's data): ${never.joinToString()}",
             "  всегда пропущены (данные этого телефона): ${never.joinToString()}"))
         // --- jako baza: tylko to, co wgrywa pelne OTA ---
@@ -299,7 +316,10 @@ class ServicePackage(
         // --- pliki pomocnicze ---
         src.open(defPath).use { i -> File(out, "super_def.json").outputStream().use { i.copyTo(it) } }
         File(out, "franken_service.txt").writeText("source=${src.label}\nversion=$version\nnv=${nv ?: ""}\nsuper_def=$defName\n" +
-            "arb_base_xbl_config=${baseXblArb ?: ""}\narb_skipped=${arbSkip.keys.joinToString(",")}\nedl_only=${edlOnly.joinToString(",")}\n")
+            "arb_base_xbl_config=${baseXblArb ?: ""}\narb_skipped=${arbSkip.keys.joinToString(",")}\nedl_only=${edlOnly.joinToString(",")}\n" +
+            "incomplete=${lost.joinToString(",")}\n")
+        if (lost.isNotEmpty()) File(out, "_NIEPELNE.txt").writeText(tr("Niedokonczone pobieranie pakietu - brak partycji: ", "Incomplete package download - missing partitions: ",
+            "Неполная загрузка пакета - нет разделов: ") + lost.joinToString(", ") + "\n")
         o.marker?.let { File(out, "extract_ok.txt").writeText("$it\n") }
         val counts = out.listFiles { f -> f.isDirectory }.orEmpty().sortedBy { it.name }.flatMap { d ->
             if (d.name.startsWith("_")) d.listFiles { f -> f.isDirectory }.orEmpty().map { "${d.name}/${it.name}" to (it.listFiles()?.size ?: 0) }

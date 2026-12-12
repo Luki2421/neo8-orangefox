@@ -60,6 +60,14 @@ object FastDownload {
         return readMap(map).sumOf { i -> minOf(CHUNK, total - i * CHUNK).coerceAtLeast(0) }
     }
 
+    /** Brakujace kawalki niedokonczonego pobierania [part] (wg mapy) albo null, gdy mapy nie ma. */
+    fun missingChunks(part: File, size: Long): List<Int>? {
+        val map = mapFile(part)
+        if (!map.isFile || size <= 0) return null
+        val have = readMap(map)
+        return (0 until ((size + CHUNK - 1) / CHUNK).toInt()).filter { it !in have }
+    }
+
     private fun readMap(map: File): Set<Int> =
         try { map.readLines().mapNotNull { it.trim().toIntOrNull() }.toSet() } catch (_: Exception) { emptySet() }
 
@@ -206,15 +214,19 @@ object FastDownload {
             if (e is Stuck) {
                 val left = (0 until n).count { it !in readMap(map) }
                 val mb = (0 until n).filter { it !in readMap(map) }.sumOf { minOf(CHUNK, size - it * CHUNK) } shr 20
-                throw IOException(tr("serwer nie oddaje $left z $n kawalkow ($mb MB): ${e.why}${link.expiredNote()}. " +
-                        "Ten link nie daje juz dostepu do tych czesci pliku (najpewniej wygasl - reszta szla z pamieci podrecznej serwera). " +
-                        "Wczytaj NOWY link do tego samego pliku i nacisnij Pobierz - dociagnie tylko brakujace kawalki. Nie usuwaj niedokonczonego pobierania",
-                    "the server won't serve $left of $n chunks ($mb MB): ${e.why}${link.expiredNote()}. " +
-                        "This link no longer gives access to those parts (most likely expired - the rest came from the server cache). " +
-                        "Load a NEW link to the same file and tap Download - it fetches only the missing chunks. Don't delete the unfinished download",
-                    "сервер не отдаёт $left из $n частей ($mb МБ): ${e.why}${link.expiredNote()}. " +
-                        "Эта ссылка больше не даёт доступа к этим частям (скорее всего истекла - остальное шло из кэша сервера). " +
-                        "Загрузите НОВУЮ ссылку на тот же файл и нажмите «Скачать» - докачаются только недостающие части. Не удаляйте незавершённую загрузку"))
+                val exp = link.expiredNote().isNotEmpty()
+                throw IOException(tr("serwer nie oddaje $left z $n kawalkow ($mb MB): ${e.why}${link.expiredNote()}. Za kazdym razem odmawia tych samych czesci pliku, wiec ponawianie nic nie da. " +
+                        (if (exp) "Wczytaj NOWY link do tego samego pliku i nacisnij Pobierz - dociagnie tylko brakujace kawalki. "
+                        else "Sprobuj pozniej albo z innego zrodla tego samego pliku - Pobierz dociagnie tylko brakujace kawalki. ") +
+                        "Nie usuwaj niedokonczonego pobierania",
+                    "the server won't serve $left of $n chunks ($mb MB): ${e.why}${link.expiredNote()}. It refuses the same parts of the file every time, so retrying won't help. " +
+                        (if (exp) "Load a NEW link to the same file and tap Download - it fetches only the missing chunks. "
+                        else "Try later or another source of the same file - Download fetches only the missing chunks. ") +
+                        "Don't delete the unfinished download",
+                    "сервер не отдаёт $left из $n частей ($mb МБ): ${e.why}${link.expiredNote()}. Он каждый раз отказывает в одних и тех же частях файла, повторы не помогут. " +
+                        (if (exp) "Загрузите НОВУЮ ссылку на тот же файл и нажмите «Скачать» - докачаются только недостающие части. "
+                        else "Попробуйте позже или другой источник того же файла - «Скачать» докачает только недостающие части. ") +
+                        "Не удаляйте незавершённую загрузку"))
             }
             throw e
         }
