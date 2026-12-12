@@ -15,6 +15,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 
 import reboot_safety as rs
@@ -45,13 +46,13 @@ def expect_error(callable_, text):
     raise AssertionError('expected ValueError: ' + text)
 
 
-def stand_ins(directory, pgrep_target):
+def stand_ins(directory, pgrep_target, pattern='wpa_supplicant'):
     """Host doubles for toybox pgrep/tac/ifconfig and the Android commands."""
     calls = directory / 'calls'
     tools = {
         'toybox': '#!/bin/sh\necho "toybox $*" >> "%s"\ncase "$1" in\n'
-                  '  pgrep) [ "$3" = wpa_supplicant ] && echo %s ;;\n'
-                  '  tac) shift; tac "$@" ;;\nesac\nexit 0\n' % (calls, pgrep_target),
+                  '  pgrep) [ "$3" = %s ] && echo %s ;;\n'
+                  '  tac) shift; tac "$@" ;;\nesac\nexit 0\n' % (calls, pattern, pgrep_target),
         'setprop': '#!/bin/sh\necho "setprop $*" >> "%s"\n' % calls,
         'getprop': '#!/bin/sh\necho running\n',
     }
@@ -73,7 +74,8 @@ def run_hook():
             env = dict(os.environ, NEO8_BEFORE_REBOOT_PATH='%s:/usr/bin:/bin' % tmp,
                        NEO8_BEFORE_REBOOT_TOYBOX=str(tmp / 'toybox'),
                        NEO8_BEFORE_REBOOT_LOG=str(tmp / 'hook.log'),
-                       NEO8_BEFORE_REBOOT_MEDIA=str(tmp / 'media'))
+                       NEO8_BEFORE_REBOOT_MEDIA=str(tmp / 'media'),
+                       NEO8_BEFORE_REBOOT_NET=str(tmp / 'media'))
             start = time.monotonic()
             subprocess.run(['sh', str(HERE / 'reboot/beforereboot.sh')], env=env,
                            check=True, timeout=30, stdout=subprocess.DEVNULL)
@@ -94,6 +96,72 @@ def run_hook():
         subprocess.run(['sh', str(HERE / 'reboot/beforereboot.sh')], env=env, check=True, timeout=30)
         assert (tmp / 'media/AERA/logs/neo8-before-reboot.prev.log').read_text() == log
     return round(elapsed, 1)
+
+
+def unused_pid():
+    pid = 4190000
+    while Path('/proc/%d' % pid).exists():
+        pid += 1
+    return pid
+
+
+def fake_task(proc, pid, wchan):
+    """A /proc entry of a task blocked in a driver call (state D)."""
+    task = proc / str(pid)
+    task.mkdir(parents=True)
+    (task / 'stat').write_text('%d (binder:%d_2) D 1 1 1 0 -1 4194560\n' % (pid, pid))
+    (task / 'comm').write_text('binder:%d_2\n' % pid)
+    (task / 'wchan').write_text(wchan)
+    (task / 'stack').write_text('[<0>] %s+0x304/0xbcc [qca_cld3_wcn7750]\n[<0>] vfs_write+0x1a4/0x45c\n' % wchan)
+    return task
+
+
+def run_hook_wlan_start():
+    """The vendor Wi-Fi HAL stuck in the WLAN driver start (device log 12.12):
+    the hook waits for the driver call, then for wlan0, and takes wlan0 down;
+    a call that never returns is reported after the (shortened) deadline."""
+    timings = {}
+    for case in ('released', 'blocked'):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            pid = unused_pid()
+            task = fake_task(tmp / 'proc', pid, 'wlan_hdd_state_ctrl_param_write')
+            calls = stand_ins(tmp, pid, 'android.hardware.wifi-service')
+            (tmp / 'net').mkdir()
+            env = dict(os.environ, NEO8_BEFORE_REBOOT_PATH='%s:/usr/bin:/bin' % tmp,
+                       NEO8_BEFORE_REBOOT_TOYBOX=str(tmp / 'toybox'),
+                       NEO8_BEFORE_REBOOT_LOG=str(tmp / 'hook.log'),
+                       NEO8_BEFORE_REBOOT_MEDIA=str(tmp / 'none'),
+                       NEO8_BEFORE_REBOOT_PROC=str(tmp / 'proc'),
+                       NEO8_BEFORE_REBOOT_NET=str(tmp / 'net'),
+                       NEO8_BEFORE_REBOOT_WLAN_WAIT='250' if case == 'released' else '30',
+                       NEO8_BEFORE_REBOOT_WLAN_SETTLE='30')
+            timers = []
+            if case == 'released':
+                timers = [threading.Timer(3.0, shutil.rmtree, [task]),
+                          threading.Timer(3.6, (tmp / 'net' / 'wlan0').mkdir)]
+            start = time.monotonic()
+            for timer in timers:
+                timer.start()
+            subprocess.run(['sh', str(HERE / 'reboot/beforereboot.sh')], env=env, check=True, timeout=60)
+            elapsed = time.monotonic() - start
+            for timer in timers:
+                timer.join()
+            log = (tmp / 'hook.log').read_text()
+            assert 'Wi-Fi: SIGKILL %d' % pid in log, log
+            assert 'WLAN driver start in progress (pid %d)' % pid in log, log
+            assert 'wchan wlan_hdd_state_ctrl_param_write' in log and '[qca_cld3_wcn7750]' in log, log
+            if case == 'released':
+                assert 'WLAN driver call returned after' in log, log
+                assert 'WLAN driver start finished (wlan0 after' in log, log
+                assert 'toybox ifconfig wlan0 down' in calls.read_text()
+                assert 3.5 < elapsed < 9, elapsed
+            else:
+                assert 'Still blocked in the kernel after' in log and 'returned' not in log, log
+                assert 4 < elapsed < 10, elapsed
+            assert log.rstrip().endswith('Neo8 before-reboot: done'), log
+            timings[case] = round(elapsed, 1)
+    return timings
 
 
 def run_order():
@@ -222,9 +290,11 @@ def main():
         print('patch 0012 source checks passed')
     if not args.device and not args.recovery_root:
         elapsed = run_hook()
+        wlan = run_hook_wlan_start()
         run_order()
         synthetic_tree()
-        print('reboot safety checks passed (hook finished in %s s with a stubborn task)' % elapsed)
+        print('reboot safety checks passed (hook: %s s with a stubborn task; WLAN driver start: %s)'
+              % (elapsed, wlan))
 
 
 if __name__ == '__main__':

@@ -547,6 +547,18 @@ ostatnim obrazem, martwy dotyk, pomaga tylko przytrzymanie przycisków. Zmiany:
   może utknąć w jądrze, działa w tle z limitem czasu (razem maks. ok. 10 s). Zadania,
   które przeżyją SIGKILL, trafiają do logu ze stanem, `wchan` i stosem jądra. Log:
   `AERA/logs/neo8-before-reboot.log` (poprzedni: `.prev.log`).
+- **Restart w trakcie startu sterownika Wi-Fi** (log z telefonu 12.12). Po odszyfrowaniu
+  Wi-Fi startuje w tle; pierwsza próba (ok. 30 s) czeka ok. 20 s w sterowniku na adres
+  MAC z modemu (usługa DMS, w recovery jej nie ma: `DMS QMI connection not established`),
+  kończy się `Driver Loading Timed-out`, a sterownik dochodzi do końca w tle; druga próba
+  (ok. 60 s) działa. HAL Wi-Fi siedzi wtedy w stanie D w
+  `wlan_hdd_state_ctrl_param_write`. Hook rozpoznaje taki proces (stan D, `wchan` lub stos
+  z qca_cld3/icnss/cnss) i zamiast 2 s czeka na niego do 25 s, potem do 8 s na `wlan0`
+  (koniec startu sterownika) i wyłącza `wlan0`, żeby wyłączanie jądra nie trafiło na
+  sterownik w połowie startu. Restart w tym oknie (ok. 30–55 s po wejściu do recovery)
+  trwa wtedy do ok. 45 s. Komunikaty AERA `cannot enable MAC file … WCNSS_qcom_cfg.ini`
+  nie mają tu znaczenia: sterownik czyta `/mnt/vendor/persist/wlan/WCNSS_qcom_cfg.ini`,
+  a na DMS czeka w icnss2, zanim w ogóle wczyta konfigurację.
 - **Kolejny start HAL-i szyfrowania**, adaptacja `vendor.crypto-hal-delay` z lafa.
   `zz-neo8-crypto-order.rc` (generowany z ostatecznych definicji, dodaje tylko
   `disabled` i `override`) zabiera NFC, Secure Element i Weaver z `class hal`;

@@ -40,8 +40,8 @@ def script_files():
     files = {path: (HERE / name).read_bytes() for path, name in SCRIPTS.items()}
     hook = files[BEFORE_REBOOT].decode()
     for needle in ('exec >>"$LOG" 2>&1 </dev/null', 'setprop ctl.stop wpa_supplicant',
-                   'kill -KILL', 'bounded 15 sync', 'exit 0', '/proc/$pid/stack',
-                   'AERA/logs/neo8-before-reboot.log'):
+                   'kill -KILL', 'bounded 15 sync', 'exit 0', '$PROC/$pid/stack',
+                   'AERA/logs/neo8-before-reboot.log', 'in_wlan_driver', 'WLAN_WAIT:-250'):
         if needle not in hook:
             raise ValueError('Before-reboot hook lacks ' + needle)
     # The hook must never trigger a reboot itself, delete files, or wait for

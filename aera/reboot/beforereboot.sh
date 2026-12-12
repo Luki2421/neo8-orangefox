@@ -6,20 +6,27 @@
 # start, a playing audio DSP session or a GPU client of the browser.
 #
 # Nothing here may block the reboot: anything that can sleep in the kernel runs
-# in the background with a deadline, and every loop is bounded (worst case about
-# 10 s). The script always exits 0. Each step is logged with the uptime; the log
-# is copied to AERA/logs/neo8-before-reboot.log (previous one: .prev.log).
+# in the background with a deadline, and every loop is bounded. Worst case about
+# 10 s; about 45 s when the reboot comes while the WLAN driver is starting (it
+# waits up to about 20 s for the modem's MAC service, which recovery lacks).
+# The script always exits 0. Each step is logged with the uptime; the log is
+# copied to AERA/logs/neo8-before-reboot.log (previous one: .prev.log).
 export PATH=${NEO8_BEFORE_REBOOT_PATH:-/system/bin:/sbin}
 TB=${NEO8_BEFORE_REBOOT_TOYBOX:-/system/bin/toybox}
 LOG=${NEO8_BEFORE_REBOOT_LOG:-/tmp/neo8-before-reboot.log}
 MEDIA=${NEO8_BEFORE_REBOOT_MEDIA:-/data/media/0}
+PROC=${NEO8_BEFORE_REBOOT_PROC:-/proc}
+NET=${NEO8_BEFORE_REBOOT_NET:-/sys/class/net}
+WLAN_WAIT=${NEO8_BEFORE_REBOOT_WLAN_WAIT:-250}      # tenths of a second
+WLAN_SETTLE=${NEO8_BEFORE_REBOOT_WLAN_SETTLE:-80}   # tenths of a second
 exec >>"$LOG" 2>&1 </dev/null
 
 up() { cut -d' ' -f1 /proc/uptime; }
 say() { echo "[$(up)] $*"; }
+secs() { echo "$(($1 / 10)).$(($1 % 10)) s"; }
 
 # Scheduler state of a task ("D" = blocked inside the kernel, "Z" = exited).
-state_of() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f1; }
+state_of() { sed 's/.*) //' "$PROC/$1/stat" 2>/dev/null | cut -d' ' -f1; }
 alive() {
     local s
     s=$(state_of "$1")
@@ -29,8 +36,17 @@ describe() {
     local pid="$1" s
     alive "$pid" || return 0
     s=$(state_of "$pid")
-    say "  pid $pid ($(cat "/proc/$pid/comm" 2>/dev/null)) state $s wchan $(cat "/proc/$pid/wchan" 2>/dev/null)"
-    [ "$s" = D ] && head -n 12 "/proc/$pid/stack" 2>/dev/null | sed 's/^/      /'
+    say "  pid $pid ($(cat "$PROC/$pid/comm" 2>/dev/null)) state $s wchan $(cat "$PROC/$pid/wchan" 2>/dev/null)"
+    [ "$s" = D ] && head -n 12 "$PROC/$pid/stack" 2>/dev/null | sed 's/^/      /'
+}
+# Blocked inside the WLAN driver (qca_cld3, icnss2/cnss), e.g. the vendor HAL's
+# /dev/wlan write while the driver starts.
+in_wlan_driver() {
+    [ "$(state_of "$1")" = D ] || return 1
+    case "$(cat "$PROC/$1/wchan" 2>/dev/null)" in
+        *wlan*|*hdd*|*icnss*|*cnss*) return 0 ;;
+    esac
+    grep -q -E 'qca_cld3|icnss|cnss|wlan_hdd' "$PROC/$1/stack" 2>/dev/null
 }
 
 # Run "$@" in the background and wait at most $1 tenths of a second for it.
@@ -44,7 +60,7 @@ bounded() {
         n=$((n + 1))
     done
     if alive "$pid"; then
-        say "still running after $n/10 s, left behind: $*"
+        say "still running after $(secs $n), left behind: $*"
         describe "$pid"
         return 1
     fi
@@ -61,7 +77,7 @@ pids_of() {
 
 # SIGTERM, wait up to $2 tenths of a second, then SIGKILL. A killed task that
 # sits in the kernel ends only when it leaves the driver call: never wait for it
-# here, only record it for the report at the end.
+# here, only record it for step 4.
 LEFT=""
 stop_group() {
     local label="$1" limit="$2" pids pid live n=0
@@ -103,23 +119,51 @@ setprop ctl.stop wpa_supplicant
 sleep 0.3
 stop_group "Wi-Fi" 15 neo8-wifi-prewarm.sh neo8-wifi-service.sh neo8-wifi-loader.sh \
     hal-retry.sh wpa_supplicant cnss-daemon android.hardware.wifi-service neo8_wifi_hal_client
-if [ -d /sys/class/net/wlan0 ]; then
+if [ -d "$NET/wlan0" ]; then
     bounded 20 $TB ifconfig wlan0 down && say "wlan0 is down"
 fi
 
-# 4. Tasks that ignored SIGKILL are inside a driver call: give them 2 s, then
-#    report where they are blocked (kernel stack) and go on with the reboot.
+# 4. Tasks that ignored SIGKILL are inside a driver call: give them 2 s. One
+#    inside the WLAN driver means the driver is starting; a kernel shutdown in
+#    the middle of that start can hang. Wait for that call (up to 25 s), then
+#    up to 8 s for wlan0, which appears when the start has finished, and take
+#    wlan0 down. Report whatever stays blocked and go on with the reboot.
+limit=20
 n=0
-while [ "$n" -lt 20 ]; do
+wlan_start=""
+while [ "$n" -lt "$limit" ]; do
     still=""
     for pid in $LEFT; do alive "$pid" && still="$still $pid"; done
     [ -n "$still" ] || break
+    if [ -z "$wlan_start" ]; then
+        for pid in $still; do
+            in_wlan_driver "$pid" || continue
+            wlan_start=$pid
+            limit=$((n + WLAN_WAIT))
+            say "WLAN driver start in progress (pid $pid); waiting up to $(secs "$WLAN_WAIT") before the reboot"
+            describe "$pid"
+            break
+        done
+    fi
     sleep 0.1
     n=$((n + 1))
 done
 if [ -n "$still" ]; then
-    say "Still blocked in the kernel:"
+    say "Still blocked in the kernel after $(secs $n):"
     for pid in $still; do describe "$pid"; done
+elif [ -n "$wlan_start" ]; then
+    say "WLAN driver call returned after $(secs $n)"
+    n=0
+    while [ ! -d "$NET/wlan0" ] && [ "$n" -lt "$WLAN_SETTLE" ]; do
+        sleep 0.1
+        n=$((n + 1))
+    done
+    if [ -d "$NET/wlan0" ]; then
+        say "WLAN driver start finished (wlan0 after $(secs $n)); taking wlan0 down"
+        bounded 20 $TB ifconfig wlan0 down
+    else
+        say "wlan0 did not appear within $(secs $n); going on"
+    fi
 fi
 
 # 5. Detach the read-only mounts these stacks own (newest first), so the init
