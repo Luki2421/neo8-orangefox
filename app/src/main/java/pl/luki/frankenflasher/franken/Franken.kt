@@ -177,7 +177,7 @@ class Franken(
                 "Franken: донор AOSP (нет my_*) - system/system_ext/product от донора, vendor/odm/boot/прошивка из базы; " +
                 "my_* остаются из базы (vendor ColorOS их монтирует, система AOSP их не читает); исправления ColorOS пропущены"))
             checkFstab(chosen)
-            if (vivo) vivoFixes(chosen, outSys)
+            if (vivo) vivoFixes(chosen, outSys, opt.bootDebug)
             // "Dotknij dwukrotnie, by wybudzic": przelacznik AOSP nie dociera do panelu Oplusa - gest wlacza wbudowana aplikacja
             val features = HashSet<String>()
             if (hasOplusTouch(chosen)) {
@@ -345,7 +345,7 @@ class Franken(
      *  - system/etc/init/hw/init.rc: "mount_cota" i "start cotamnt" wylaczone, gdy fstab bazy nie montuje cota,
      *  - product/etc/build.prop: COTA, dynamiczne dostosowania i postinstall OTA vivo wylaczone.
      */
-    private fun vivoFixes(chosen: MutableMap<String, File>, outSys: File) {
+    private fun vivoFixes(chosen: MutableMap<String, File>, outSys: File, bootDebug: Boolean) {
         step(tr("vivo: poprawki dawcy OriginOS", "vivo: OriginOS donor fixes", "vivo: исправления донора OriginOS"))
         log(tr("Franken: dawca vivo (OriginOS) - system vivo na vendorze realme: uslugi vivo bez HAL-i vivo (np. aparat vivo, czesc ustawien) moga nie dzialac",
             "Franken: vivo donor (OriginOS) - vivo system on realme vendor: vivo services without vivo HALs (e.g. vivo camera, some settings) may not work",
@@ -378,6 +378,13 @@ class Franken(
         // --- product/etc/build.prop: COTA / OTA vivo ---
         val props = linkedMapOf("ro.vivo.cota.enable" to "0", "ro.vivo.dyn.support" to "no",
             "ro.sys.vivo.otaEnablePostinstall" to "false", "ro.sys.vivo.otaPackageEnablePostinstall" to "false")
+        // diagnoza startu: usluga USB vivo (vusbd) ustawia gadzet USB po swojemu i gryzie sie z adb ze standardowych wyzwalaczy init
+        if (bootDebug) {
+            props["ro.vivo.disable.vusbd"] = "1"
+            log(tr("vivo: diagnoza startu - usluga USB vivo (vusbd) wylaczona, zeby adb wstalo ze standardowej konfiguracji USB",
+                "vivo: boot diagnosis - vivo USB service (vusbd) disabled so adb comes up from the standard USB configuration",
+                "vivo: диагностика загрузки - служба USB vivo (vusbd) отключена, чтобы adb поднялся из стандартной конфигурации USB"))
+        }
         val prod = chosen["product"]
         if (prod == null || fsType(prod) != "erofs") {
             log(tr("vivo: product nie jest EROFS - wlasciwosci COTA/OTA pominiete", "vivo: product is not EROFS - COTA/OTA props skipped", "vivo: product не EROFS - свойства COTA/OTA пропущены")); return
