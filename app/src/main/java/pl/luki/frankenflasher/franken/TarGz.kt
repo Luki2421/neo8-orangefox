@@ -7,6 +7,8 @@ import java.io.File
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipException
 
@@ -200,9 +202,11 @@ object TarGz {
      * Rozpakowuje gzip z [input] do [outDir] (tar -> pliki; inny gzip -> jeden plik [singleName] z rozszerzeniem
      * wedlug zawartosci). [total] - rozmiar pliku .gz do paska postepu. Konczy sie sprawdzeniem CRC gzip.
      */
-    fun unpack(input: InputStream, total: Long, outDir: File, singleName: String,
+    fun unpack(input: InputStream, total: Long, outDir: File, singleName: String, md5Expected: String?,
                log: (String) -> Unit, progress: (Long, Long) -> Unit): Result {
-        val cnt = Counting(input)
+        // MD5 calego pliku w tym samym przebiegu (serwery vivo: nazwa = czas + MD5, np. 20260824014928<32 hex>.zip)
+        val md = if (md5Expected != null) MessageDigest.getInstance("MD5") else null
+        val cnt = Counting(if (md != null) DigestInputStream(input, md) else input)
         val gz = GZIPInputStream(BufferedInputStream(cnt, 1 shl 20), 1 shl 16)
         val inp = BufferedInputStream(gz, 1 shl 20)
         inp.mark(1024)
@@ -216,6 +220,22 @@ object TarGz {
         var bytes = 0L
         var links = 0
         var lastP = 0L
+        var current = ""
+        /** Reszta pliku tylko do MD5 (bez rozpakowywania) i wynik porownania z suma z nazwy. */
+        fun md5Verdict(): Pair<Boolean, String>? {
+            if (md == null || md5Expected == null) return null
+            while (true) { val k = cnt.read(buf); if (k < 0) break; if (cnt.count - lastP >= (64 shl 20)) { lastP = cnt.count; progress(cnt.count, total) } }
+            val got = md.digest().joinToString("") { "%02x".format(it) }
+            val ok = got.equals(md5Expected, true)
+            return ok to if (ok) tr("MD5 pliku = MD5 z nazwy ($got): plik jest taki sam jak na serwerze - uszkodzony juz u zrodla, ponowne pobranie tego samego nie pomoze",
+                "file MD5 = MD5 from the name ($got): the file is identical to the server copy - damaged at the source, downloading it again will not help",
+                "MD5 файла = MD5 из имени ($got): файл такой же, как на сервере - повреждён уже в источнике, повторная загрузка не поможет")
+            else tr("MD5 pliku $got, w nazwie $md5Expected - NIEZGODNE: plik uszkodzony przy pobieraniu/kopiowaniu, pobierz go ponownie",
+                "file MD5 $got, in the name $md5Expected - MISMATCH: the file was damaged while downloading/copying, download it again",
+                "MD5 файла $got, в имени $md5Expected - НЕ СОВПАДАЕТ: файл повреждён при загрузке/копировании, скачайте заново")
+        }
+        fun where() = (if (current.isNotEmpty()) tr(" w $current", " in $current", " в $current") else "") +
+            tr(", ok. ${cnt.count shr 20} MB od poczatku pliku .gz", ", about ${cnt.count shr 20} MB from the start of the .gz file", ", ок. ${cnt.count shr 20} МБ от начала файла .gz")
         fun copy(src: InputStream, dst: File) {
             dst.parentFile?.mkdirs()
             dst.outputStream().use { o ->
@@ -237,7 +257,7 @@ object TarGz {
                     if (!f.canonicalPath.startsWith(root.path + File.separator)) { log(tr("  tar: pomijam ${e.path} (poza folderem)", "  tar: skipping ${e.path} (outside the folder)", "  tar: пропускаю ${e.path} (вне папки)")); continue }
                     when (e.type) {
                         '5' -> f.mkdirs()
-                        '0', '7' -> { copy(r.data(), f); out += f }
+                        '0', '7' -> { current = rel; copy(r.data(), f); out += f }
                         '1', '2' -> links++
                         else -> log(tr("  tar: pomijam ${e.path} (typ '${e.type}')", "  tar: skipping ${e.path} (type '${e.type}')", "  tar: пропускаю ${e.path} (тип '${e.type}')"))
                     }
@@ -260,13 +280,26 @@ object TarGz {
             // reszta strumienia (dopelnienie tar) - do konca, zeby GZIPInputStream sprawdzil CRC i dlugosc
             while (inp.read(buf) >= 0) {}
         } catch (e: EOFException) {
-            throw IOException(tr("gzip/tar uciety po ${bytes shr 20} MB - plik niepelny (przerwane pobieranie/kopiowanie?)",
-                "gzip/tar truncated after ${bytes shr 20} MB - incomplete file (interrupted download/copy?)",
-                "gzip/tar обрезан после ${bytes shr 20} МБ - файл неполный (прерванная загрузка/копирование?)"))
+            val w = where()
+            if (md != null) log(tr("Blad - licze MD5 reszty pliku, zeby sprawdzic, czy plik jest caly...", "Error - computing MD5 of the rest of the file to check whether it is intact...", "Ошибка - считаю MD5 остатка файла, чтобы проверить его целостность..."))
+            val v = md5Verdict()
+            throw IOException(tr("gzip/tar uciety po ${bytes shr 20} MB$w - plik niepelny (przerwane pobieranie/kopiowanie?)",
+                "gzip/tar truncated after ${bytes shr 20} MB$w - incomplete file (interrupted download/copy?)",
+                "gzip/tar обрезан после ${bytes shr 20} МБ$w - файл неполный (прерванная загрузка/копирование?)") + (v?.let { "\n  ${it.second}" } ?: ""))
         } catch (e: ZipException) {
-            throw IOException(tr("gzip uszkodzony po ${bytes shr 20} MB (${e.message}) - pobierz plik ponownie",
-                "gzip damaged after ${bytes shr 20} MB (${e.message}) - download the file again",
-                "gzip повреждён после ${bytes shr 20} МБ (${e.message}) - скачайте файл заново"))
+            val w = where()
+            if (md != null) log(tr("Blad - licze MD5 reszty pliku, zeby sprawdzic, czy plik jest caly...", "Error - computing MD5 of the rest of the file to check whether it is intact...", "Ошибка - считаю MD5 остатка файла, чтобы проверить его целостность..."))
+            val v = md5Verdict()
+            throw IOException(tr("gzip uszkodzony po ${bytes shr 20} MB rozpakowanych$w (${e.message})",
+                "gzip damaged after ${bytes shr 20} MB unpacked$w (${e.message})",
+                "gzip повреждён после ${bytes shr 20} МБ распакованных$w (${e.message})") +
+                (v?.let { "\n  ${it.second}" } ?: tr(" - pobierz plik ponownie", " - download the file again", " - скачайте файл заново")))
+        }
+        md5Verdict()?.let { (ok, _) ->
+            log(if (ok) tr("  MD5 zgodne z nazwa pliku", "  MD5 matches the file name", "  MD5 совпадает с именем файла")
+                else tr("  MD5 pliku inne niz ciag w nazwie - nazwa moze nie byc suma (archiwum rozpakowane poprawnie, CRC gzip zgodne)",
+                    "  file MD5 differs from the string in the name - the name may not be a checksum (archive unpacked fine, gzip CRC OK)",
+                    "  MD5 файла отличается от строки в имени - имя может не быть суммой (архив распакован, CRC gzip в порядке)"))
         }
         progress(total, total)
         return Result(out, tar, bytes, links)

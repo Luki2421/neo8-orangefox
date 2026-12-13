@@ -987,8 +987,12 @@ class MainActivity : Activity() {
                 "Файл gzip (${total shr 20} МБ, не ZIP вопреки имени): $otaName -> FrankenFlasher/Rozpakowane/${d.name}"))
             setStep(tr("Rozpakowywanie gzip...", "Unpacking gzip...", "Распаковка gzip..."))
             val t0 = System.currentTimeMillis()
+            // serwery vivo: nazwa = czas (14 cyfr) + MD5 pliku - sprawdzane w tym samym przebiegu
+            val md5 = Regex("^\\d{14}([0-9a-fA-F]{32})\\.").find(otaName)?.groupValues?.get(1)?.lowercase()
+            if (md5 != null) log(tr("  w nazwie pliku jest suma $md5 (MD5?) - sprawdzam ja przy rozpakowaniu", "  the file name contains $md5 (MD5?) - checked while unpacking",
+                "  в имени файла есть сумма $md5 (MD5?) - проверяю при распаковке"))
             val r = (contentResolver.openInputStream(inUri) ?: throw java.io.IOException(tr("Nie mozna otworzyc $otaName", "Cannot open $otaName", "Не удаётся открыть $otaName"))).use { i ->
-                pl.luki.frankenflasher.franken.TarGz.unpack(i, total, tmp, d.name, ::log) { a, t -> setProgress(a, t) }
+                pl.luki.frankenflasher.franken.TarGz.unpack(i, total, tmp, d.name, md5, ::log) { a, t -> setProgress(a, t) }
             }
             val s = (System.currentTimeMillis() - t0) / 1000
             log(tr("gzip: ${if (r.tar) "tar, plikow: ${r.files.size}" else "jeden plik: ${r.files.firstOrNull()?.name}"}, ${r.bytes shr 20} MB w $s s" +
