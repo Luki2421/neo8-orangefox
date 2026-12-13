@@ -44,6 +44,9 @@ import java.util.concurrent.TimeUnit
 class MainActivity : Activity() {
 
     companion object {
+        /** Plik logu dla obslugi awarii (stos wywolan po zamknieciu aplikacji) - ustawiany w onCreate. */
+        @Volatile private var crashLog: java.io.File? = null
+        private var crashHandlerSet = false
         private const val ACTION_PERM = "pl.luki.frankenflasher.USB_PERMISSION"
         private const val REQ_IMAGE = 10
         private const val REQ_FIRMWARE = 11
@@ -128,6 +131,16 @@ class MainActivity : Activity() {
             val dir = java.io.File(getExternalFilesDir(null), "logs").apply { mkdirs() }
             java.io.File(dir, "log-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date()) + ".txt")
         } catch (_: Exception) { null }
+        // awaria aplikacji: pelny stos wywolan na koniec pliku logu (Android zamyka aplikacje bez komunikatu)
+        crashLog = logFile
+        if (!crashHandlerSet) {
+            crashHandlerSet = true
+            val prev = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { th, e ->
+                try { crashLog?.appendText("${SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(Date())} AWARIA aplikacji (watek ${th.name}):\n${android.util.Log.getStackTraceString(e)}\n") } catch (_: Throwable) {}
+                prev?.uncaughtException(th, e)
+            }
+        }
         buildUi()
         val f = IntentFilter().apply {
             addAction(ACTION_PERM)
@@ -1724,6 +1737,10 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 log(tr("BLAD Franken: $e", "Franken ERROR: $e", "ОШИБКА Franken: $e")); e.stackTrace.take(6).forEach { log("    at $it") }
                 setStep("BLAD: ${e.message}")
+            } catch (e: OutOfMemoryError) {
+                // bez tego Android zamyka aplikacje bez slowa (2026-12-13: dodatkowe aplikacje wczytywane naraz do pamieci)
+                log(tr("BLAD Franken: za malo pamieci ($e)", "Franken ERROR: out of memory ($e)", "ОШИБКА Franken: не хватает памяти ($e)")); e.stackTrace.take(8).forEach { log("    at $it") }
+                setStep(tr("BLAD: za malo pamieci", "ERROR: out of memory", "ОШИБКА: не хватает памяти"))
             } finally { busy = false }
         }
     }

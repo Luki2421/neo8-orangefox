@@ -228,7 +228,11 @@ class ErofsPatcher(file: File, readOnly: Boolean = false) : AutoCloseable {
         abstract var mode: Int; abstract var uid: Int; abstract var gid: Int
         abstract var xattrs: List<Xattr>
     }
-    class NewFile(override var mode: Int, override var uid: Int, override var gid: Int, override var xattrs: List<Xattr>, val data: ByteArray) : Node()
+    /** Nowy plik: dane z [data] albo - dla duzych plikow - z [src] na dysku, czytane kawalkami dopiero w [commit]. */
+    class NewFile(override var mode: Int, override var uid: Int, override var gid: Int, override var xattrs: List<Xattr>, val data: ByteArray,
+                  val src: File? = null) : Node() {
+        val len: Long get() = src?.length() ?: data.size.toLong()
+    }
     class NewDir(override var mode: Int, override var uid: Int, override var gid: Int, override var xattrs: List<Xattr>) : Node() {
         val children = LinkedHashMap<String, Node>()
     }
@@ -236,6 +240,8 @@ class ErofsPatcher(file: File, readOnly: Boolean = false) : AutoCloseable {
     /** Katalogi z istniejacego obrazu, ktorych zawartosc sie zmienia: nid -> (nazwa -> nid istniejacy albo Node nowy). */
     private val dirEdits = LinkedHashMap<Long, LinkedHashMap<String, Any>>()
     private val replaced = LinkedHashMap<Long, ByteArray>()
+    /** Podmienione pliki z danymi na dysku (czytane w [commit]). */
+    private val replacedSrc = LinkedHashMap<Long, File>()
 
     private fun editableDir(nid: Long): LinkedHashMap<String, Any> = dirEdits.getOrPut(nid) {
         LinkedHashMap<String, Any>().also { m -> readDir(nid).forEach { if (it.name != "." && it.name != "..") m[it.name] = it.nid } }
@@ -284,7 +290,7 @@ class ErofsPatcher(file: File, readOnly: Boolean = false) : AutoCloseable {
                 val existing = childOf(dir, n)
                 if (existing is Long) {
                     if (!inode(existing).isReg) throw IOException("$path nie jest plikiem")
-                    replaced[existing] = data
+                    replaced[existing] = data; replacedSrc.remove(existing)
                 } else if (existing is NewFile) {
                     editableDir(dir)[n] = NewFile(existing.mode, existing.uid, existing.gid, existing.xattrs, data)
                 } else {
@@ -296,6 +302,33 @@ class ErofsPatcher(file: File, readOnly: Boolean = false) : AutoCloseable {
                 val prev = dir.children[n]
                 val t = template ?: (prev as? NewFile) ?: dir.children.values.firstOrNull { it is NewFile } ?: NewFile(0x81A4, dir.uid, dir.gid, dir.xattrs, data)
                 dir.children[n] = NewFile(t.mode, t.uid, t.gid, t.xattrs, data)
+            }
+        }
+    }
+
+    /**
+     * Jak [putFile], ale dane czytane z pliku [src] dopiero w [commit], kawalkami (bez ladowania do pamieci) - duze APK
+     * i biblioteki. Plik musi istniec i nie zmieniac sie do [commit].
+     */
+    fun putFile(path: String, src: File, template: Node? = null) {
+        val (d, n) = splitPath(path)
+        when (val dir = resolveDir(d) ?: throw IOException("Brak katalogu: $d")) {
+            is Long -> {
+                val existing = childOf(dir, n)
+                if (existing is Long) {
+                    if (!inode(existing).isReg) throw IOException("$path nie jest plikiem")
+                    replaced.remove(existing); replacedSrc[existing] = src
+                } else if (existing is NewFile) {
+                    editableDir(dir)[n] = NewFile(existing.mode, existing.uid, existing.gid, existing.xattrs, ByteArray(0), src)
+                } else {
+                    val t = template ?: siblingTemplate(dir) ?: throw IOException("Brak wzoru atrybutow dla $path")
+                    editableDir(dir)[n] = NewFile(t.mode, t.uid, t.gid, t.xattrs, ByteArray(0), src)
+                }
+            }
+            is NewDir -> {
+                val prev = dir.children[n]
+                val t = template ?: (prev as? NewFile) ?: dir.children.values.firstOrNull { it is NewFile } ?: NewFile(0x81A4, dir.uid, dir.gid, dir.xattrs, ByteArray(0))
+                dir.children[n] = NewFile(t.mode, t.uid, t.gid, t.xattrs, ByteArray(0), src)
             }
         }
     }
@@ -340,6 +373,20 @@ class ErofsPatcher(file: File, readOnly: Boolean = false) : AutoCloseable {
     }
 
     private fun write(off: Long, data: ByteArray) { raf.seek(off); raf.write(data) }
+
+    /** [len] bajtow pliku [f] do obrazu od [off], kawalkami po 1 MB. */
+    private fun writeFrom(off: Long, f: File, len: Long) {
+        raf.seek(off)
+        val buf = ByteArray(1 shl 20)
+        var left = len
+        f.inputStream().use { i ->
+            while (left > 0) {
+                val k = i.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                if (k < 0) throw IOException("${f.name}: plik krotszy niz $len B (zmienil sie?)")
+                raf.write(buf, 0, k); left -= k
+            }
+        }
+    }
 
     private fun xattrBody(list: List<Xattr>): ByteArray {
         if (list.isEmpty()) return ByteArray(0)
@@ -432,15 +479,22 @@ class ErofsPatcher(file: File, readOnly: Boolean = false) : AutoCloseable {
             write(at, data)
             patchExisting(nid, LAYOUT_PLAIN, data.size.toLong(), at / blk, null)
         }
+        for ((nid, f) in replacedSrc) {
+            val len = f.length()
+            val at = alloc(len, blk)
+            writeFrom(at, f, len)
+            patchExisting(nid, LAYOUT_PLAIN, len, at / blk, null)
+        }
         // 3) nowe wezly (rekurencyjnie)
         fun writeNode(n: Node, parentNid: Long) {
             val nid = nidOf[n]!!
             val ino = nextIno++
             when (n) {
                 is NewFile -> {
-                    val at = alloc(n.data.size.toLong(), blk)
-                    write(at, n.data)
-                    write(nidOffset(nid), extInode(LAYOUT_PLAIN, xbody[n]!!, n.mode, n.data.size.toLong(), at / blk, ino, n.uid, n.gid, 1))
+                    val len = n.len
+                    val at = alloc(len, blk)
+                    if (n.src != null) writeFrom(at, n.src, len) else write(at, n.data)
+                    write(nidOffset(nid), extInode(LAYOUT_PLAIN, xbody[n]!!, n.mode, len, at / blk, ino, n.uid, n.gid, 1))
                 }
                 is NewDir -> {
                     n.children.values.forEach { writeNode(it, nid) }
@@ -491,7 +545,7 @@ class ErofsPatcher(file: File, readOnly: Boolean = false) : AutoCloseable {
         }
         write(1024, sb)
         val added = raf.length() - start
-        dirEdits.clear(); replaced.clear()
+        dirEdits.clear(); replaced.clear(); replacedSrc.clear()
         return added
     }
 

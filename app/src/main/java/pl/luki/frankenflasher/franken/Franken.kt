@@ -2164,7 +2164,7 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
             val fileTpl = p.list("lib64")?.firstOrNull { it.name.endsWith(".so") }?.let { p.templateOf("lib64/${it.name}") }
             for ((rel, f) in plan) {
                 if (p.exists(rel)) replaced++ else added++
-                p.putFile(rel, f.readBytes(), fileTpl)
+                p.putFile(rel, f, fileTpl)
                 bytes += f.length()
             }
             p.commit()
@@ -2248,6 +2248,9 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
      */
     private fun addExtraApps(productImg: File, apks: List<Pair<File, String>>, out: File): File? {
         step(tr("Dodatkowe aplikacje", "Extra apps", "Дополнительные приложения"))
+        // APK i biblioteki trafiaja do obrazu z plikow na dysku dopiero przy zapisie (commit), kawalkami - wczesniej wszystkie
+        // naraz w pamieci: 4 aplikacje (CoolApk 140 MB, KonaBess 82 MB, Nagram...) = brak pamieci i zamkniecie aplikacji (2026-12-13)
+        val libDir = File(work, "extra_libs").apply { deleteRecursively(); mkdirs() }
         return try {
             if (productImg.canonicalPath != out.canonicalPath) copyImage(productImg, out)
             val done = ArrayList<String>()
@@ -2265,27 +2268,33 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
                 val libTpl = ErofsPatcher.NewFile(0x81ED, apkTpl.uid, apkTpl.gid, apkTpl.xattrs, ByteArray(0))
                 if (!p.exists("app")) p.mkdir("app", dirTpl)
                 for ((apk, pkg) in apks) {
-                    val bytes = apk.readBytes()
-                    val crc = java.util.zip.CRC32().apply { update(bytes) }.value
+                    val crc = java.util.zip.CRC32().also { c ->
+                        apk.inputStream().use { i -> val b = ByteArray(1 shl 20); while (true) { val k = i.read(b); if (k < 0) break; c.update(b, 0, k) } }
+                    }.value
                     val safe = pkg.replace(Regex("[^A-Za-z0-9_.]"), "_")
                     p.list("app")?.filter { it.name.startsWith("FrankenExtra_${safe}_") }?.forEach { p.delete("app/${it.name}") }
                     val base = "app/FrankenExtra_${safe}_" + String.format(java.util.Locale.ROOT, "%08x", crc)
-                    val libs = LinkedHashMap<String, ByteArray>()
+                    val libs = LinkedHashMap<String, File>()
                     val abis = HashSet<String>()
                     java.util.zip.ZipFile(apk).use { z ->
                         z.entries().asSequence().filter { !it.isDirectory && it.name.startsWith("lib/") && it.name.endsWith(".so") }.forEach { e ->
                             val abi = e.name.removePrefix("lib/").substringBefore('/')
                             abis += abi
-                            if (abi == "arm64-v8a") libs[e.name.substringAfterLast('/')] = z.getInputStream(e).use { it.readBytes() }
+                            if (abi == "arm64-v8a") {
+                                val n = e.name.substringAfterLast('/')
+                                val f = File(libDir, "$safe/$n").apply { parentFile?.mkdirs() }
+                                z.getInputStream(e).use { i -> f.outputStream().use { o -> i.copyTo(o, 1 shl 20) } }
+                                libs[n] = f
+                            }
                         }
                     }
                     p.mkdir(base, dirTpl)
-                    p.putFile("$base/base.apk", bytes, apkTpl)
+                    p.putFile("$base/base.apk", apk, apkTpl)
                     if (libs.isNotEmpty()) {
                         p.mkdir("$base/lib", dirTpl); p.mkdir("$base/lib/arm64", dirTpl)
-                        for ((n, b) in libs) p.putFile("$base/lib/arm64/$n", b, libTpl)
+                        for ((n, f) in libs) p.putFile("$base/lib/arm64/$n", f, libTpl)
                     }
-                    total += bytes.size + libs.values.sumOf { it.size.toLong() }
+                    total += apk.length() + libs.values.sumOf { it.length() }
                     done += pkg + (if (libs.isNotEmpty()) " (+${libs.size} lib)" else "") +
                         (if (abis.isNotEmpty() && "arm64-v8a" !in abis) tr(" - UWAGA: brak bibliotek arm64 (${abis.joinToString()}), moze nie dzialac",
                             " - WARNING: no arm64 libraries (${abis.joinToString()}), may not work", " - ВНИМАНИЕ: нет библиотек arm64 (${abis.joinToString()})") else "")
@@ -2304,7 +2313,11 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
             log(tr("dodatkowe aplikacje: blad (${e.message}) - pominiete", "extra apps: error (${e.message}) - skipped",
                 "дополнительные приложения: ошибка (${e.message}) - пропущены"))
             null
-        }
+        } catch (e: OutOfMemoryError) {
+            log(tr("dodatkowe aplikacje: za malo pamieci - pominiete (usun najwieksze APK z FrankenFlasher/apps)", "extra apps: out of memory - skipped (remove the largest APKs from FrankenFlasher/apps)",
+                "дополнительные приложения: не хватает памяти - пропущены (удалите самые большие APK из FrankenFlasher/apps)"))
+            null
+        } finally { libDir.deleteRecursively() }
     }
 
     private fun embedApp(productImg: File, apk: File, out: File, dt2w: Boolean = false, overlay: ByteArray? = null,
