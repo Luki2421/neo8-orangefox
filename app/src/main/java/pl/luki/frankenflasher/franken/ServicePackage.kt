@@ -58,6 +58,8 @@ class ServicePackage(
             // fabryczne: dane bezpieczenstwa linii produkcyjnej i oprogramowanie pamieci UFS/eMMC
             "sec", "sec_smt", "emmc_fw*", "ufs_fw*")
         private fun matches(list: List<String>, n: String) = list.any { if (it.endsWith("*")) n.startsWith(it.dropLast(1)) else n == it }
+        /** Partycja z danymi egzemplarza / stanem, ktorej nie wolno zapisywac (nazwa bez _a/_b). */
+        fun neverFlash(name: String) = matches(NEVER, name.lowercase().removeSuffix("_a").removeSuffix("_b"))
 
         /** Bez bazy z OTA do porownania: partycje, ktorych pelne OTA OPLUS nie zawiera (konfiguracja NV/regionu - 5G, polityka debugowania). */
         val EDL_ONLY = setOf("oplusstanvbk", "apdp")

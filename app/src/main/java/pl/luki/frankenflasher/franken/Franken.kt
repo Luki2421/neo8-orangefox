@@ -2397,7 +2397,9 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
                     "aod_light=${if (aodLight) 1 else 0}\n" +
                     "perf=${if (perf) 1 else 0}\n" +
                     "# perf_dex=1 - kompilacja aplikacji przez osobna usluge jako uid shell ($PERF_DEX_PROP)\n" +
-                    "perf_dex=${if (perf) 1 else 0}\n").toByteArray(), xmlTpl)
+                    "perf_dex=${if (perf) 1 else 0}\n" +
+                    "# apps=1 - odinstalowanie aplikacji (takze systemowych) dla uzytkownika i przywracanie, jak adb ($PERF_DEX_PROP)\n" +
+                    "apps=${if (perf) 1 else 0}\n").toByteArray(), xmlTpl)
             }
             // zawsze (takze miks stock): usluga PowerInsight dziala caly czas
             ensureDir("etc/sysconfig")
@@ -2465,11 +2467,11 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
             "автояркость: etc/franken.prop lux_keepalive=1 - встроенный Franken Flasher (служба переднего плана) при включённом экране каждые 1,5 с " +
                 "запрашивает новое значение $LIGHT_SENSOR_TYPE (под AOSP датчик измеряет только при включении, яркость стояла на месте)"))
         if (perf) log(tr("Wydajnosc: product/$PERF_RC_PATH, $PERF_SH_PATH i etc/franken.prop perf=1 - w Franken Flasherze ekrany optymalizacji aplikacji, " +
-                "limitow CPU/GPU i aplikacji w tle (autostart, aktywnosc w tle, zamrazanie); bez roota - polecenia wykonuje init",
+                "limitow CPU/GPU, aplikacji w tle (autostart, aktywnosc w tle, zamrazanie) i odinstalowania aplikacji (takze systemowych, z przywracaniem); bez roota - polecenia wykonuje init",
             "Performance: product/$PERF_RC_PATH, $PERF_SH_PATH and etc/franken.prop perf=1 - Franken Flasher screens for app optimisation, " +
-                "CPU/GPU limits and background apps (autostart, background activity, freezing); no root - init runs the commands",
+                "CPU/GPU limits, background apps (autostart, background activity, freezing) and uninstalling apps (system ones too, with restore); no root - init runs the commands",
             "Производительность: product/$PERF_RC_PATH, $PERF_SH_PATH и etc/franken.prop perf=1 - экраны Franken Flasher для оптимизации приложений, " +
-                "лимитов CPU/GPU и фоновых приложений (автозапуск, фон, заморозка); без root - команды выполняет init"))
+                "лимитов CPU/GPU, фоновых приложений (автозапуск, фон, заморозка) и удаления приложений (и системных, с восстановлением); без root - команды выполняет init"))
         if (aodLight) log(tr("jasnosc AOD: product/$AOD_RC_PATH i etc/franken.prop aod_light=1 - wbudowany Franken Flasher przy wylaczonym ekranie " +
                 "czyta czujnik qti.sensor.lux_aod i ustawia panel na ${AOD_NITS_HIGH.toInt()} nitow (jasno) albo ${AOD_NITS_LOW.toInt()} nitow (ciemno), jak ColorOS; bez tego AOD zawsze ${AOD_NITS_HIGH.toInt()} nitow",
             "AOD brightness: product/$AOD_RC_PATH and etc/franken.prop aod_light=1 - with the screen off the embedded Franken Flasher " +
@@ -2903,6 +2905,15 @@ case "${'$'}cmd" in
         out=${'$'}(cmd appops set --user 0 "${'$'}pkg" RUN_ANY_IN_BACKGROUND "${'$'}arg" 2>&1); rc=${'$'}?
         am set-standby-bucket "${'$'}pkg" "${'$'}b" >/dev/null 2>&1
         res ${'$'}rc "${'$'}{out:-OK}" ;;
+    uninstall)
+        # tylko dla uzytkownika 0, jak adb/UAD (pm uninstall -k --user 0): aplikacja systemowa zostaje w obrazie i wraca przez restore
+        out=${'$'}(pm uninstall -k --user 0 "${'$'}pkg" 2>&1); rc=1
+        echo "${'$'}out" | grep -q "^Success" && rc=0
+        res ${'$'}rc "${'$'}out" ;;
+    restore)
+        out=${'$'}(cmd package install-existing --user 0 "${'$'}pkg" 2>&1); rc=1
+        echo "${'$'}out" | grep -qi "installed for user" && rc=0
+        res ${'$'}rc "${'$'}out" ;;
     *) res 2 "zle polecenie" ;;
 esac
 """

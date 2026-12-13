@@ -63,6 +63,7 @@ class MainActivity : Activity() {
         private const val REQ_EDL_DIR = 22
         private const val REQ_ARB_REF = 23
         private const val REQ_ARB_ZIP = 24
+        private const val REQ_FLASH_IMG = 25
     }
 
     private val usb by lazy { getSystemService(Context.USB_SERVICE) as UsbManager }
@@ -490,6 +491,15 @@ class MainActivity : Activity() {
             else {
                 @Suppress("DEPRECATION")
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_APK_IMG)
+            }
+        })
+        // root (APatch/Magisk/KernelSU): zapis obrazu na partycje TEGO telefonu, z kopia i sprawdzeniem sumy
+        ui.row(cTools, ui.button(tr("Wgraj obraz .img na TEN telefon (root) - z kopia partycji", "Flash an .img to THIS phone (root) - with a partition backup",
+            "Прошить образ .img на ЭТОТ телефон (root) - с копией раздела"), G) {
+            if (!hasAllFiles()) requestAllFiles()
+            else {
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_FLASH_IMG)
             }
         })
         ui.row(cTools, ui.button(tr("Dostep do plikow", "File access", "Доступ к файлам"), G, ::requestAllFiles), ui.button(tr("Test narzedzi EROFS", "Test EROFS tools", "Тест утилит EROFS"), G, ::testErofsTools))
@@ -2259,6 +2269,207 @@ class MainActivity : Activity() {
     }
 
     @Deprecated("Activity API")
+    // ---------------------------------------------------------------- obraz .img na TEN telefon (root)
+
+    /** Polecenie przez su: kod wyjscia i wyjscie (stdout+stderr). */
+    private fun su(cmd: String, timeoutSec: Long = 120): Pair<Int, String> {
+        val p = try { ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start() } catch (e: Exception) { return -1 to (e.message ?: "su") }
+        val out = StringBuilder()
+        val t = Thread { try { p.inputStream.bufferedReader().forEachLine { synchronized(out) { out.appendLine(it) } } } catch (_: Exception) {} }.apply { start() }
+        try { p.outputStream.close() } catch (_: Exception) {}
+        if (!p.waitFor(timeoutSec, TimeUnit.SECONDS)) { p.destroy(); return -2 to "timeout" }
+        t.join(3000)
+        return p.exitValue() to synchronized(out) { out.toString().trim() }
+    }
+
+    /** Odczyt przez su (np. cat partycji) prosto do pliku i/lub sumy, bez plikow roota po drodze. */
+    private fun suRead(cmd: String, to: File?, md: java.security.MessageDigest?, expect: Long, what: String): Long {
+        val p = ProcessBuilder("su", "-c", cmd).start()
+        val err = StringBuilder()
+        val t = Thread { try { p.errorStream.bufferedReader().forEachLine { synchronized(err) { err.appendLine(it) } } } catch (_: Exception) {} }.apply { start() }
+        try { p.outputStream.close() } catch (_: Exception) {}
+        var n = 0L; var shown = -1L
+        val o = to?.outputStream()
+        try {
+            p.inputStream.use { i ->
+                val b = ByteArray(1 shl 20)
+                while (true) {
+                    val k = i.read(b); if (k < 0) break
+                    o?.write(b, 0, k); md?.update(b, 0, k); n += k
+                    if (expect > 0) { val pc = n * 100 / expect; if (pc != shown) { shown = pc; setStep("$what: $pc%") } }
+                }
+            }
+        } finally { o?.close() }
+        p.waitFor(); t.join(3000)
+        if (p.exitValue() != 0) throw java.io.IOException("$what: su ${p.exitValue()} ${synchronized(err) { err.toString().trim() }}")
+        return n
+    }
+
+    /** Zapis przez su: dane obrazu na stdin polecenia (dd na partycje). */
+    private fun suWrite(cmd: String, src: File, what: String): String {
+        val p = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
+        val out = StringBuilder()
+        val t = Thread { try { p.inputStream.bufferedReader().forEachLine { synchronized(out) { out.appendLine(it) } } } catch (_: Exception) {} }.apply { start() }
+        var n = 0L; var shown = -1L; val total = src.length()
+        try {
+            p.outputStream.use { o ->
+                src.inputStream().use { i ->
+                    val b = ByteArray(1 shl 20)
+                    while (true) {
+                        val k = i.read(b); if (k < 0) break
+                        o.write(b, 0, k); n += k
+                        val pc = if (total > 0) n * 100 / total else 100
+                        if (pc != shown) { shown = pc; setStep("$what: $pc%") }
+                    }
+                }
+            }
+        } catch (e: java.io.IOException) {
+            p.waitFor(); t.join(3000)
+            throw java.io.IOException("$what: przerwane po ${n / 1024} KB (${e.message}): ${synchronized(out) { out.toString().trim() }}")
+        }
+        p.waitFor(); t.join(3000)
+        val msg = synchronized(out) { out.toString().trim() }
+        if (p.exitValue() != 0) throw java.io.IOException("$what: su ${p.exitValue()} $msg")
+        return msg
+    }
+
+    private fun flashImgPicked(uri: Uri) {
+        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
+        busy = true
+        exec.execute {
+            try {
+                val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "obraz.img"
+                setStep(tr("Obraz: sprawdzanie roota...", "Image: checking root...", "Образ: проверка root..."))
+                val (rc, id) = su("id", 30)
+                if (rc != 0 || !id.contains("uid=0")) throw java.io.IOException(tr(
+                    "brak roota (su: $rc ${id.take(80)}) - w APatch/Magisk/KernelSU zezwol Franken Flasherowi na root. Bez roota obraz wgrasz z recovery albo fastboot (Franken na drugim telefonie)",
+                    "no root (su: $rc ${id.take(80)}) - allow Franken Flasher in APatch/Magisk/KernelSU. Without root flash the image from recovery or fastboot (Franken on a second phone)",
+                    "нет root (su: $rc ${id.take(80)}) - разрешите Franken Flasher в APatch/Magisk/KernelSU. Без root прошейте образ из recovery или fastboot (Franken на втором телефоне)"))
+                val img = File(cacheDir, "flash_img.bin")
+                setStep(tr("Obraz: kopiowanie $name...", "Image: copying $name...", "Образ: копирование $name..."))
+                val md = java.security.MessageDigest.getInstance("SHA-256")
+                contentResolver.openInputStream(uri)!!.use { i -> img.outputStream().use { o ->
+                    val b = ByteArray(1 shl 20); while (true) { val k = i.read(b); if (k < 0) break; o.write(b, 0, k); md.update(b, 0, k) } } }
+                val sha = md.digest().joinToString("") { "%02x".format(it) }
+                val dir = listOf("/dev/block/by-name", "/dev/block/bootdevice/by-name").firstOrNull { su("[ -d $it ]", 20).first == 0 }
+                    ?: throw java.io.IOException(tr("brak /dev/block/by-name", "no /dev/block/by-name", "нет /dev/block/by-name"))
+                val parts = su("cd $dir && for p in *; do echo \"${'$'}p ${'$'}(blockdev --getsize64 ${'$'}p 2>/dev/null)\"; done", 60).second.lines()
+                    .mapNotNull { l -> l.trim().split(' ').takeIf { it.size == 2 }?.let { it[0] to (it[1].toLongOrNull() ?: 0L) } }.toMap()
+                val slot = pl.luki.frankenflasher.perf.Perf.getProp("ro.boot.slot_suffix")
+                log(tr("Obraz: $name (${img.length() / 1024} KB, sha256 ${sha.take(16)}...), partycji: ${parts.size}, aktywny slot: ${slot.ifEmpty { "brak (bez A/B)" }}",
+                    "Image: $name (${img.length() / 1024} KB, sha256 ${sha.take(16)}...), partitions: ${parts.size}, active slot: ${slot.ifEmpty { "none (no A/B)" }}",
+                    "Образ: $name (${img.length() / 1024} КБ, sha256 ${sha.take(16)}...), разделов: ${parts.size}, активный слот: ${slot.ifEmpty { "нет (без A/B)" }}"))
+                // grupy bez _a/_b; bez partycji z danymi egzemplarza (persist, modemst, userdata, super...)
+                val groups = parts.keys.groupBy { it.removeSuffix("_a").removeSuffix("_b") }
+                    .filterKeys { !pl.luki.frankenflasher.franken.ServicePackage.neverFlash(it) }
+                val fb = name.substringBeforeLast('.').lowercase()
+                val order = groups.keys.sortedWith(compareBy<String>({ b -> when { fb == b -> 0; fb.startsWith(b) || fb.contains(b) -> 1; else -> 2 } }, { it.length * -1 }, { it }))
+                runOnUiThread { flashChoosePart(img, name, sha, dir, parts, groups, order, slot) }
+            } catch (e: Exception) {
+                log(tr("Obraz: ${e.message ?: e}", "Image: ${e.message ?: e}", "Образ: ${e.message ?: e}")); setStep(tr("BLAD", "ERROR", "ОШИБКА"))
+                busy = false
+            }
+        }
+    }
+
+    private fun flashChoosePart(img: File, name: String, sha: String, dir: String, parts: Map<String, Long>, groups: Map<String, List<String>>, order: List<String>, slot: String) {
+        val labels = order.map { b ->
+            val ab = groups[b]!!.filter { it != b }.map { it.takeLast(2) }.sorted()
+            val sz = parts[groups[b]!!.first()] ?: 0
+            b + (if (ab.isNotEmpty()) " (${ab.joinToString("/")})" else "") + " · " + (if (sz >= 1 shl 20) "${sz shr 20} MB" else "${sz shr 10} KB") +
+                (if (sz in 1 until img.length()) " · " + tr("ZA MALA", "TOO SMALL", "МАЛ") else "")
+        }.toTypedArray()
+        AlertDialog.Builder(this).setTitle(tr("Gdzie wgrac $name (${img.length() / 1024} KB)?", "Where to flash $name (${img.length() / 1024} KB)?", "Куда прошить $name (${img.length() / 1024} КБ)?"))
+            .setItems(labels) { _, i ->
+                val b = order[i]; val g = groups[b]!!
+                val a = "${b}_a"; val bb = "${b}_b"
+                if (a in g && bb in g) {
+                    val other = if (slot == "_b") "_a" else "_b"; val cur = slot.ifEmpty { "_a" }
+                    AlertDialog.Builder(this).setTitle(tr("Slot dla $b (aktywny: $cur)", "Slot for $b (active: $cur)", "Слот для $b (активный: $cur)"))
+                        .setItems(arrayOf(tr("aktywny ($b$cur) - zadziala po restarcie", "active ($b$cur) - takes effect after reboot", "активный ($b$cur) - после перезагрузки"),
+                            tr("drugi ($b$other)", "other ($b$other)", "другой ($b$other)"), tr("oba", "both", "оба"))) { _, k ->
+                            flashCheck(img, name, sha, dir, parts, when (k) { 0 -> listOf(b + cur); 1 -> listOf(b + other); else -> listOf(b + cur, b + other) })
+                        }.setNegativeButton(tr("Anuluj", "Cancel", "Отмена")) { _, _ -> busy = false }.setOnCancelListener { busy = false }.show()
+                } else flashCheck(img, name, sha, dir, parts, listOf(g.first()))
+            }
+            .setNegativeButton(tr("Anuluj", "Cancel", "Отмена")) { _, _ -> busy = false }.setOnCancelListener { busy = false }.show()
+    }
+
+    /** Sprawdzenia przed zapisem (rozmiar, zamontowanie, ARB) w tle, potem potwierdzenie. */
+    private fun flashCheck(img: File, name: String, sha: String, dir: String, parts: Map<String, Long>, targets: List<String>) {
+        exec.execute {
+            try {
+                for (t in targets) {
+                    val sz = parts[t] ?: 0L
+                    if (sz <= 0) throw java.io.IOException(tr("$t: nieznany rozmiar partycji", "$t: unknown partition size", "$t: неизвестный размер раздела"))
+                    if (img.length() > sz) throw java.io.IOException(tr("$name (${img.length()} B) jest wiekszy niz $t ($sz B)", "$name (${img.length()} B) is larger than $t ($sz B)", "$name (${img.length()} Б) больше, чем $t ($sz Б)"))
+                    val real = su("readlink -f $dir/$t", 20).second.lines().firstOrNull()?.trim().orEmpty()
+                    val mounted = real.isNotEmpty() && su("grep -q \"^$real \" /proc/mounts", 20).first == 0
+                    if (mounted) throw java.io.IOException(tr("$t jest zamontowana ($real) - wgraj ja z recovery albo fastboot", "$t is mounted ($real) - flash it from recovery or fastboot", "$t смонтирован ($real) - прошейте из recovery или fastboot"))
+                }
+                // podpisany obraz Qualcomma: ARB nizszy niz w telefonie = zablokowany telefon
+                val arbNew = pl.luki.frankenflasher.franken.ServicePackage.arbIndex(img)
+                var arbNote = ""
+                if (arbNew != null) {
+                    val cur = File(cacheDir, "flash_cur.bin")
+                    try {
+                        suRead("cat $dir/${targets.first()}", cur, null, parts[targets.first()] ?: 0, tr("ARB: odczyt ${targets.first()}", "ARB: reading ${targets.first()}", "ARB: чтение ${targets.first()}"))
+                        val arbCur = pl.luki.frankenflasher.franken.ServicePackage.arbIndex(cur)
+                        if (arbCur == null) throw java.io.IOException(tr("${targets.first()}: nie odczytano ARB obrazu w telefonie - nie wgrywam podpisanego obrazu (ARB $arbNew) w ciemno",
+                            "${targets.first()}: could not read the phone's ARB - not flashing a signed image (ARB $arbNew) blindly", "${targets.first()}: не прочитан ARB в телефоне - подписанный образ (ARB $arbNew) не прошиваю вслепую"))
+                        if (arbNew < arbCur) throw java.io.IOException(tr("ARB obrazu $arbNew < $arbCur w telefonie - zablokowalby telefon, nie wgrywam", "image ARB $arbNew < phone $arbCur - would brick the phone, not flashing", "ARB образа $arbNew < $arbCur в телефоне - окирпичит телефон, не прошиваю"))
+                        arbNote = "\nARB: $arbNew (" + tr("w telefonie", "on the phone", "в телефоне") + " $arbCur)"
+                    } finally { cur.delete() }
+                }
+                runOnUiThread {
+                    AlertDialog.Builder(this).setTitle(tr("Wgrac obraz?", "Flash the image?", "Прошить образ?"))
+                        .setMessage(tr("$name (${img.length() / 1024} KB, sha256 ${sha.take(16)}...)\n-> ${targets.joinToString { "$dir/$it" }}$arbNote\n\n" +
+                            "Najpierw kopia partycji do FrankenFlasher/backup, po zapisie sprawdzenie sumy. Zly obraz na aktywnym slocie moze zatrzymac start telefonu - " +
+                            "kopie wgrasz tym samym przyciskiem (z rootem) albo fastbootem z drugiego telefonu.",
+                            "$name (${img.length() / 1024} KB, sha256 ${sha.take(16)}...)\n-> ${targets.joinToString { "$dir/$it" }}$arbNote\n\n" +
+                            "First a partition backup to FrankenFlasher/backup, after writing a checksum check. A bad image on the active slot may stop the phone from booting - " +
+                            "flash the backup with the same button (with root) or with fastboot from a second phone.",
+                            "$name (${img.length() / 1024} КБ, sha256 ${sha.take(16)}...)\n-> ${targets.joinToString { "$dir/$it" }}$arbNote\n\n" +
+                            "Сначала копия раздела в FrankenFlasher/backup, после записи проверка суммы. Плохой образ в активном слоте может помешать загрузке - " +
+                            "копию прошейте этой же кнопкой (с root) или fastboot со второго телефона."))
+                        .setPositiveButton(tr("Wgraj", "Flash", "Прошить")) { _, _ -> flashDo(img, name, sha, dir, parts, targets) }
+                        .setNegativeButton(tr("Anuluj", "Cancel", "Отмена")) { _, _ -> busy = false }.setOnCancelListener { busy = false }.show()
+                }
+            } catch (e: Exception) {
+                log(tr("Obraz: ${e.message ?: e}", "Image: ${e.message ?: e}", "Образ: ${e.message ?: e}")); setStep(tr("BLAD", "ERROR", "ОШИБКА"))
+                busy = false
+            }
+        }
+    }
+
+    private fun flashDo(img: File, name: String, sha: String, dir: String, parts: Map<String, Long>, targets: List<String>) {
+        exec.execute {
+            try {
+                val bdir = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/backup").apply { mkdirs() }
+                val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date())
+                for (t in targets) {
+                    val dev = "$dir/$t"
+                    val bak = File(bdir, "$t-$ts.img")
+                    val bmd = java.security.MessageDigest.getInstance("SHA-256")
+                    val n = suRead("cat $dev", bak, bmd, parts[t] ?: 0, tr("Kopia $t", "Backup $t", "Копия $t"))
+                    if (n != (parts[t] ?: n)) throw java.io.IOException(tr("kopia $t niepelna ($n z ${parts[t]} B) - nie zapisuje", "backup of $t incomplete ($n of ${parts[t]} B) - not writing", "копия $t неполная ($n из ${parts[t]} Б) - не записываю"))
+                    log(tr("Obraz: kopia $t -> FrankenFlasher/backup/${bak.name} (${n / 1024} KB)", "Image: backup $t -> FrankenFlasher/backup/${bak.name} (${n / 1024} KB)", "Образ: копия $t -> FrankenFlasher/backup/${bak.name} (${n / 1024} КБ)"))
+                    suWrite("blockdev --setrw $dev 2>/dev/null; dd of=$dev bs=4194304 conv=notrunc,fsync 2>&1 && sync", img, tr("Zapis $t", "Writing $t", "Запись $t"))
+                    val vmd = java.security.MessageDigest.getInstance("SHA-256")
+                    suRead("head -c ${img.length()} $dev", null, vmd, img.length(), tr("Sprawdzanie $t", "Verifying $t", "Проверка $t"))
+                    val got = vmd.digest().joinToString("") { "%02x".format(it) }
+                    if (got != sha) throw java.io.IOException(tr("$t: suma po zapisie sie nie zgadza (${got.take(16)}... zamiast ${sha.take(16)}...) - wgraj kopie ${bak.name}",
+                        "$t: checksum after writing does not match (${got.take(16)}... instead of ${sha.take(16)}...) - flash the backup ${bak.name}",
+                        "$t: сумма после записи не совпадает (${got.take(16)}... вместо ${sha.take(16)}...) - прошейте копию ${bak.name}"))
+                    log(tr("Obraz: $name -> $t OK (suma zgodna)", "Image: $name -> $t OK (checksum matches)", "Образ: $name -> $t OK (сумма совпадает)"))
+                }
+                setStep(tr("Obraz wgrany - zadziala po restarcie", "Image flashed - takes effect after reboot", "Образ прошит - после перезагрузки"))
+            } catch (e: Exception) {
+                log(tr("Obraz: ${e.message ?: e}", "Image: ${e.message ?: e}", "Образ: ${e.message ?: e}")); setStep(tr("BLAD", "ERROR", "ОШИБКА"))
+            } finally { img.delete(); busy = false }
+        }
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_SAVE_LOG && resultCode == RESULT_OK) {
@@ -2271,6 +2482,7 @@ class MainActivity : Activity() {
             return
         }
         if (requestCode == REQ_FIRMWARE && resultCode == RESULT_OK) { data?.data?.let { loadFirmware(it) }; return }
+        if (requestCode == REQ_FLASH_IMG && resultCode == RESULT_OK) { data?.data?.let { flashImgPicked(it) }; return }
         if (requestCode == REQ_OTA && resultCode == RESULT_OK) {
             data?.data?.let { u ->
                 otaUri = u

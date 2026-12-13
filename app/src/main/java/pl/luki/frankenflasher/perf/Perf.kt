@@ -69,6 +69,7 @@ internal object Perf {
     }
 
     class Res(val code: Int, val msg: String) { val ok get() = code == 0 }
+    private val SHELL_CMDS = setOf("dexopt", "uninstall", "restore")
 
     private val reqLock = Any()
     private val seq = AtomicInteger((System.currentTimeMillis() / 1000 % 100000).toInt())
@@ -76,8 +77,9 @@ internal object Perf {
     /** Polecenie w product/etc/franken/franken-perf.sh (uid system, domena shell, przez init - ColorOS blokuje uid shell przy appops); czeka na wynik. */
     fun run(cmd: String, pkg: String, arg: String, timeoutMs: Long = 180_000): Res = synchronized(reqLock) {
         val id = seq.incrementAndGet().toString()
-        // dexopt przez usluge jako uid shell (ART), reszta jako uid system (ColorOS blokuje appops od shell); miks < 2.9.17: jedna usluga
-        val reqProp = if (cmd == "dexopt" && FrankenConf.read()["perf_dex"] == "1") DEX_REQ else REQ
+        // dexopt i odinstalowanie przez usluge jako uid shell (ART; pm uninstall jak adb), reszta jako uid system
+        // (ColorOS blokuje appops od shell); miks < 2.9.17: jedna usluga
+        val reqProp = if (cmd in SHELL_CMDS && FrankenConf.read()["perf_dex"] == "1") DEX_REQ else REQ
         try { setProp(RES, "-"); setProp(reqProp, "$id|$cmd|$pkg|$arg") } catch (e: Throwable) { return Res(-3, e.message ?: e.toString()) }
         val end = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < end) {
@@ -376,6 +378,68 @@ internal object Perf {
     } catch (_: Exception) { true }
 
     fun setBg(pkg: String, allow: Boolean): Res = run("bg", pkg, if (allow) "allow" else "ignore", 20_000)
+
+    // ---------------------------------------------------------------- odinstalowanie aplikacji (jak adb/UAD, bez roota)
+
+    /** Miks ma polecenia uninstall/restore w franken-perf.sh (Franken 2.9.37+). */
+    fun appsAvailable(ctx: Context): Boolean = available(ctx) && FrankenConf.read()["apps"] == "1"
+
+    /**
+     * Aplikacja dla ekranu "Odinstaluj aplikacje". [installed] = zainstalowana dla uzytkownika 0 (odinstalowana systemowa
+     * zostaje w obrazie i wraca przez [restore]); [level]/[desc] - ocena i opis z listy UAD-ng; [lock] - powod blokady
+     * (podstawa systemu, ekran glowny, klawiatura), [warn] - domyslna aplikacja Telefonu/SMS.
+     */
+    class AppEntry(val pkg: String, val label: String, val system: Boolean, val installed: Boolean,
+                   val level: String?, val desc: String?, val lock: String?, val warn: String?)
+
+    /** Bez nich telefon sie nie uruchomi albo nie da sie go obslugiwac - odinstalowanie zablokowane. */
+    private val CORE = setOf("android", "com.android.systemui", "com.android.settings", "com.android.phone", "com.android.shell",
+        "com.android.providers.settings", "com.android.providers.telephony", "com.android.server.telecom",
+        "com.android.packageinstaller", "com.google.android.packageinstaller", "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller", "com.android.networkstack", "com.google.android.networkstack",
+        "com.android.networkstack.tethering", "com.google.android.networkstack.tethering", "com.android.bluetooth",
+        "com.android.nfc", "com.android.se", "com.android.location.fused", "com.android.externalstorage",
+        "com.android.providers.media", "com.android.providers.media.module", "com.google.android.providers.media.module",
+        "com.android.providers.downloads", "com.android.providers.contacts", "com.android.keychain",
+        "com.android.inputdevices", "com.android.wallpaperbackup", "com.android.webview", "com.google.android.webview",
+        "com.android.cellbroadcastreceiver.module", "com.google.android.cellbroadcastreceiver", "com.android.modulemetadata")
+
+    fun allApps(ctx: Context): List<AppEntry> {
+        val pm = ctx.packageManager
+        val uad = try {
+            pl.luki.frankenflasher.franken.UadList(File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/uad_lists.json")) {}.load()
+        } catch (_: Exception) { emptyMap() }
+        val home = try { pm.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName } catch (_: Exception) { null }
+        val ime = try { android.provider.Settings.Secure.getString(ctx.contentResolver, "default_input_method")?.substringBefore('/') } catch (_: Exception) { null }
+        val dialer = try { (ctx.getSystemService(Context.TELECOM_SERVICE) as android.telecom.TelecomManager).defaultDialerPackage } catch (_: Exception) { null }
+        val sms = try { android.provider.Telephony.Sms.getDefaultSmsPackage(ctx) } catch (_: Exception) { null }
+        @Suppress("DEPRECATION")
+        val list = pm.getInstalledApplications(PackageManager.MATCH_UNINSTALLED_PACKAGES or PackageManager.MATCH_DISABLED_COMPONENTS)
+        return list.map { ai ->
+            val p = ai.packageName
+            val label = try { ai.loadLabel(pm).toString() } catch (_: Exception) { p }
+            val e = uad[p]
+            val lock = when (p) {
+                ctx.packageName -> "Franken Flasher"
+                home -> "ekran glowny"
+                ime -> "klawiatura"
+                in CORE -> "podstawa systemu"
+                else -> null
+            }
+            val warn = when (p) { dialer -> "domyslny Telefon"; sms -> "domyslne SMS"; else -> null }
+            AppEntry(p, label, (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0, (ai.flags and ApplicationInfo.FLAG_INSTALLED) != 0,
+                e?.removal?.ifEmpty { null }, e?.description?.ifEmpty { null }, lock, warn)
+        }.sortedBy { it.label.lowercase() }
+    }
+
+    /** Stan po poleceniu wedlug PackageManagera (wynik polecenia moze byc pusty albo mylacy). */
+    fun installedForUser(ctx: Context, pkg: String): Boolean? = try {
+        @Suppress("DEPRECATION")
+        (ctx.packageManager.getApplicationInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES).flags and ApplicationInfo.FLAG_INSTALLED) != 0
+    } catch (_: Exception) { null }
+
+    fun uninstall(pkg: String): Res = run("uninstall", pkg, "-", 60_000)
+    fun restore(pkg: String): Res = run("restore", pkg, "-", 60_000)
 
     class BgApp(val pkg: String, val label: String, val receivers: List<ComponentName>, val autostart: Boolean, val bg: Boolean, val freeze: Boolean)
 

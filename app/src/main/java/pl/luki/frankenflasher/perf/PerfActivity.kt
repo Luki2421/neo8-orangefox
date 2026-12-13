@@ -24,7 +24,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -98,7 +100,7 @@ class PerfActivity : ComponentActivity() {
 
 private fun t(pl: String, en: String) = if (PiLocale.polish) pl else en
 
-private enum class Page { Home, Dexopt, Kernel, Stats, Bg }
+private enum class Page { Home, Dexopt, Kernel, Stats, Bg, Apps }
 
 @Composable
 private fun PerfRoot(onExit: () -> Unit) {
@@ -112,6 +114,7 @@ private fun PerfRoot(onExit: () -> Unit) {
         Page.Kernel -> t("Limity CPU i GPU", "CPU and GPU limits")
         Page.Stats -> t("Czas w częstotliwościach", "Time in frequencies")
         Page.Bg -> t("Aplikacje w tle", "Background apps")
+        Page.Apps -> t("Odinstaluj aplikacje", "Uninstall apps")
     }
     Scaffold(topBar = {
         TopAppBar(title = { Text(title) }, navigationIcon = {
@@ -125,6 +128,7 @@ private fun PerfRoot(onExit: () -> Unit) {
                 Page.Kernel -> KernelScreen(avail)
                 Page.Stats -> StatsScreen()
                 Page.Bg -> BgScreen(avail)
+                Page.Apps -> AppsScreen()
             }
         }
     }
@@ -151,6 +155,7 @@ private fun Home(avail: Boolean, open: (Page) -> Unit) {
         item { Tile(PiIcons.FlashOn, t("Limity CPU i GPU", "CPU and GPU limits"), t("Minimalne i maksymalne zegary, governor", "Minimum and maximum clocks, governor")) { open(Page.Kernel) } }
         item { Tile(PiIcons.Assessment, t("Czas w częstotliwościach", "Time in frequencies"), t("Ile CPU i GPU pracowały na każdym zegarze", "How long CPU and GPU ran at each clock")) { open(Page.Stats) } }
         item { Tile(PiIcons.Apps, t("Aplikacje w tle", "Background apps"), t("Autostart, aktywność w tle, zamrażanie", "Autostart, background activity, freezing")) { open(Page.Bg) } }
+        item { Tile(PiIcons.Close, t("Odinstaluj aplikacje", "Uninstall apps"), t("Także systemowe, z przywracaniem - bez roota, jak ADB", "System ones too, with restore - no root, like ADB")) { open(Page.Apps) } }
     }
 }
 
@@ -763,6 +768,121 @@ private fun BgScreen(avail: Boolean) {
                         over[a.pkg] = Perf.BgApp(a.pkg, a.label, a.receivers, a.autostart, a.bg, on)
                     }
                     cardErr[a.pkg]?.let { e -> Text(e, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------- odinstaluj aplikacje
+
+@Composable
+private fun levelColor(level: String?) = when (level) {
+    "Unsafe" -> MaterialTheme.colorScheme.error
+    "Expert" -> androidx.compose.ui.graphics.Color(0xFFE08A00)
+    "Advanced" -> MaterialTheme.colorScheme.tertiary
+    "Recommended" -> MaterialTheme.colorScheme.primary
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+@Composable
+private fun AppsScreen() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val ok = remember { Perf.appsAvailable(ctx) }
+    var apps by remember { mutableStateOf<List<Perf.AppEntry>?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    // 0 systemowe, 1 uzytkownika, 2 odinstalowane
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var busy by remember { mutableStateOf<String?>(null) }
+    var ask by remember { mutableStateOf<Perf.AppEntry?>(null) }
+    val msg = remember { mutableStateMapOf<String, String>() }
+    suspend fun reload() { apps = withContext(Dispatchers.IO) { Perf.allApps(ctx) } }
+    LaunchedEffect(Unit) { reload() }
+
+    fun doRun(a: Perf.AppEntry) {
+        busy = a.pkg
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { if (a.installed) Perf.uninstall(a.pkg) else Perf.restore(a.pkg) }
+            val now = withContext(Dispatchers.IO) { Perf.installedForUser(ctx, a.pkg) }
+            when {
+                now == !a.installed -> msg.remove(a.pkg)
+                // aplikacja uzytkownika odinstalowana do konca - znika z listy
+                a.installed && now == null && r.ok -> msg.remove(a.pkg)
+                else -> msg[a.pkg] = (if (a.installed) t("Nie odinstalowano: ", "Not uninstalled: ") else t("Nie przywrócono: ", "Not restored: ")) +
+                    r.msg.ifEmpty { t("kod ${r.code}", "code ${r.code}") }
+            }
+            reload(); busy = null
+        }
+    }
+
+    ask?.let { a ->
+        val risky = a.level == "Unsafe" || a.level == "Expert" || a.warn != null
+        AlertDialog(onDismissRequest = { ask = null },
+            title = { Text(t("Odinstalować ${a.label}?", "Uninstall ${a.label}?")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(a.pkg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (a.level != null) Text("UAD-ng: " + pl.luki.frankenflasher.franken.UadList.short(a.level) + (a.desc?.let { "\n" + it.take(400) } ?: ""),
+                        style = MaterialTheme.typography.bodySmall, color = levelColor(a.level))
+                    a.warn?.let { Text(t("To $it - bez innej takiej aplikacji nie odbierzesz połączenia / SMS.", "This is the $it app - without another one you can't take calls / SMS."),
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                    Text(if (a.system) t("Aplikacja systemowa zostaje w obrazie - wróci przyciskiem Przywróć (zakładka Odinstalowane). Format Data przywraca wszystkie.",
+                        "The system app stays in the image - restore it with Restore (Uninstalled tab). Format Data restores all.")
+                    else t("Aplikacja użytkownika - dane zostają, wróci po ponownej instalacji.", "User app - data is kept, it comes back after reinstalling."),
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { TextButton(onClick = { ask = null; doRun(a) }) {
+                Text(if (risky) t("Odinstaluj mimo to", "Uninstall anyway") else t("Odinstaluj", "Uninstall"), color = if (risky) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+            } },
+            dismissButton = { TextButton(onClick = { ask = null }) { Text(t("Anuluj", "Cancel")) } })
+    }
+
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!ok) item {
+            Note(t("Działa w miksie zbudowanym Frankenem 2.9.37+ z wbudowanym Franken Flasherem i Wydajnością. Zbuduj miks ponownie.",
+                "Works in a mix built with Franken 2.9.37+ with the embedded Franken Flasher and Performance. Rebuild the mix."), warn = true)
+        }
+        item {
+            Note(t("Odinstalowanie dla użytkownika, jak ADB/UAD - bez roota, polecenie wykonuje init. Obraz systemu się nie zmienia: aplikacja systemowa wraca przyciskiem Przywróć. Oceny z listy UAD-ng: NIEBEZPIECZNE i Ekspert mogą zepsuć funkcje albo start telefonu.",
+                "Uninstall for the user, like ADB/UAD - no root, init runs the command. The system image does not change: a system app comes back with Restore. Ratings from the UAD-ng list: UNSAFE and Expert may break features or booting."))
+        }
+        val all = apps
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val n = listOf(all?.count { it.system && it.installed }, all?.count { !it.system && it.installed }, all?.count { !it.installed })
+                listOf(t("Systemowe", "System"), t("Użytkownika", "User"), t("Odinstalowane", "Uninstalled")).forEachIndexed { i, l ->
+                    FilterChip(selected = tab == i, onClick = { tab = i }, label = { Text(l + (n[i]?.let { " $it" } ?: "")) })
+                }
+            }
+        }
+        item {
+            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text(t("Szukaj aplikacji", "Search apps")) })
+        }
+        if (all == null) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+        else {
+            val shown = all.filter { a ->
+                (when (tab) { 0 -> a.system && a.installed; 1 -> !a.system && a.installed; else -> !a.installed }) &&
+                    (query.isBlank() || a.label.contains(query, true) || a.pkg.contains(query, true))
+            }
+            if (shown.isEmpty()) item { Text(t("Brak aplikacji", "No apps"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            items(shown, key = { it.pkg }) { a ->
+                Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(a.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(a.pkg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val tags = listOfNotNull(a.level?.let { pl.luki.frankenflasher.franken.UadList.short(it) }, a.lock?.let { t("blokada: $it", "locked: $it") }, a.warn)
+                            if (tags.isNotEmpty()) Text(tags.joinToString(" · "), style = MaterialTheme.typography.labelSmall,
+                                color = if (a.lock != null) MaterialTheme.colorScheme.onSurfaceVariant else levelColor(a.level), fontWeight = FontWeight.Medium)
+                            msg[a.pkg]?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        if (busy == a.pkg) CircularProgressIndicator(Modifier.size(24.dp))
+                        else if (a.installed) OutlinedButton(onClick = { ask = a }, enabled = ok && busy == null && a.lock == null) { Text(t("Odinstaluj", "Uninstall")) }
+                        else Button(onClick = { doRun(a) }, enabled = ok && busy == null) { Text(t("Przywróć", "Restore")) }
+                    }
                 }
             }
         }
