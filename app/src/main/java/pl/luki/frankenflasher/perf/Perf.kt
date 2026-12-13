@@ -225,6 +225,10 @@ internal object Perf {
             for (k in p.all.keys.filter { it.startsWith("p") && (it.endsWith("_min") || it.endsWith("_max") || it.endsWith("_gov")) || it.startsWith("gpu_") }) {
                 setProp("vendor.franken.$k", p.all[k].toString())
             }
+            // domyslne minimum perf HAL Qualcomma = minimum z Frankena: perf HAL przywraca je po kazdej blokadzie obnizajacej
+            // minimum (bez tego wracalo 556 MHz ze skryptu vendora); init zapisuje plik i przeladowuje perf HAL tylko przy zmianie
+            val perfd = clusters().joinToString(" ") { c -> "${c.policy}:${p.all["p${c.policy}_min"]?.toString()?.toIntOrNull() ?: c.freqs.first()}" }
+            if (perfd.isNotEmpty()) try { setProp("vendor.franken.perfd", perfd) } catch (e: Throwable) { Log.w(TAG, "perfd: $e") }
             setProp("vendor.franken.kapply", (System.currentTimeMillis() / 1000).toString())
             Res(0, "")
         } catch (e: Throwable) { Res(-3, e.message ?: e.toString()) }

@@ -249,9 +249,19 @@ class Franken(
                     (if (FEATURE_DT2W in featuresReady) " - so no \"double tap to wake\" either" else ""),
                 "Franken Flasher не будет встроен: product донора - ${fsType(prod) ?: "неизвестная файловая система"}, не EROFS" +
                     (if (FEATURE_DT2W in featuresReady) " - значит, не будет и «двойного касания для пробуждения»" else "")))
-            else if (prod != null) embedApp(prod, apk, File(outSys, "product.img"), dt2w = FEATURE_DT2W in featuresReady,
-                overlay = if (aosp) frameworkOverlay(apk) else null, torchFix = aosp, luxKeepalive = aosp && luxSensorDdc,
-                aodLight = aosp && FEATURE_AOD in featuresReady, perf = FEATURE_PERF in featuresReady)?.let { chosen["product"] = it }
+            else if (prod != null) {
+                val perfHal = if (FEATURE_PERF in featuresReady) perfHalServices(chosen["vendor"]) else emptyList()
+                if (FEATURE_PERF in featuresReady) log(if (perfHal.isNotEmpty())
+                    tr("Wydajnosc: perf HAL Qualcomma w vendorze bazy (${perfHal.joinToString()}) - Franken ustawia mu domyslne minimum CPU ($PERFD_FILE), inaczej po blokadach wraca minimum ze skryptu vendora (np. 556 MHz)",
+                        "Performance: Qualcomm perf HAL in base vendor (${perfHal.joinToString()}) - Franken sets its default CPU minimum ($PERFD_FILE), otherwise the vendor script minimum (e.g. 556 MHz) comes back after locks",
+                        "Производительность: perf HAL Qualcomm в vendor базы (${perfHal.joinToString()}) - Franken задаёт ему минимум CPU по умолчанию ($PERFD_FILE), иначе после блокировок возвращается минимум из скрипта vendor (напр. 556 МГц)")
+                else tr("Wydajnosc: nie znaleziono uslugi perf HAL Qualcomma w vendorze bazy - przeladowanie po nazwach typowych (${PERF_HAL_FALLBACK.joinToString()})",
+                        "Performance: no Qualcomm perf HAL service found in base vendor - reload by typical names (${PERF_HAL_FALLBACK.joinToString()})",
+                        "Производительность: служба perf HAL Qualcomm в vendor базы не найдена - перезапуск по типичным именам (${PERF_HAL_FALLBACK.joinToString()})"))
+                embedApp(prod, apk, File(outSys, "product.img"), dt2w = FEATURE_DT2W in featuresReady,
+                    overlay = if (aosp) frameworkOverlay(apk) else null, torchFix = aosp, luxKeepalive = aosp && luxSensorDdc,
+                    aodLight = aosp && FEATURE_AOD in featuresReady, perf = FEATURE_PERF in featuresReady, perfHal = perfHal)?.let { chosen["product"] = it }
+            }
         }
         // --- dodatkowe aplikacje (FrankenFlasher/apps) ---
         if (opt.extraApks.isNotEmpty()) {
@@ -2035,6 +2045,25 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
         return if (p.exitValue() == 0) null else text.trim().ifEmpty { "secilc: kod ${p.exitValue()}" }
     }
 
+    /**
+     * Uslugi init perf HAL Qualcomma w vendorze bazy (binarka /vendor/bin/hw/vendor.qti.hardware.perf*) - przeladowanie po zmianie
+     * [PERFD_FILE]. Najpierw pliki .rc z "perf" w nazwie, gdy w nich nic - wszystkie.
+     */
+    private fun perfHalServices(vendor: File?): List<String> {
+        if (vendor == null) return emptyList()
+        val re = Regex("""(?m)^\s*service\s+(\S+)\s+/vendor/bin/hw/vendor\.qti\.hardware\.perf\S*""")
+        val rcs = listOf("etc/init", "etc/init/hw").flatMap { d -> imgList(vendor, d).orEmpty().filter { it.endsWith(".rc") }.map { "$d/$it" } }
+        val out = LinkedHashSet<String>()
+        for (pass in listOf(rcs.filter { it.substringAfterLast('/').contains("perf") }, rcs.filter { !it.substringAfterLast('/').contains("perf") })) {
+            for (rc in pass) {
+                val txt = try { imgCat(vendor, rc) } catch (_: Exception) { null } ?: continue
+                re.findAll(String(txt)).forEach { out += it.groupValues[1] }
+            }
+            if (out.isNotEmpty()) break
+        }
+        return out.toList()
+    }
+
     /** Nazwy w katalogu obrazu EROFS albo ext4. */
     private fun imgList(img: File, path: String): List<String>? = try {
         when (fsType(img)) {
@@ -2279,7 +2308,8 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
     }
 
     private fun embedApp(productImg: File, apk: File, out: File, dt2w: Boolean = false, overlay: ByteArray? = null,
-                         torchFix: Boolean = false, luxKeepalive: Boolean = false, aodLight: Boolean = false, perf: Boolean = false): File? {
+                         torchFix: Boolean = false, luxKeepalive: Boolean = false, aodLight: Boolean = false, perf: Boolean = false,
+                         perfHal: List<String> = emptyList()): File? {
         step(tr("Franken Flasher -> aplikacja systemowa", "Franken Flasher -> system app", "Franken Flasher -> системное приложение"))
         val pkg = "pl.luki.frankenflasher"
         // Plik konfiguracji nakladek w product: wtedy liczy sie tylko to, co w nim wpisane - dopisujemy swoja
@@ -2395,7 +2425,7 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
             if (perf) {
                 ensureDir("etc/init")
                 ensureDir("etc/franken")
-                p.putFile(PERF_RC_PATH, PERF_RC.toByteArray(), firstFile("etc/init", 0)?.let { p.templateOf(it) } ?: xmlTpl)
+                p.putFile(PERF_RC_PATH, perfRc(perfHal).toByteArray(), firstFile("etc/init", 0)?.let { p.templateOf(it) } ?: xmlTpl)
                 p.putFile(PERF_SH_PATH, PERF_SH.toByteArray(), xmlTpl)
             }
             p.commit()
@@ -2820,6 +2850,18 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
         const val PERF_RC_PATH = "etc/init/franken-perf.rc"
         const val PERF_SH_PATH = "etc/franken/franken-perf.sh"
         const val PERF_POLICIES = 8
+        /**
+         * Domyslne minimum CPU perf HAL Qualcomma. Skrypt vendora init.kernel.post_boot-<soc>.sh przy starcie ustawia minimum
+         * (SM8845 alor: rdzenie 0-5 556 MHz, 6-7 806 MHz) i zapisuje je do [PERFD_FILE]. perf HAL czyta ten plik raz, przy starcie
+         * uslugi, i po kazdej blokadzie obnizajacej minimum przywraca te wartosci zapisem do scaling_min_freq - minimum z Frankena
+         * wracalo do 556 MHz (RMX8899 2026-12-13: watek PERFLOCKSD z vendor.qti.hardware.perf2-hal-service, 556800, co kilka s).
+         * Aplikacja ustawia [PERFD_PROP] na "cpu:kHz ..." (pierwszy rdzen klastra = numer policy), init zapisuje plik
+         * i przeladowuje perf HAL (zmiana wlasciwosci = raz po starcie i przy zmianie minimum).
+         */
+        const val PERFD_PROP = "vendor.franken.perfd"
+        const val PERFD_FILE = "/data/vendor/perfd/default_scaling_min_freq"
+        /** Uslugi perf HAL, gdy nie da sie ich odczytac z vendora bazy (restart nieistniejacej uslugi init tylko loguje). */
+        val PERF_HAL_FALLBACK = listOf("perf2-hal-1-0", "vendor.perf-hal-2-3", "perf-hal-2-3", "vendor.perf-hal-2-2", "perf-hal-2-2")
         /** Sciezki genfscon z wezlami baterii czytanymi przez PowerInsight -> Bateria. */
         val BATT_GENFS = listOf("oplus_chg", "power_supply", "mms_gauge", "battery", "thermal", "devicetree", "/firmware")
         val PERF_SH = """#!/system/bin/sh
@@ -2851,7 +2893,7 @@ case "${'$'}cmd" in
     *) res 2 "zle polecenie" ;;
 esac
 """
-        val PERF_RC = buildString {
+        fun perfRc(perfHal: List<String>): String = buildString {
             append("# Franken: ekrany Wydajnosc wbudowanego Franken Flashera (bez roota)\n")
             append("service franken_perf /system/bin/sh /product/$PERF_SH_PATH\n")
             // uid system: ColorOS ("monitorowanie uprawnien") odrzuca cmd appops set od uid shell; domena SELinux nadal shell
@@ -2873,6 +2915,11 @@ esac
             append("    write /sys/class/kgsl/kgsl-3d0/max_clock_mhz \${vendor.franken.gpu_max}\n")
             append("    write /sys/class/kgsl/kgsl-3d0/min_clock_mhz \${vendor.franken.gpu_min}\n")
             append("    write /sys/class/kgsl/kgsl-3d0/max_clock_mhz \${vendor.franken.gpu_max}\n")
+            append("\n# domyslne minimum CPU perf HAL Qualcomma (przywraca je po blokadach obnizajacych minimum - bez tego wraca np. 556 MHz\n")
+            append("# ze skryptu vendora init.kernel.post_boot): aplikacja ustawia $PERFD_PROP na \"cpu:kHz ...\", perf HAL czyta plik przy starcie\n")
+            append("on property:$PERFD_PROP=*\n")
+            append("    write $PERFD_FILE \${$PERFD_PROP}\n")
+            for (svc in perfHal.ifEmpty { PERF_HAL_FALLBACK }) append("    restart $svc\n")
         }
 
         /**
