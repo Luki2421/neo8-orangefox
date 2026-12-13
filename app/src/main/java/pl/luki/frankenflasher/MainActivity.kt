@@ -892,8 +892,10 @@ class MainActivity : Activity() {
                 val ex = OtaExtractor(this, ::log, ::setProgress)
                 // niedokonczone pobieranie pakietu EDL (.zip.part + mapa) - rozpakowanie tego, co cale
                 val partial = otaName.endsWith(".zip.part", true)
+                // gzip (.tar.gz, .gz) - takze z mylaca nazwa .zip (naglowek 1F 8B 08)
+                val gz = !partial && isGzipUri(inUri)
                 // pakiet EDL: nazwa z version_info.txt (pliki z serwerow z plikami bywaja nazwane losowo, np. c1ffabcd...zip)
-                val name = (if (otaName.endsWith(".zip", true) || partial) edlVersionName(inUri) else null)
+                val name = (if (gz) gzVersionName(inUri) else if (otaName.endsWith(".zip", true) || partial) edlVersionName(inUri) else null)
                     ?.replace(Regex("""[\\/:*?"<>|\s]+"""), "_")?.take(80)
                     ?: ex.versionName(inUri, otaName.removeSuffix(".part"))
                 val role = if (base) "Baza" else "Dawca"
@@ -924,7 +926,9 @@ class MainActivity : Activity() {
                             "UWAGA: niepelny pakiet jako DAWCA - brakujace partycje (${pl.luki.frankenflasher.franken.BaseFill.lost(d).joinToString()}) w miksie wzialby z bazy (inna wersja). Lepiej uzyj go jako BAZY",
                             "WARNING: incomplete package as DONOR - the missing partitions (${pl.luki.frankenflasher.franken.BaseFill.lost(d).joinToString()}) would come from the base in a mix (another version). Better use it as the BASE",
                             "ВНИМАНИЕ: неполный пакет как ДОНОР - недостающие разделы (${pl.luki.frankenflasher.franken.BaseFill.lost(d).joinToString()}) в миксе возьмутся из базы. Лучше используйте его как БАЗУ"))
-                    } else if (otaName.endsWith(".zip", true) && isEdlZip(inUri)) extractEdl(inUri, d, base)
+                    } else if (gz) extractGz(inUri, d, base)
+                    else if (otaName.endsWith(".zip", true) && isEdlZip(inUri)) extractEdl(inUri, d, base)
+                    else if (otaName.endsWith(".zip", true) && isQfilZip(inUri)) extractQfilZip(inUri, d, base)
                     else ex.extractToDir(inUri, otaName, d)
                     log(tr("Gotowe w ${(System.currentTimeMillis() - t0) / 1000} s", "Done in ${(System.currentTimeMillis() - t0) / 1000} s", "Готово за ${(System.currentTimeMillis() - t0) / 1000} с"))
                 }
@@ -946,6 +950,114 @@ class MainActivity : Activity() {
                 log(tr("BLAD rozpakowania: ${e.message ?: e}", "EXTRACTION ERROR: ${e.message ?: e}", "ОШИБКА РАСПАКОВКИ: ${e.message ?: e}")); setStep(tr("BLAD rozpakowania", "EXTRACTION ERROR", "ОШИБКА РАСПАКОВКИ"))
             } finally { busy = false; setProgress(0, 0) }
         }
+    }
+
+    /** Plik zaczyna sie naglowkiem gzip (1F 8B 08): .gz / .tar.gz, takze z nazwa .zip (serwery nazywaja pliki skrotem). */
+    private fun isGzipUri(uri: Uri): Boolean = try {
+        contentResolver.openInputStream(uri)?.use { i ->
+            val h = ByteArray(3); var n = 0
+            while (n < 3) { val k = i.read(h, n, 3 - n); if (k < 0) break; n += k }
+            n == 3 && pl.luki.frankenflasher.franken.TarGz.isGzip(h)
+        } ?: false
+    } catch (_: Exception) { false }
+
+    /** Nazwa wersji z pierwszego folderu archiwum .tar.gz (np. PD2536F_EX_A_16.0.8.17.W30) albo null. */
+    private fun gzVersionName(uri: Uri): String? = try {
+        contentResolver.openInputStream(uri)?.use { i ->
+            pl.luki.frankenflasher.franken.TarGz.firstTarPath(i)?.takeIf { '/' in it }?.substringBefore('/')
+                ?.takeIf { it.length >= 6 && it.any(Char::isDigit) }
+        }
+    } catch (_: Exception) { null }
+
+    private fun uriSize(uri: Uri): Long = try { contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L } catch (_: Exception) { -1L }
+
+    /** .tar.gz / .gz -> FrankenFlasher/Rozpakowane/<nazwa>, potem jak pakiet (QFIL - dawca, EDL OPLUS, OTA). */
+    private fun extractGz(inUri: Uri, d: File, base: Boolean) {
+        val total = uriSize(inUri)
+        val tmp = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/Rozpakowane/${d.name}")
+        val stamp = "$otaName $total"
+        val ok = File(tmp, ".franken_rozpakowane")
+        if (ok.isFile && ok.readText().trim() == stamp) {
+            log(tr("gzip: FrankenFlasher/Rozpakowane/${d.name} juz rozpakowane - pomijam", "gzip: FrankenFlasher/Rozpakowane/${d.name} already unpacked - skipping",
+                "gzip: FrankenFlasher/Rozpakowane/${d.name} уже распаковано - пропускаю"))
+        } else {
+            tmp.deleteRecursively(); tmp.mkdirs()
+            log(tr("Plik gzip (${total shr 20} MB, nie ZIP mimo nazwy): $otaName -> FrankenFlasher/Rozpakowane/${d.name}",
+                "gzip file (${total shr 20} MB, not a ZIP despite the name): $otaName -> FrankenFlasher/Rozpakowane/${d.name}",
+                "Файл gzip (${total shr 20} МБ, не ZIP вопреки имени): $otaName -> FrankenFlasher/Rozpakowane/${d.name}"))
+            setStep(tr("Rozpakowywanie gzip...", "Unpacking gzip...", "Распаковка gzip..."))
+            val t0 = System.currentTimeMillis()
+            val r = (contentResolver.openInputStream(inUri) ?: throw java.io.IOException(tr("Nie mozna otworzyc $otaName", "Cannot open $otaName", "Не удаётся открыть $otaName"))).use { i ->
+                pl.luki.frankenflasher.franken.TarGz.unpack(i, total, tmp, d.name, ::log) { a, t -> setProgress(a, t) }
+            }
+            val s = (System.currentTimeMillis() - t0) / 1000
+            log(tr("gzip: ${if (r.tar) "tar, plikow: ${r.files.size}" else "jeden plik: ${r.files.firstOrNull()?.name}"}, ${r.bytes shr 20} MB w $s s" +
+                    (if (r.skippedLinks > 0) ", pominiete dowiazania: ${r.skippedLinks}" else "") + " - suma CRC gzip zgodna",
+                "gzip: ${if (r.tar) "tar, files: ${r.files.size}" else "single file: ${r.files.firstOrNull()?.name}"}, ${r.bytes shr 20} MB in $s s" +
+                    (if (r.skippedLinks > 0) ", links skipped: ${r.skippedLinks}" else "") + " - gzip CRC OK",
+                "gzip: ${if (r.tar) "tar, файлов: ${r.files.size}" else "один файл: ${r.files.firstOrNull()?.name}"}, ${r.bytes shr 20} МБ за $s с" +
+                    (if (r.skippedLinks > 0) ", пропущено ссылок: ${r.skippedLinks}" else "") + " - CRC gzip в порядке"))
+            ok.writeText(stamp)
+        }
+        unpackedToRole(tmp, d, base)
+        log(tr("Rozpakowane archiwum zostaje w FrankenFlasher/Rozpakowane/${d.name} - mozesz je usunac (oryginal $otaName wystarczy)",
+            "The unpacked archive stays in FrankenFlasher/Rozpakowane/${d.name} - you can delete it (the original $otaName is enough)",
+            "Распакованный архив остаётся в FrankenFlasher/Rozpakowane/${d.name} - его можно удалить (оригинала $otaName достаточно)"))
+    }
+
+    /** Rozpakowane archiwum -> baza/dawca: pakiet QFIL z super (tylko dawca), pakiet EDL OPLUS albo OTA (zip z payload.bin, payload.bin). */
+    private fun unpackedToRole(root: File, d: File, base: Boolean) {
+        val src = pl.luki.frankenflasher.franken.FolderSource(root)
+        if (pl.luki.frankenflasher.franken.QfilPackage.superChunks(src) != null) { qfilToDonor(src, d, base); return }
+        root.walkTopDown().maxDepth(3).firstOrNull { it.isDirectory && pl.luki.frankenflasher.franken.ServicePackage.looksLike(it) }?.let { edl ->
+            convertEdl(pl.luki.frankenflasher.franken.FolderSource(edl), d, base, otaName); return
+        }
+        val ota = root.walkTopDown().maxDepth(3).filter { it.isFile }.firstOrNull { f ->
+            f.name.equals("payload.bin", true) || (f.name.endsWith(".zip", true) && try {
+                java.io.FileInputStream(f).use { pl.luki.frankenflasher.ota.ZipLocator.findStored(it.channel, "payload.bin") != null }
+            } catch (_: Exception) { false })
+        }
+        if (ota != null) {
+            log(tr("OTA w archiwum: ${ota.relativeTo(root).path}", "OTA in the archive: ${ota.relativeTo(root).path}", "OTA в архиве: ${ota.relativeTo(root).path}"))
+            OtaExtractor(this, ::log, ::setProgress).extractToDir(Uri.fromFile(ota), ota.name, d)
+            File(d, "extract_ok.txt").writeText("$otaName\n")
+            return
+        }
+        // ZIP z pakietem QFIL w srodku (np. gzip calego ..._Split_QFIL.zip)
+        for (z in root.walkTopDown().maxDepth(3).filter { it.isFile && it.name.endsWith(".zip", true) }) {
+            val pfd = try { android.os.ParcelFileDescriptor.open(z, android.os.ParcelFileDescriptor.MODE_READ_ONLY) } catch (_: Exception) { continue }
+            val zs = try { pl.luki.frankenflasher.franken.ZipSource.openAll(pfd, z.name) } catch (_: Exception) { try { pfd.close() } catch (_: Exception) {}; continue }
+            zs.use { s -> if (pl.luki.frankenflasher.franken.QfilPackage.superChunks(s) != null) { qfilToDonor(s, d, base); return } }
+        }
+        val top = root.listFiles().orEmpty().sortedBy { it.name }.take(15).joinToString { it.name + if (it.isDirectory) "/" else "" }
+        throw java.io.IOException(tr("W archiwum nie ma pakietu, ktory Franken zna (QFIL z super, EDL OPLUS, OTA z payload.bin). Zawartosc: $top",
+            "The archive has no package Franken knows (QFIL with super, OPLUS EDL, OTA with payload.bin). Contents: $top",
+            "В архиве нет пакета, известного Franken (QFIL с super, EDL OPLUS, OTA с payload.bin). Содержимое: $top"))
+    }
+
+    /** Pakiet QFIL (vivo/iQOO "..._Split_QFIL") -> dawca: partycje logiczne z kawalkow super wedlug metadanych LP. */
+    private fun qfilToDonor(src: pl.luki.frankenflasher.franken.PkgSource, d: File, base: Boolean) {
+        if (base) throw java.io.IOException(tr("Pakiet QFIL (np. vivo/iQOO) jest obslugiwany tylko jako DAWCA - baza to firmware telefonu, ktory flashujesz (RMX8899)",
+            "A QFIL package (e.g. vivo/iQOO) is supported only as the DONOR - the base is the firmware of the phone you flash (RMX8899)",
+            "Пакет QFIL (напр. vivo/iQOO) поддерживается только как ДОНОР - база это прошивка прошиваемого телефона (RMX8899)"))
+        setStep(tr("Pakiet QFIL -> dawca...", "QFIL package -> donor...", "Пакет QFIL -> донор..."))
+        val parts = pl.luki.frankenflasher.franken.QfilPackage(::log) { a, t -> setProgress(a, t) }.convert(src, d, otaName)
+        log(tr("Dawca z pakietu QFIL: ${parts.joinToString()}", "Donor from the QFIL package: ${parts.joinToString()}", "Донор из пакета QFIL: ${parts.joinToString()}"))
+    }
+
+    /** ZIP bez payload.bin i bez ukladu EDL OPLUS, ale z rawprogram*.xml (pakiet QFIL, np. vivo "..._Split_QFIL.zip"). */
+    private fun isQfilZip(uri: Uri): Boolean = try {
+        contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            val ch = java.io.FileInputStream(pfd.fileDescriptor).channel
+            val es = pl.luki.frankenflasher.ota.ZipLocator.entries(ch)
+            es.none { it.name.substringAfterLast('/').equals("payload.bin", true) } &&
+                pl.luki.frankenflasher.franken.ZipSource.kind(es) == null && pl.luki.frankenflasher.franken.ZipSource.hasRawprogram(es)
+        } ?: false
+    } catch (_: Exception) { false }
+
+    private fun extractQfilZip(inUri: Uri, d: File, base: Boolean) {
+        val pfd = contentResolver.openFileDescriptor(inUri, "r") ?: throw java.io.IOException(tr("Nie mozna otworzyc $otaName", "Cannot open $otaName", "Не удаётся открыть $otaName"))
+        pl.luki.frankenflasher.franken.ZipSource.openAll(pfd, otaName).use { src -> qfilToDonor(src, d, base) }
     }
 
     /** ZIP bez payload.bin, w ktorym jest rozpakowany pakiet EDL OPLUS (IMAGES/rawprogram*.xml + META/). */

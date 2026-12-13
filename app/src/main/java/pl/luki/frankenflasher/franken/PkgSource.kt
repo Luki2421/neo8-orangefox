@@ -93,6 +93,17 @@ class ZipSource private constructor(
             else -> null
         }
 
+        /** Caly ZIP bez wymagan co do ukladu (pakiet QFIL: rawprogram*.xml w dowolnym folderze); [pfd] zamyka [ZipSource.close]. */
+        fun openAll(pfd: ParcelFileDescriptor, label: String): ZipSource {
+            val ch = FileInputStream(pfd.fileDescriptor).channel
+            return ZipSource(pfd, ch, label, ZipLocator.entries(ch), "", null)
+        }
+
+        /** Czy w spisie ZIP jest jakis rawprogram*.xml (pakiet QFIL / flat build). */
+        fun hasRawprogram(entries: List<ZipLocator.Entry>) = entries.any {
+            Regex("(?i)(?:^|/)rawprogram[^/]*\\.xml$").containsMatchIn(it.name.replace('\\', '/'))
+        }
+
         /**
          * Otwiera ZIP z pakietem EDL; [pfd] zamyka [ZipSource.close]. [systemZip] - sciezka tego samego pliku dla
          * drugiego czytnika (na telefonie /proc/self/fd/N), null = bez drugiego czytnika.

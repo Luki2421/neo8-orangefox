@@ -167,6 +167,8 @@ class Franken(
 
         // --- dawca AOSP (LineageOS/DerpFest...): bez partycji my_* ---
         val aosp = "my_product" !in donorImgs && "my_stock" !in donorImgs
+        // dawca vivo/iQOO (OriginOS): tez bez my_* - sciezka AOSP + poprawki vivo
+        val vivo = aosp && isVivo(chosen["system"])
         if (aosp) {
             log(tr("Franken: dawca AOSP (brak my_*) - system/system_ext/product z dawcy, vendor/odm/boot/firmware z bazy; " +
                 "my_* zostaja z bazy (vendor ColorOS je montuje, system AOSP ich nie czyta); poprawki ColorOS pominiete",
@@ -175,6 +177,7 @@ class Franken(
                 "Franken: донор AOSP (нет my_*) - system/system_ext/product от донора, vendor/odm/boot/прошивка из базы; " +
                 "my_* остаются из базы (vendor ColorOS их монтирует, система AOSP их не читает); исправления ColorOS пропущены"))
             checkFstab(chosen)
+            if (vivo) vivoFixes(chosen, outSys)
             // "Dotknij dwukrotnie, by wybudzic": przelacznik AOSP nie dociera do panelu Oplusa - gest wlacza wbudowana aplikacja
             val features = HashSet<String>()
             if (hasOplusTouch(chosen)) {
@@ -327,6 +330,72 @@ class Franken(
             for (path in paths) imgCat(img, path)?.let { return props(mapOf(path to it)) }
             emptyMap()
         } catch (_: Exception) { emptyMap() }
+    }
+
+    /** Dawca vivo/iQOO (OriginOS, Funtouch OS): wlasciwosci vivo w build.prop systemu. */
+    private fun isVivo(system: File?): Boolean {
+        val p = readProps(system, listOf("system/build.prop", "build.prop"))
+        return p["ro.build.version.bbk"] != null || p.keys.any { it.startsWith("ro.vivo.") } ||
+            (p["ro.product.system.brand"]?.lowercase() ?: "") in setOf("vivo", "iqoo")
+    }
+
+    /**
+     * Dawca vivo (OriginOS, np. iQOO 15R) na vendorze realme: init i uslugi vivo zakladaja partycje vivo, ktorych
+     * baza nie ma. Tylko poprawki konfiguracji (jak w porcie OriginOS 6 na Xiaomi Pad 6, Imtiaz-Official/Pipa-MultiROM-Port):
+     *  - system/etc/init/hw/init.rc: "mount_cota" i "start cotamnt" wylaczone, gdy fstab bazy nie montuje cota,
+     *  - product/etc/build.prop: COTA, dynamiczne dostosowania i postinstall OTA vivo wylaczone.
+     */
+    private fun vivoFixes(chosen: MutableMap<String, File>, outSys: File) {
+        step(tr("vivo: poprawki dawcy OriginOS", "vivo: OriginOS donor fixes", "vivo: исправления донора OriginOS"))
+        log(tr("Franken: dawca vivo (OriginOS) - system vivo na vendorze realme: uslugi vivo bez HAL-i vivo (np. aparat vivo, czesc ustawien) moga nie dzialac",
+            "Franken: vivo donor (OriginOS) - vivo system on realme vendor: vivo services without vivo HALs (e.g. vivo camera, some settings) may not work",
+            "Franken: донор vivo (OriginOS) - система vivo на vendor realme: службы vivo без HAL vivo (напр. камера vivo, часть настроек) могут не работать"))
+        // --- init.rc: partycja cota (vivo) ---
+        val sys = chosen["system"]
+        if (fstabTypes.keys.any { it.contains("cota", true) })
+            log(tr("vivo: fstab bazy montuje cota - init.rc bez zmian", "vivo: base fstab mounts cota - init.rc unchanged", "vivo: fstab базы монтирует cota - init.rc без изменений"))
+        else if (sys != null && fsType(sys) == "erofs") {
+            val path = "system/etc/init/hw/init.rc"
+            val old = try { imgCat(sys, path)?.let { String(it) } } catch (_: Exception) { null }
+            var n = 0
+            val txt = old?.lines()?.joinToString("\n") { l ->
+                val t = l.trim()
+                if (t == "mount_cota" || t.startsWith("mount_cota ") || t == "start cotamnt") {
+                    n++; l.substring(0, l.length - l.trimStart().length) + "# Franken (brak partycji cota w bazie): $t"
+                } else l
+            }
+            if (txt != null && n > 0) {
+                val out = File(outSys, "system.img")
+                if (sys.canonicalPath != out.canonicalPath) copyImage(sys, out)
+                ErofsPatcher(out).use { p -> p.putFile(path, txt.toByteArray()); p.commit() }
+                checkImage(out)
+                chosen["system"] = out
+                log(tr("vivo: init.rc - wylaczone montowanie cota ($n linii): telefon realme nie ma partycji cota",
+                    "vivo: init.rc - cota mounting disabled ($n lines): the realme phone has no cota partition",
+                    "vivo: init.rc - монтирование cota отключено ($n строк): у телефона realme нет раздела cota"))
+            } else log(tr("vivo: init.rc bez mount_cota - bez zmian", "vivo: init.rc without mount_cota - unchanged", "vivo: init.rc без mount_cota - без изменений"))
+        }
+        // --- product/etc/build.prop: COTA / OTA vivo ---
+        val props = linkedMapOf("ro.vivo.cota.enable" to "0", "ro.vivo.dyn.support" to "no",
+            "ro.sys.vivo.otaEnablePostinstall" to "false", "ro.sys.vivo.otaPackageEnablePostinstall" to "false")
+        val prod = chosen["product"]
+        if (prod == null || fsType(prod) != "erofs") {
+            log(tr("vivo: product nie jest EROFS - wlasciwosci COTA/OTA pominiete", "vivo: product is not EROFS - COTA/OTA props skipped", "vivo: product не EROFS - свойства COTA/OTA пропущены")); return
+        }
+        val path = "etc/build.prop"
+        val old = try { imgCat(prod, path)?.let { String(it) } } catch (_: Exception) { null }
+        if (old == null) { log(tr("vivo: brak product/etc/build.prop - pomijam", "vivo: no product/etc/build.prop - skipped", "vivo: нет product/etc/build.prop - пропущено")); return }
+        val txt = old.lines().joinToString("\n") { l ->
+            val t = l.trim()
+            if (!t.startsWith("#") && '=' in t && t.substringBefore('=').trim() in props.keys) "# Franken (vivo): $t" else l
+        }.trimEnd('\n') + "\n\n# Franken: dawca vivo na telefonie realme - bez partycji cota i bez OTA vivo\n" +
+            props.entries.joinToString("") { (k, v) -> "$k=$v\n" }
+        val out = File(outSys, "product.img")
+        if (prod.canonicalPath != out.canonicalPath) copyImage(prod, out)
+        ErofsPatcher(out).use { p -> p.putFile(path, txt.toByteArray()); p.commit() }
+        checkImage(out)
+        chosen["product"] = out
+        log(tr("vivo: product/etc/build.prop - ${props.keys.joinToString()}", "vivo: product/etc/build.prop - ${props.keys.joinToString()}", "vivo: product/etc/build.prop - ${props.keys.joinToString()}"))
     }
 
     /** "erofs", "ext4" albo null. ROM-y AOSP (LineageOS, DerpFest) czesto maja ext4. */
