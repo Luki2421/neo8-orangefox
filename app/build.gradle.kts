@@ -15,8 +15,8 @@ android {
         applicationId = "pl.luki.frankenflasher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 160
-        versionName = "2.9.41"
+        versionCode = 161
+        versionName = "2.9.42"
     }
     // Staly klucz podpisu - dzieki temu nowe wersje instaluja sie jako aktualizacja
     signingConfigs {

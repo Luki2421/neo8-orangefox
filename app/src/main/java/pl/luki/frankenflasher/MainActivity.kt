@@ -346,6 +346,7 @@ class MainActivity : Activity() {
         ui.row(cDl, ui.button(tr("Szukaj", "Search", "Искать"), B) { searchOta() }, ui.button(tr("Pobierz", "Download", "Скачать"), B) { downloadOta() })
         ui.row(cDl, ui.button(tr("Szukaj we wszystkich regionach", "Search all regions", "Искать во всех регионах"), G) { searchAllOta() })
         ui.row(cDl, ui.button(tr("Historia wersji (archiwum)", "Version history (archive)", "История версий (архив)"), G) { showOtaArchive() })
+        ui.row(cDl, ui.button(tr("Pakiet EDL realme do znalezionej wersji", "realme EDL package for the found version", "Пакет EDL realme для найденной версии"), G) { searchRealmeEdl() })
         ui.row(cDl, ui.button(tr("Pobierz wybrane partycje (bez calego OTA)", "Download selected partitions (no full OTA)", "Скачать выбранные разделы (без полной OTA)"), B) { remotePartitions() })
         ui.row(cDl, ui.button(tr("Przerwij pobieranie", "Stop download", "Остановить загрузку"), G) { dlCancel = true }, ui.button(tr("Usun niedokonczone", "Delete unfinished", "Удалить незавершённые"), D) { deletePartialDownloads() })
         val cLink = ui.card(pDl, tr("Link do OTA (jak w OMT)", "OTA link (like OMT)", "Ссылка OTA (как в OMT)"))
@@ -1187,7 +1188,11 @@ class MainActivity : Activity() {
         val regs = pl.luki.frankenflasher.ota.OplusOta.REGIONS
         val names = mapOf("CN" to tr("Chiny", "China", "Китай"), "EU" to tr("Europa (EEA)", "Europe (EEA)", "Европа (EEA)"), "IN" to tr("Indie", "India", "Индия"),
             "GL" to "Global", "SG" to "Singapur / Global", "RU" to tr("Rosja", "Russia", "Россия"), "TR" to tr("Turcja", "Turkey", "Турция"),
-            "TH" to "Tajlandia", "ID" to "Indonezja", "TW" to "Tajwan", "MY" to "Malezja", "VN" to "Wietnam")
+            "TH" to "Tajlandia", "ID" to "Indonezja", "TW" to "Tajwan", "MY" to "Malezja", "VN" to "Wietnam",
+            "CN_CMCC" to tr("Chiny (China Mobile)", "China (China Mobile)", "Китай (China Mobile)"), "SA" to tr("Arabia Saudyjska", "Saudi Arabia", "Саудовская Аравия"),
+            "MEA" to tr("Bliski Wschod i Afryka", "Middle East & Africa", "Ближний Восток и Африка"), "PH" to tr("Filipiny", "Philippines", "Филиппины"),
+            "ROE" to tr("Europa (poza EEA)", "Europe (non-EEA)", "Европа (вне EEA)"), "LA" to tr("Ameryka Lacinska", "Latin America", "Латинская Америка"),
+            "BR" to tr("Brazylia", "Brazil", "Бразилия"))
         searchableSingle(tr("Region OTA", "OTA region", "Регион OTA"), regs.map { "${it.id}  ·  ${names[it.id] ?: it.id}" }) { i ->
             prefs.edit().putString("dlRegion", regs[i].id).apply()
             otaRegionBtn.text = tr("Region: ", "Region: ", "Регион: ") + regs[i].id
@@ -1204,21 +1209,74 @@ class MainActivity : Activity() {
         busy = true
         exec.execute {
             try {
-                setStep(tr("Szukanie OTA...", "Searching OTA...", "Поиск OTA..."))
-                val r = pl.luki.frankenflasher.ota.OplusOta(::log).query(input, region, null, taste)
-                otaRes = r
-                otaRequery = { pl.luki.frankenflasher.ota.OplusOta { }.query(input, region, null, taste) }
-                archiveResults(input, listOf(Triple(region, taste, r)))
-                val txt = otaText(r)
-                val best = r.best()
+                // wszystkie serie (A, C, F, H, J...) naraz - serwer podaje najnowsza wersje tylko w obrebie serii
+                setStep(tr("Szukanie OTA (wszystkie serie)...", "Searching OTA (all series)...", "Поиск OTA (все серии)..."))
+                val hits = try {
+                    pl.luki.frankenflasher.ota.OtaSearch(::log).latest(input, region, taste) { d, t -> setProgress(d.toLong(), t.toLong()) }
+                } finally { setProgress(0, 0) }
+                if (hits.isEmpty()) {
+                    val r = pl.luki.frankenflasher.ota.OplusOta { }.query(input, region, null, taste)
+                    otaRes = r; otaRequery = null
+                    val txt = otaText(r)
+                    runOnUiThread { otaFound.text = txt }
+                    log("OTA: " + txt.replace('\n', ' ').take(400))
+                    setStep(tr("Nie znaleziono OTA", "No OTA found", "OTA не найдена")); return@execute
+                }
+                archiveResults(input, hits.map { Triple(it.region, it.taste, it.r) })
+                val best = hits.first()
+                otaRes = best.r
+                otaRequery = seriesRequery(input.substringBefore('_'), best.r.otaVersion, best.region, best.taste)
+                    ?: { pl.luki.frankenflasher.ota.OplusOta { }.query(input, region, null, best.taste) }
+                val df = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT)
+                hits.forEach { h ->
+                    log("OTA: [${h.region}${if (h.taste) " beta" else ""}] ${h.r.versionName ?: h.r.otaVersion}  ·  " + tr("seria ", "series ", "серия ") + (h.series ?: "?") +
+                        "  ·  ${h.r.published?.let { df.format(java.util.Date(it)) } ?: "?"}  ·  ${"%.2f".format((h.r.best()?.size ?: 0L) / 1073741824.0)} GB" +
+                        (if (h.source != "OPlus") "  ·  ${h.source}" else ""))
+                }
+                val others = hits.drop(1).joinToString("\n") { "· ${it.r.versionName ?: it.r.otaVersion}${if (it.taste) " beta" else ""}" }
+                val txt = otaText(best.r, best.region + if (best.taste) " beta" else "") +
+                    (if (others.isNotEmpty()) "\n" + tr("Inne serie:", "Other series:", "Другие серии:") + "\n" + others else "")
                 runOnUiThread { otaFound.text = txt }
-                log("OTA: " + txt.replace('\n', ' ').take(400))
-                best?.let { log(tr("Adres: ${it.url}", "URL: ${it.url}", "URL: ${it.url}")) }
-                r.changelog?.let { log(tr("Lista zmian: $it", "Changelog: $it", "Список изменений: $it")) }
-                setStep(if (best != null) tr("Znaleziono OTA - Pobierz", "OTA found - Download", "OTA найдена - «Скачать»") else tr("Nie znaleziono OTA", "No OTA found", "OTA не найдена"))
+                best.r.best()?.let { log(tr("Adres: ${it.url}", "URL: ${it.url}", "URL: ${it.url}")) }
+                best.r.changelog?.let { log(tr("Lista zmian: $it", "Changelog: $it", "Список изменений: $it")) }
+                setStep(tr("Najnowsze: ${best.r.versionName ?: best.r.otaVersion} - Pobierz", "Newest: ${best.r.versionName ?: best.r.otaVersion} - Download", "Новейшая: ${best.r.versionName ?: best.r.otaVersion} - «Скачать»"))
             } catch (e: Exception) {
                 log(tr("BLAD wyszukiwania OTA: ${e.message ?: e}", "OTA search ERROR: ${e.message ?: e}", "ОШИБКА поиска OTA: ${e.message ?: e}")); setStep(tr("BLAD wyszukiwania", "Search ERROR", "ОШИБКА поиска"))
             } finally { busy = false }
+        }
+    }
+
+    /** Pakiet EDL realme (serwis, z firmware) do wersji z wyniku Szukaj - po znalezieniu wczytany jak link. */
+    private fun searchRealmeEdl() {
+        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
+        val r = otaRes
+        val ver = r?.versionName; val ota = r?.otaVersion
+        if (r == null || ver == null || ota == null || !ver.startsWith("RMX")) {
+            log(tr("Najpierw Szukaj (albo wybierz z historii) wersje realme RMX... - pakiet EDL szukam do jej wersji i daty kompilacji",
+                "First Search (or pick from history) a realme RMX... version - the EDL package is searched for its version and build date",
+                "Сначала найдите (или выберите из истории) версию realme RMX... - пакет EDL ищется по её версии и дате сборки")); return
+        }
+        val region = otaFound.text.toString().let { Regex("""^\[([A-Z_]+)""").find(it)?.groupValues?.get(1) } ?: prefs.getString("dlRegion", "CN")!!
+        busy = true; dlCancel = false
+        exec.execute {
+            var link: String? = null
+            try {
+                setStep(tr("Szukanie pakietu EDL realme...", "Searching realme EDL package...", "Поиск пакета EDL realme..."))
+                log(tr("EDL: $ver ($ota, region $region) - sprawdzam nazwy plikow na serwerze realme (do 12000 zapytan HEAD, Przerwij zatrzymuje)",
+                    "EDL: $ver ($ota, region $region) - checking file names on the realme server (up to 12000 HEAD requests, Stop cancels)",
+                    "EDL: $ver ($ota, регион $region) - проверяю имена файлов на сервере realme (до 12000 запросов HEAD, «Стоп» прерывает)"))
+                val t0 = System.currentTimeMillis()
+                link = pl.luki.frankenflasher.ota.OtaSearch(::log).realmeEdl(ver, ota, region, { dlCancel }, ::setProgress)
+                val s = (System.currentTimeMillis() - t0) / 1000
+                when {
+                    link != null -> { log(tr("EDL: znaleziono w $s s: $link", "EDL: found in $s s: $link", "EDL: найдено за $s с: $link")); setStep(tr("Pakiet EDL znaleziony - wczytuje link", "EDL package found - loading link", "Пакет EDL найден - загружаю ссылку")) }
+                    dlCancel -> { log(tr("EDL: przerwano", "EDL: stopped", "EDL: прервано")); setStep(tr("Przerwano", "Stopped", "Прервано")) }
+                    else -> { log(tr("EDL: brak pakietu dla $ver na serwerze realme ($s s) - nie kazda wersja ma pakiet serwisowy", "EDL: no package for $ver on the realme server ($s s) - not every version has a service package", "EDL: нет пакета для $ver на сервере realme ($s с) - не у каждой версии есть сервисный пакет")); setStep(tr("Nie znaleziono pakietu EDL", "No EDL package found", "Пакет EDL не найден")) }
+                }
+            } catch (e: Exception) {
+                log(tr("BLAD EDL: ${e.message ?: e}", "EDL ERROR: ${e.message ?: e}", "ОШИБКА EDL: ${e.message ?: e}")); setStep(tr("BLAD EDL", "EDL ERROR", "ОШИБКА EDL"))
+            } finally { busy = false }
+            link?.let { l -> runOnUiThread { otaLinkEdit.setText(l); loadOtaLink() } }
         }
     }
 
@@ -1241,7 +1299,9 @@ class MainActivity : Activity() {
     /** Zapytanie o serie wersji (np. RMX8899_11.C) w regionie - zwraca najnowsza wersje tej serii. */
     private fun seriesRequery(model: String, otaVersion: String?, region: String, taste: Boolean): (() -> pl.luki.frankenflasher.ota.OplusOta.Result?)? {
         val series = otaVersion?.let { Regex("""^(.+?_11\.[A-Z])""").find(it)?.groupValues?.get(1) } ?: return null
-        return { pl.luki.frankenflasher.ota.OplusOta { }.query(series, region.substringBefore('/'), null, taste) }
+        // wynik z katalogu danielspringer (DS-...) - ponownie rozwijany jest jego adres downloadCheck, nie zapytanie OPlus
+        val reg = region.split('/').firstOrNull { it.isNotEmpty() && !it.startsWith("DS-") } ?: return null
+        return { pl.luki.frankenflasher.ota.OplusOta { }.query(series, reg, null, taste) }
     }
 
     private fun otaArchive(): pl.luki.frankenflasher.ota.OtaArchive {
@@ -1294,24 +1354,15 @@ class MainActivity : Activity() {
         busy = true
         exec.execute {
             try {
-                // serwer zwraca najnowsza wersje w obrebie serii (litera po "_11.": A, C, F, H, J, K... = kolejne generacje ColorOS),
-                // wiec odpytanie kazdej serii w kazdym regionie daje starsze wydania (jak OTA Multi Tools)
+                // najpierw serie w regionie domowym (ktore litery istnieja), potem tylko one w pozostalych regionach,
+                // stabilne i beta; do tego katalog danielspringer - zamiast wszystkich serii wszedzie
                 val base = input.substringBefore('_')
-                val letters = listOf("A", "C", "F", "H", "J", "K", "L")
-                val regs = pl.luki.frankenflasher.ota.OplusOta.REGIONS.map { it.id }
-                val jobs = regs.flatMap { r -> letters.map { l -> Triple(r, "${base}_11.$l", false) } } +
-                    regs.flatMap { r -> listOf("J", "K", "L").map { l -> Triple(r, "${base}_11.$l", true) } }
-                setStep(tr("Szukanie: ${regs.size} regionow x ${letters.size} serii (${jobs.size} zapytan)...", "Searching: ${regs.size} regions x ${letters.size} series (${jobs.size} queries)...", "Поиск: ${regs.size} регионов x ${letters.size} серий (${jobs.size} запросов)..."))
-                val quiet = pl.luki.frankenflasher.ota.OplusOta { }
-                val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
-                val done = java.util.concurrent.atomic.AtomicInteger()
+                val home = prefs.getString("dlRegion", "CN")!!
+                setStep(tr("Szukanie we wszystkich regionach...", "Searching all regions...", "Поиск во всех регионах..."))
                 val found = try {
-                    jobs.map { (reg, ver, taste) -> pool.submit<Triple<String, Boolean, pl.luki.frankenflasher.ota.OplusOta.Result?>> {
-                        val r = try { quiet.query(ver, reg, null, taste) } catch (_: Exception) { null }
-                        setProgress(done.incrementAndGet().toLong(), jobs.size.toLong())
-                        Triple(reg, taste, r)
-                    } }.map { it.get() }
-                } finally { pool.shutdownNow(); setProgress(0, 0) }
+                    pl.luki.frankenflasher.ota.OtaSearch(::log).allRegions(input, home) { d, t -> setProgress(d.toLong(), t.toLong()) }
+                        .map { Triple(it.region, it.taste, it.r as pl.luki.frankenflasher.ota.OplusOta.Result?) }
+                } finally { setProgress(0, 0) }
                 archiveResults(base, found.mapNotNull { (rg, t, r) -> r?.let { Triple(rg, t, it) } })
                 // ten sam pakiet (adres) w kilku regionach pokazany raz
                 // ten sam pakiet (MD5 albo wersja) z kilku regionow/serii - raz, z lista regionow
@@ -1321,7 +1372,11 @@ class MainActivity : Activity() {
                 }
                 val hits = groups.values.map { g ->
                     Triple(g.map { it.first }.distinct().joinToString("/"), g.first().second, g.first().third)
-                }.sortedByDescending { it.third!!.published ?: 0L }
+                }.sortedWith { a, b ->
+                    var d = pl.luki.frankenflasher.ota.OtaSearch.compareVersion(b.third!!.versionName, a.third!!.versionName)
+                    if (d == 0) d = (b.third!!.published ?: 0L).compareTo(a.third!!.published ?: 0L)
+                    d
+                }
                 if (hits.isEmpty()) {
                     log(tr("Nie znaleziono OTA dla $input w zadnym regionie", "No OTA for $input in any region", "Нет OTA для $input ни в одном регионе")); setStep(tr("Nie znaleziono OTA", "No OTA found", "OTA не найдена")); return@execute
                 }
