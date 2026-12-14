@@ -1724,8 +1724,11 @@ class MainActivity : Activity() {
             try {
                 setStep(tr("Sprawdzanie sum...", "Verifying checksums...", "Проверка контрольных сумм..."))
                 val images = fw.groups.values.flatten().filter { it.uri != null }.associate { it.base to it.uri!! }
-                val bad = OtaExtractor(this, ::log, ::setProgress).verify(inUri, otaName, images)
-                if (bad.isEmpty()) { log(tr("Wszystkie sumy SHA-256 zgodne", "All SHA-256 checksums match", "Все контрольные суммы SHA-256 совпадают")); setStep(tr("Sumy OK - mozna flashowac", "Checksums OK - ready to flash", "Контрольные суммы в порядке - готово к прошивке")) }
+                val ex = OtaExtractor(this, ::log, ::setProgress)
+                val bad = ex.verify(inUri, otaName, images)
+                val unv = ex.unverified
+                if (bad.isEmpty() && unv.isEmpty()) { log(tr("Wszystkie sumy SHA-256 zgodne", "All SHA-256 checksums match", "Все контрольные суммы SHA-256 совпадают")); setStep(tr("Sumy OK - mozna flashowac", "Checksums OK - ready to flash", "Контрольные суммы в порядке - готово к прошивке")) }
+                else if (bad.isEmpty()) { log(tr("Sumy zgodne, ale NIESPRAWDZONE (brak sumy w OTA): ${unv.joinToString()}", "Checksums match, but NOT VERIFIED (no checksum in OTA): ${unv.joinToString()}", "Суммы совпадают, но НЕ ПРОВЕРЕНЫ (нет суммы в OTA): ${unv.joinToString()}")); setStep(tr("Sumy zgodne, ${unv.size} niesprawdzonych", "Checksums match, ${unv.size} not verified", "Суммы совпадают, не проверено: ${unv.size}")) }
                 else { bad.forEach { log("BLAD: $it") }; setStep(tr("BLEDNE SUMY (${bad.size}) - nie flashuj", "BAD CHECKSUMS (${bad.size}) - do not flash", "НЕВЕРНЫЕ КОНТРОЛЬНЫЕ СУММЫ (${bad.size}) - не прошивайте")) }
             } catch (e: Exception) {
                 log(tr("BLAD sprawdzania: ${e.message ?: e}", "VERIFY ERROR: ${e.message ?: e}", "ОШИБКА ПРОВЕРКИ: ${e.message ?: e}")); setStep(tr("BLAD sprawdzania", "VERIFY ERROR", "ОШИБКА ПРОВЕРКИ"))
@@ -1738,24 +1741,37 @@ class MainActivity : Activity() {
         flashFolder(fw, "Flash firmware")
     }
 
+    /**
+     * Okno potwierdzenia pokazuje PLAN wyliczony z telefonu (tryb, sloty, co zostanie usuniete, AVB, dane, restart) -
+     * ten sam, ktory potem wykonuje FirmwareFlasher; inny stan telefonu przy flashu = przerwanie przed zapisem.
+     */
     private fun flashFolder(fw: FirmwareFolder, title: String) {
         if (fb == null) { log(tr("Najpierw nacisnij Polacz", "Tap Connect first", "Сначала нажмите «Подключить»")); return }
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMessage(fw.summary() + tr("\n\nWgrac na podlaczony telefon (", "\n\nFlash to the connected phone (", "\n\nПрошить подключённый телефон (") + (if (opt.switchSlot) tr("przelaczenie na drugi slot", "switch to the other slot", "переключение на другой слот") else if (opt.bothSlots) tr("oba sloty", "both slots", "оба слота") else tr("aktualny slot", "current slot", "текущий слот")) + tr(")? Wszystko w fastbootd. Nie odlaczaj kabla do konca.", ")? Everything in fastbootd. Do not unplug the cable until done.", ")? Всё в fastbootd. Не отключайте кабель до окончания.") +
-                (if (opt.wipeData) tr("\n\nUWAGA: WSZYSTKIE DANE na telefonie (zdjecia, aplikacje, konta) zostana USUNIETE.", "\n\nWARNING: ALL DATA on the phone (photos, apps, accounts) will be ERASED.", "\n\nВНИМАНИЕ: ВСЕ ДАННЫЕ на телефоне (фото, приложения, аккаунты) будут СТЁРТЫ.") else ""))
-            .setPositiveButton("Flash") { _, _ ->
-                withFb { f ->
-                    try {
-                        FirmwareFlasher(fw, opt, ::log, ::setStep, ::setProgress, ::reconnectBlocking).run(f)
-                    } catch (e: Exception) {
-                        setStep("BLAD: ${e.message}")
-                        throw e
-                    } finally { setProgress(0, 0) }
+        withFb { f ->
+            setStep(tr("Plan flashu - odczyt telefonu...", "Flash plan - reading the phone...", "План прошивки - чтение телефона..."))
+            val v = pl.luki.frankenflasher.firmware.FlashPlan.vars(try { f.getVarAll() } catch (_: Exception) { emptyList() }).toMutableMap()
+            if (v["current-slot"].isNullOrBlank()) try { v["current-slot"] = f.getVar("current-slot").trim() } catch (_: Exception) {}
+            if (v["has-slot:boot"].isNullOrBlank()) try { v["has-slot:boot"] = f.getVar("has-slot:boot").trim() } catch (_: Exception) {}
+            val plan = pl.luki.frankenflasher.firmware.FlashPlan.make(fw, opt, v)
+            setStep(tr("Sprawdz plan i potwierdz", "Check the plan and confirm", "Проверьте план и подтвердите"))
+            runOnUiThread {
+                val d = AlertDialog.Builder(this)
+                    .setTitle(title)
+                    .setMessage(fw.summary() + "\n\n" + plan.describe() + "\n\n" + tr("Nie odlaczaj kabla do konca.", "Do not unplug the cable until done.", "Не отключайте кабель до окончания."))
+                    .setNegativeButton(tr("Anuluj", "Cancel", "Отмена"), null)
+                if (plan.blocker == null) d.setPositiveButton("Flash") { _, _ ->
+                    withFb { f2 ->
+                        try {
+                            FirmwareFlasher(fw, opt, ::log, ::setStep, ::setProgress, ::reconnectBlocking).run(f2, plan)
+                        } catch (e: Exception) {
+                            setStep(tr("BLAD: ${e.message}", "ERROR: ${e.message}", "ОШИБКА: ${e.message}"))
+                            throw e
+                        } finally { setProgress(0, 0) }
+                    }
                 }
+                d.show()
             }
-            .setNegativeButton(tr("Anuluj", "Cancel", "Отмена"), null)
-            .show()
+        }
     }
 
     // ---------------- Komendy ----------------

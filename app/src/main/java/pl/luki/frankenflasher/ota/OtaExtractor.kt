@@ -81,8 +81,13 @@ class OtaExtractor(
         return md.digest()
     }
 
-    /** Sprawdza rozpakowane obrazy (wg nazwy) z sumami SHA-256 zapisanymi w OTA. Zwraca liste bledow. */
+    /** Obrazy bez sumy w OTA przy ostatnim [verify] - "niesprawdzone", nie "zgodne". */
+    var unverified: List<String> = emptyList()
+        private set
+
+    /** Sprawdza rozpakowane obrazy (wg nazwy) z sumami SHA-256 zapisanymi w OTA. Zwraca liste bledow; bez sumy -> [unverified]. */
     fun verify(input: Uri, inputName: String, images: Map<String, Uri>): List<String> {
+        val unv = ArrayList<String>()
         val (pfd, info) = openPayload(input, inputName)
         pfd.close()
         val total = info.parts.sumOf { it.size }
@@ -92,13 +97,14 @@ class OtaExtractor(
             val u = images[p.name]
             when {
                 u == null -> bad += tr("${p.name}: brak pliku", "${p.name}: file missing", "${p.name}: файл отсутствует")
-                p.hash == null -> log(tr("  ${p.name}: brak sumy w OTA - pominieto", "  ${p.name}: no checksum in OTA - skipped", "  ${p.name}: нет контрольной суммы в OTA - пропущено"))
+                p.hash == null -> { unv += p.name; log(tr("  ${p.name}: brak sumy w OTA - NIESPRAWDZONY", "  ${p.name}: no checksum in OTA - NOT VERIFIED", "  ${p.name}: нет контрольной суммы в OTA - НЕ ПРОВЕРЕН")) }
                 else -> {
                     val h = sha256(u) { n -> done += n; progress(done, total) }
                     if (h.contentEquals(p.hash)) log("  OK ${p.name}") else bad += tr("${p.name}: ZLA SUMA", "${p.name}: BAD CHECKSUM", "${p.name}: НЕВЕРНАЯ КОНТРОЛЬНАЯ СУММА")
                 }
             }
         }
+        unverified = unv
         return bad
     }
 
