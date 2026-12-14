@@ -25,6 +25,7 @@ from audio_config import configure_audio
 from runtime_fixes import configure_runtime_fixes
 from lafa_ports import configure_lafa_ports
 from reboot_safety import configure_reboot_safety
+from key_guard import disable_key_deletion
 
 REFERENCE_SHA = '80b0cbb97a969b4df1ec4c9e51056c4a6433e3536364e987666186f3c5fd7573'
 
@@ -92,10 +93,7 @@ def main():
     report['screen_timeout'] = enable_screen_timeout(device)
     report['lafa_ports'] = configure_lafa_ports(device)
     report['reboot_safety'] = configure_reboot_safety(device)
-    prop = device / 'system.prop'
-    text = prop.read_text().replace('ro.crypto.metadata_init_delete_all_keys.enabled=true',
-                                    'ro.crypto.metadata_init_delete_all_keys.enabled=false')
-    prop.write_text(text)
+    report['key_deletion'] = disable_key_deletion(device / 'system.prop')
     # Keep the Neo8 hardware configuration. Use AERA's supported build controls.
     with (device / 'BoardConfig.mk').open('a') as f:
         f.write('\n# Experimental AERA Neo8 integration\n'

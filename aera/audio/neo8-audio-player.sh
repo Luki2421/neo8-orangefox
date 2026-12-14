@@ -108,6 +108,14 @@ bind() {
     mkdir -p "$dst" 2>/dev/null
     if [ "$3" = r ]; then
         mount --rbind "$src" "$dst" 2>/dev/null || mount -o rbind "$src" "$dst" 2>/dev/null || mount --bind "$src" "$dst"
+    elif [ "$3" = ro ]; then
+        # Read-only view; never leave a writable bind behind if that fails.
+        mount --bind "$src" "$dst" || return 1
+        mount -o remount,bind,ro "$dst" || {
+            umount "$dst"
+            echo "neo8-audio: cannot make $2 read-only; leaving it out of the chroot"
+            return 1
+        }
     else
         mount --bind "$src" "$dst"
     fi
@@ -147,7 +155,9 @@ bind /sys /sys r
 # Scratch /data for calibration deltas; the real /data is never exposed.
 grep -q " $ROOT/data " /proc/mounts || { mkdir -p "$ROOT/data" && mount -t tmpfs tmpfs "$ROOT/data"; }
 mkdir -p "$ROOT/data/vendor/audio/acdbdata/delta" "$ROOT/data/vendor/audio_dsp" "$ROOT/data/vendor/audio/memlog"
-bind /mnt/vendor/persist /mnt/vendor/persist
+# persist holds per-device data (calibration, MAC addresses): the stock DSP
+# daemons only read it, so they get a read-only view.
+bind /mnt/vendor/persist /mnt/vendor/persist ro
 bind "$STOCK/dsp" /vendor/dsp
 bind "$STOCK/modem" /vendor/firmware_mnt
 mkdir -p "$ROOT/linkerconfig"

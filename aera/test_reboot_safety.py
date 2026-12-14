@@ -75,7 +75,8 @@ def run_hook():
                        NEO8_BEFORE_REBOOT_TOYBOX=str(tmp / 'toybox'),
                        NEO8_BEFORE_REBOOT_LOG=str(tmp / 'hook.log'),
                        NEO8_BEFORE_REBOOT_MEDIA=str(tmp / 'media'),
-                       NEO8_BEFORE_REBOOT_NET=str(tmp / 'media'))
+                       NEO8_BEFORE_REBOOT_NET=str(tmp / 'media'),
+                       NEO8_WIFI_START_MARK=str(tmp / 'no-mark'))
             start = time.monotonic()
             subprocess.run(['sh', str(HERE / 'reboot/beforereboot.sh')], env=env,
                            check=True, timeout=30, stdout=subprocess.DEVNULL)
@@ -135,7 +136,8 @@ def run_hook_wlan_start():
                        NEO8_BEFORE_REBOOT_PROC=str(tmp / 'proc'),
                        NEO8_BEFORE_REBOOT_NET=str(tmp / 'net'),
                        NEO8_BEFORE_REBOOT_WLAN_WAIT='250' if case == 'released' else '30',
-                       NEO8_BEFORE_REBOOT_WLAN_SETTLE='30')
+                       NEO8_BEFORE_REBOOT_WLAN_SETTLE='30',
+                       NEO8_WIFI_START_MARK=str(tmp / 'no-mark'))
             timers = []
             if case == 'released':
                 timers = [threading.Timer(3.0, shutil.rmtree, [task]),
@@ -162,6 +164,54 @@ def run_hook_wlan_start():
             assert log.rstrip().endswith('Neo8 before-reboot: done'), log
             timings[case] = round(elapsed, 1)
     return timings
+
+
+def host_uptime():
+    return float(Path('/proc/uptime').read_text().split()[0])
+
+
+def run_hook_marker():
+    """No task blocked in the driver, but the Wi-Fi loader's marker says a WLAN
+    start is in progress (its 8 s settle): wait for wlan0. Ignore a stale
+    marker and one that is obsolete because wlan0 already exists."""
+    results = {}
+    for case, age, wlan0_at in (('fresh', 5, 2.0), ('stale', 120, None), ('done', 5, 0)):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            calls = stand_ins(tmp, 0, 'nothing-matches')
+            (tmp / 'net').mkdir()
+            (tmp / 'proc').mkdir()
+            if wlan0_at == 0:
+                (tmp / 'net' / 'wlan0').mkdir()
+            mark = tmp / 'mark'
+            mark.write_text('%.2f\n' % (host_uptime() - age))
+            env = dict(os.environ, NEO8_BEFORE_REBOOT_PATH='%s:/usr/bin:/bin' % tmp,
+                       NEO8_BEFORE_REBOOT_TOYBOX=str(tmp / 'toybox'),
+                       NEO8_BEFORE_REBOOT_LOG=str(tmp / 'hook.log'),
+                       NEO8_BEFORE_REBOOT_MEDIA=str(tmp / 'none'),
+                       NEO8_BEFORE_REBOOT_PROC=str(tmp / 'proc'),
+                       NEO8_BEFORE_REBOOT_NET=str(tmp / 'net'),
+                       NEO8_WIFI_START_MARK=str(mark))
+            timer = threading.Timer(wlan0_at, (tmp / 'net' / 'wlan0').mkdir) if wlan0_at else None
+            start = time.monotonic()
+            if timer:
+                timer.start()
+            subprocess.run(['sh', str(HERE / 'reboot/beforereboot.sh')], env=env, check=True, timeout=60)
+            elapsed = time.monotonic() - start
+            if timer:
+                timer.join()
+            log = (tmp / 'hook.log').read_text()
+            if case == 'fresh':
+                assert 'Wi-Fi loader marker, last attempt' in log, log
+                assert 'Waiting up to 25.0 s for wlan0' in log, log
+                assert 'WLAN driver start finished (wlan0 after' in log, log
+                assert 'toybox ifconfig wlan0 down' in calls.read_text()
+                assert 2.0 < elapsed < 6, elapsed
+            else:
+                assert 'marker' not in log and 'Waiting up to' not in log, log
+                assert elapsed < 4, elapsed
+            results[case] = round(elapsed, 1)
+    return results
 
 
 def run_order():
@@ -291,6 +341,7 @@ def main():
     if not args.device and not args.recovery_root:
         elapsed = run_hook()
         wlan = run_hook_wlan_start()
+        wlan.update(('marker ' + case, value) for case, value in run_hook_marker().items())
         run_order()
         synthetic_tree()
         print('reboot safety checks passed (hook: %s s with a stubborn task; WLAN driver start: %s)'

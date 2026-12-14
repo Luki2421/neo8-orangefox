@@ -1,6 +1,10 @@
 --- a/Decrypt.cpp
 +++ b/Decrypt.cpp
-@@ -24,7 +24,9 @@
+@@ -21,10 +21,13 @@
+ #include <map>
+ #include <string>
+ 
++#include <ctype.h>
  #include <errno.h>
  #include <stdio.h>
  #include <stdlib.h>
@@ -10,7 +14,7 @@
  #include <sys/types.h>
  
  #include <keyutils.h>
-@@ -44,10 +46,11 @@
+@@ -44,10 +47,11 @@
  #include <future>
  #include <algorithm>
  #include <chrono>
@@ -23,11 +27,10 @@
  #include <base/threading/platform_thread.h>
  #include <android/hardware/confirmationui/1.0/types.h>
  #include <aidl/android/hardware/gatekeeper/IGatekeeper.h>
-@@ -102,6 +105,31 @@
- using android::hardware::gatekeeper::V1_0::GatekeeperResponse;
+@@ -103,6 +107,107 @@ using android::hardware::gatekeeper::V1_0::GatekeeperResponse;
  using GKResponse = ::android::service::gatekeeper::GateKeeperResponse;
  using GKResponseCode = ::android::service::gatekeeper::ResponseCode;
-+
+ 
 +static std::string readRecoveryBuildProperty(const std::vector<std::string>& paths,
 +		const std::string& property_name) {
 +	for (const auto& path : paths) {
@@ -52,14 +55,90 @@
 +	}
 +	return "";
 +}
- 
++
++// Neo8: KeyMint has to run with the installed stock ROM's version and patch
++// levels. Read them from the stock partition itself through a private
++// read-only mount of the active slot (as prepdecrypt does with /s and /v),
++// never from the recovery's own /system, /vendor or properties.
++static std::string readStockBuildProperty(const std::string& partition,
++		const std::vector<std::string>& files, const std::string& property_name) {
++	const std::string suffix = android::base::GetProperty("ro.boot.slot_suffix", "");
++	const std::string mount_point = "/tmp/neo8-stock-" + partition;
++	const std::string devices[] = {
++		"/dev/block/mapper/" + partition + suffix,
++		"/dev/block/bootdevice/by-name/" + partition + suffix,
++	};
++	mkdir(mount_point.c_str(), 0700);
++	for (const auto& device : devices) {
++		if (access(device.c_str(), F_OK) != 0)
++			continue;
++		for (const char* type : {"erofs", "ext4"}) {
++			// noload: never replay an ext4 journal, so the probe writes nothing.
++			if (mount(device.c_str(), mount_point.c_str(), type,
++			          MS_RDONLY | MS_NOATIME | MS_NODEV | MS_NOSUID | MS_NOEXEC,
++			          strcmp(type, "ext4") == 0 ? "noload" : nullptr) != 0)
++				continue;
++			std::vector<std::string> paths;
++			for (const auto& file : files)
++				paths.push_back(mount_point + "/" + file);
++			const std::string value = readRecoveryBuildProperty(paths, property_name);
++			if (umount2(mount_point.c_str(), 0) != 0)
++				umount2(mount_point.c_str(), MNT_DETACH);
++			rmdir(mount_point.c_str());
++			if (value.empty())
++				printf("Neo8 KeyMint: %s is missing in stock %s%s\n",
++				       property_name.c_str(), partition.c_str(), suffix.c_str());
++			return value;
++		}
++	}
++	rmdir(mount_point.c_str());
++	printf("Neo8 KeyMint: cannot mount stock %s%s read-only\n", partition.c_str(), suffix.c_str());
++	ALOGE("Neo8 KeyMint: cannot mount stock %s%s read-only", partition.c_str(), suffix.c_str());
++	return "";
++}
++
++// Stock values go into "resetprop" command lines: accept only well-formed ones.
++// Recovery's own properties may carry 99.87.36 / 2099-12-31.
++static bool validStockOsVersion(const std::string& version) {
++	if (version.size() < 2 || version.size() > 8) return false;
++	size_t digits = 0;
++	while (digits < version.size() && isdigit(static_cast<unsigned char>(version[digits]))) ++digits;
++	if (digits != 2) return false;
++	const int major = std::stoi(version.substr(0, 2));
++	if (major < 14 || major > 30) return false;
++	for (size_t i = digits; i < version.size(); ++i) {
++		const char c = version[i];
++		if (c == '.') {
++			if (i + 1 == version.size() || version[i + 1] == '.') return false;
++		} else if (!isdigit(static_cast<unsigned char>(c))) {
++			return false;
++		}
++	}
++	return true;
++}
++
++static bool validStockPatchLevel(const std::string& patch) {
++	if (patch.size() != 10 || patch[4] != '-' || patch[7] != '-') return false;
++	for (size_t i = 0; i < patch.size(); ++i) {
++		if (i != 4 && i != 7 && !isdigit(static_cast<unsigned char>(patch[i]))) return false;
++	}
++	const int year = std::stoi(patch.substr(0, 4));
++	const int month = std::stoi(patch.substr(5, 2));
++	const int day = std::stoi(patch.substr(8, 2));
++	if (year < 2000 || year >= 2099 || month < 1 || month > 12) return false;
++	const int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
++	int limit = days[month - 1];
++	if (month == 2 && (year % 400 == 0 || (year % 4 == 0 && year % 100 != 0))) ++limit;
++	return day >= 1 && day <= limit;
++}
++
  inline std::string hidlVec2String(const ::keystore::hidl_vec<uint8_t>& value) {
      return std::string(reinterpret_cast<const std::string::value_type*>(&value[0]), value.size());
-@@ -394,6 +422,64 @@
- 	unsigned char version;
+ }
+@@ -395,6 +500,64 @@ struct weaver_data_struct {
  	int slot;
  };
-+
+ 
 +static void Prepare_Neo8_Weaver_Backend() {
 +	static bool prepared = false;
 +	if (prepared)
@@ -117,10 +196,11 @@
 +	property_set("ctl.restart", "vendor.weaver_tms");
 +	usleep(1000000);
 +}
- 
++
  /* C++ replacement for
   * https://android.googlesource.com/platform/frameworks/base/+/android-8.0.0_r23/services/core/java/com/android/server/locksettings/SyntheticPasswordManager.java#501
-@@ -503,6 +589,173 @@
+  * called here
+@@ -503,6 +666,156 @@ namespace keystore {
  		dstof.close();
  	}
  
@@ -169,51 +249,34 @@
 +	}
 +
 +	bool setRecoveryKeyMintEnvironment(bool stock_environment) {
-+		const std::vector<std::string> system_props = {
-+			"/system_root/system/build.prop",
-+			"/system_root/build.prop",
-+			"/system/system/build.prop",
-+			"/system/build.prop",
-+		};
-+		const std::vector<std::string> vendor_props = {
-+			"/vendor/build.prop",
-+			"/vendor/etc/build.prop",
-+		};
-+
 +		// Always configure KeyMint with values from the installed stock ROM.
 +		// A future patch level can make hardware-backed keys require an upgrade
-+		// and leave the following Android boot unable to open those keys.
++		// and leave the following Android boot unable to open those keys, so
++		// there is no fallback to the recovery's own values: without valid
++		// stock values the switch is refused.
 +		std::string os_version = android::base::GetProperty("twrp.keymint.osver", "");
 +		if (os_version.empty())
-+			os_version = readRecoveryBuildProperty(system_props, "ro.build.version.release");
-+		if (os_version.empty())
-+			os_version = android::base::GetProperty(
-+				"ro.bootimage.build.version.release",
-+				android::base::GetProperty("ro.build.version.release", "16"));
++			os_version = readStockBuildProperty("system",
++				{"system/build.prop", "build.prop"}, "ro.build.version.release");
 +
 +		std::string os_patch = android::base::GetProperty("twrp.keymint.ospatch", "");
 +		if (os_patch.empty())
-+			os_patch = readRecoveryBuildProperty(
-+				system_props, "ro.build.version.security_patch");
-+		if (os_patch.empty())
-+			os_patch = android::base::GetProperty(
-+				"ro.bootimage.build.version.security_patch",
-+				android::base::GetProperty("ro.build.version.security_patch", ""));
-+		if (os_patch.empty()) {
-+			printf("KeyMint environment: stock OS patch level is unavailable\n");
-+			ALOGE("Neo8 KeyMint: stock OS patch level is unavailable");
-+			return false;
-+		}
++			os_patch = readStockBuildProperty("system",
++				{"system/build.prop", "build.prop"}, "ro.build.version.security_patch");
 +
 +		std::string vendor_patch = android::base::GetProperty("twrp.keymint.venpatch", "");
 +		if (vendor_patch.empty())
-+			vendor_patch = readRecoveryBuildProperty(
-+				vendor_props, "ro.vendor.build.security_patch");
-+		if (vendor_patch.empty())
-+			vendor_patch = android::base::GetProperty(
-+				"ro.vendor.build.security_patch", os_patch);
-+		if (vendor_patch.empty())
-+			vendor_patch = os_patch;
++			vendor_patch = readStockBuildProperty("vendor",
++				{"build.prop", "etc/build.prop"}, "ro.vendor.build.security_patch");
++
++		if (!validStockOsVersion(os_version) || !validStockPatchLevel(os_patch) ||
++		    !validStockPatchLevel(vendor_patch)) {
++			printf("KeyMint environment: valid stock OS/vendor values are required "
++			       "(os='%s' patch='%s' vendor='%s'); refusing\n",
++			       os_version.c_str(), os_patch.c_str(), vendor_patch.c_str());
++			ALOGE("Neo8 KeyMint: invalid or missing stock values; refusing");
++			return false;
++		}
 +		char command[256];
 +		char service_state[PROPERTY_VALUE_MAX] = {};
 +		const char* request_name = stock_environment ? "stock-user-key" : "metadata/CE";
@@ -294,7 +357,7 @@
  	/* C++ replacement for function of the same name
  	* https://android.googlesource.com/platform/frameworks/base/+/android-8.0.0_r23/services/core/java/com/android/server/locksettings/SyntheticPasswordManager.java#867
  	* returning an empty string indicates an error */
-@@ -554,6 +807,11 @@
+@@ -554,6 +867,11 @@ namespace keystore {
  			KeystoreInfo keystore_info;
  			std::string handle = keystore_info.getHandle(user_id);
  			std::string keystore_alias = keystore_info.getAlias(handle);
@@ -306,7 +369,7 @@
  			int32_t error_code;
  			unsigned char* cipher_text = (unsigned char*)byteptr + 12; // The cipher text comes immediately after the IV
  			std::string cipher_text_str(byteptr, byteptr + spblob_data.size() - 14);
-@@ -676,14 +934,16 @@
+@@ -676,15 +994,17 @@ bool Is_Weaver(const std::string& spblob_path, const std::string& handle_str) {
  		spblob_path + "0" + handle_str + ".weaver",
  		spblob_path + "00" + handle_str + ".weaver"
  	};
@@ -317,31 +380,29 @@
 +			printf("Neo8: Weaver metadata found at '%s'\n", weaver_file.c_str());
  			return true;
 -			break;
--		}
--	}
-+		}
-+	}
+ 		}
+ 	}
 +	printf("Neo8: no Weaver metadata found for handle '%s'\n", handle_str.c_str());
  	return false;
  }
-+
  
++
  bool Free_Return(bool retval, void* weaver_key, password_data_struct* pwd) {
  	printf("Free_Return\n");
-@@ -700,13 +960,28 @@
+ 	if (weaver_key)
+@@ -700,14 +1020,29 @@ bool Decrypt_CE_storage(const userid_t user_id, const std::string& secret) {
  	printf("Attempting to unlock user storage\n");
  	int flags = android::os::IVold::STORAGE_FLAG_CE;
  	if (!fscrypt_unlock_ce_storage(user_id, secret)) {
 -		printf("fscrypt_unlock_ce_storage returned fail\n");
 -		return false;
--	}
 +		printf("fscrypt_unlock_ce_storage returned fail, retrying after 1s...\n");
 +		sleep(1);
 +		if (!fscrypt_unlock_ce_storage(user_id, secret)) {
 +			printf("fscrypt_unlock_ce_storage failed on retry\n");
 +			return false;
 +		}
-+	}
+ 	}
 +	// Wait for wrappedkey to take effect asynchronously on sm88xx.
 +	printf("Waiting for CE key to settle (wrappedkey async)...\n");
 +	sleep(1);
@@ -349,7 +410,7 @@
  	if (!fscrypt_prepare_user_storage("", user_id, flags)) {
  		printf("failed to fscrypt_prepare_user_storage\n");
  		return false;
-+	}
+ 	}
 +	// Create /data/media directories if they don't exist (fixes errno=2 on bind mount)
 +	if (user_id == 0) {
 +		printf("Ensuring /data/media directories exist...\n");
@@ -357,10 +418,11 @@
 +		chown("/data/media", 1023, 1023);
 +		mkdir("/data/media/0", 0770);
 +		chown("/data/media/0", 1023, 1023);
- 	}
++	}
  	printf("User %i Decrypted Successfully!\n", user_id);
  	return true;
-@@ -730,6 +1005,13 @@
+ }
+@@ -730,6 +1065,13 @@ bool Decrypt_User_Synth_Pass(const userid_t user_id, const std::string& Password
  	char spblob_path_char[PATH_MAX];
  	sprintf(spblob_path_char, "/data/system_de/%d/spblob/", user_id);
  	std::string spblob_path = spblob_path_char;
@@ -374,7 +436,7 @@
  	long handle = 0;
  	// Get the handle: https://android.googlesource.com/platform/frameworks/base/+/android-8.0.0_r23/services/core/java/com/android/server/locksettings/LockSettingsService.java#2017
  	KeystoreInfo keystore_info;
-@@ -775,6 +1057,7 @@
+@@ -775,6 +1117,7 @@ bool Decrypt_User_Synth_Pass(const userid_t user_id, const std::string& Password
  		}
  		// Now we start driving weaverVerify: https://android.googlesource.com/platform/frameworks/base/+/android-8.0.0_r23/services/core/java/com/android/server/locksettings/SyntheticPasswordManager.java#343
  		// Called from https://android.googlesource.com/platform/frameworks/base/+/android-8.0.0_r23/services/core/java/com/android/server/locksettings/SyntheticPasswordManager.java#776
@@ -382,7 +444,7 @@
  		android::vold::Weaver weaver;
  		if (!weaver) {
  			printf("Failed to get weaver service\n");
-@@ -947,13 +1230,55 @@
+@@ -947,13 +1290,55 @@ bool Decrypt_User_Synth_Pass(const userid_t user_id, const std::string& Password
  	// Now we will handle https://android.googlesource.com/platform/frameworks/base/+/android-8.0.0_r23/services/core/java/com/android/server/locksettings/SyntheticPasswordManager.java#816
  	// Plus we will include the last bit that computes the disk decrypt key found in:
  	// https://android.googlesource.com/platform/frameworks/base/+/android-8.0.0_r23/services/core/java/com/android/server/locksettings/SyntheticPasswordManager.java#153
@@ -439,7 +501,7 @@
  	if (!Decrypt_CE_storage(user_id, secret)) {
  		return Free_Return(retval, weaver_key, &pwd);
  	}
-@@ -966,17 +1291,26 @@
+@@ -966,17 +1351,26 @@ extern "C" int Get_Password_Type(const userid_t user_id, std::string& filename)
  	struct stat st;
  	char spblob_path_char[PATH_MAX];
  	sprintf(spblob_path_char, "/data/system_de/%d/spblob/", user_id);
@@ -473,7 +535,7 @@
  		// In Android <11 type 2 is PIN or password
  		// In Android 11+ type 3 is PIN and type 4 is password
  		if (pwd.password_type == 2) {
-@@ -995,23 +1329,38 @@
+@@ -995,23 +1389,38 @@ extern "C" int Get_Password_Type(const userid_t user_id, std::string& filename)
  		printf("using default password\n");
  		return 0; // We'll try the default password
  	}
@@ -486,14 +548,6 @@
 -		path = "/data/system/users/";
 -		path += user_id_str;
 -		path += "/";
--	}
--	filename = path + "gatekeeper.password.key";
--	if (stat(filename.c_str(), &st) == 0 && st.st_size > 0)
--		return 1;
--	filename = path + "gatekeeper.pattern.key";
--	if (stat(filename.c_str(), &st) == 0 && st.st_size > 0)
--		return 2;
--	printf("Unable to locate gatekeeper password file '%s'\n", filename.c_str());
 +
 +fallback_gatekeeper:
 +	char user_id_str[5];
@@ -524,12 +578,19 @@
 +			printf("Using gatekeeper pattern file '%s'\n", filename.c_str());
 +			return 2;
 +		}
-+	}
+ 	}
+-	filename = path + "gatekeeper.password.key";
+-	if (stat(filename.c_str(), &st) == 0 && st.st_size > 0)
+-		return 1;
+-	filename = path + "gatekeeper.pattern.key";
+-	if (stat(filename.c_str(), &st) == 0 && st.st_size > 0)
+-		return 2;
+-	printf("Unable to locate gatekeeper password file '%s'\n", filename.c_str());
 +	printf("Unable to locate gatekeeper password file for user '%i'\n", user_id);
  	filename = "";
  	return 0;
  }
-@@ -1029,19 +1378,26 @@
+@@ -1029,19 +1438,26 @@ extern "C" bool Decrypt_User(const userid_t user_id, const std::string& Password
  	}
      std::string filename;
      bool Default_Password = (Password == "!");
@@ -561,7 +622,7 @@
  	// printf("password filename is '%s'\n", filename.c_str());
 --- a/KeyStorage.cpp
 +++ b/KeyStorage.cpp
-@@ -335,13 +335,8 @@
+@@ -335,13 +335,8 @@ static KeystoreOperation BeginKeystoreOp(Keystore& keystore, const std::string&
  
      auto blob_file = dir + "/" + kFn_keymaster_key_blob;
      LOG(INFO) << "reading blob_file: " << blob_file;
@@ -577,13 +638,14 @@
      std::lock_guard<std::mutex> lock(key_upgrade_lock);
  
      std::string blob;
-@@ -359,18 +354,10 @@
+@@ -359,18 +354,10 @@ static KeystoreOperation BeginKeystoreOp(Keystore& keystore, const std::string&
      auto opHandle = keystore.begin(blob, inParams, outParams);
      if (!opHandle) return opHandle;
  
 -    // If key blob wasn't upgraded, nothing left to do.
 -    // if (!opHandle.getUpgradedBlob()) return opHandle;
--
++    if (!opHandle.getUpgradedBlob()) return opHandle;
+ 
 -//     if (already_upgraded) {
 -//         LOG(ERROR) << "Unexpected case; already-upgraded key " << upgraded_blob_file
 -//                    << " still requires upgrade";
@@ -593,8 +655,6 @@
 -    
 -    if (!writeStringToFile(*opHandle.getUpgradedBlob(), upgraded_blob_file))
 -        return KeystoreOperation();
-+    if (!opHandle.getUpgradedBlob()) return opHandle;
-+
 +    LOG(WARNING) << "KeyMint upgraded " << blob_file
 +                 << " for this recovery operation only; original blob is unchanged";
  //     if (cp_needsCheckpoint()) {

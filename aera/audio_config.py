@@ -38,11 +38,13 @@ def check_assets():
         raise ValueError('Diagnostic GPR tracing must not ship in the image')
     player = files['system/bin/neo8-audio-player.sh'].decode()
     for needle in ('exec chroot "$ROOT"', '/system/etc/neo8-audio/libneo8agminit.so',
-                   'MI2S-LPAIF-RX-SECONDARY', 'mount -t "$fs" -o ro'):
+                   'MI2S-LPAIF-RX-SECONDARY', 'mount -t "$fs" -o ro',
+                   'bind /mnt/vendor/persist /mnt/vendor/persist ro\n', 'mount -o remount,bind,ro "$dst"'):
         if needle not in player:
             raise ValueError('Audio player script lacks ' + needle)
     for forbidden in ('rm -rf', 'mount -o remount,rw', ' /vendor/lib', 'mount --bind "$STOCK/vendor" /vendor',
-                      'bind "$STOCK/vendor" /vendor', 'bind /tmp /tmp'):
+                      'bind "$STOCK/vendor" /vendor', 'bind /tmp /tmp',
+                      'bind /mnt/vendor/persist /mnt/vendor/persist\n'):
         if forbidden in player:
             raise ValueError('Audio player script must not contain ' + forbidden)
     return files

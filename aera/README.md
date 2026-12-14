@@ -435,7 +435,7 @@ recovery nie skróci; zmiana samych prób dałaby kilka sekund.
 (`sys.aera.wlan.up=1`), więc uruchomienie przebiega dotychczasową usługą, a UI
 zastaje ją aktywną i czeka tylko na gniazdo supplicanta. Loader nadal nie startuje
 przy uruchomieniu recovery ani przed odszyfrowaniem; bez odszyfrowania pozostaje
-start na żądanie. Wyłączenie: pusty plik `AERA/no-wifi-prewarm` w pamięci
+start na żądanie. Od 14.12.2026 to opt-in (plik `AERA/wifi-prewarm`, sekcja niżej). Dawniej wyłączenie: pusty plik `AERA/no-wifi-prewarm` w pamięci
 wewnętrznej. Logi usługi i prób HAL mają teraz czas `uptime`.
 
 Skutek uboczny: po odszyfrowaniu partycje systemu są zamontowane tylko do odczytu
@@ -572,3 +572,31 @@ ostatnim obrazem, martwy dotyk, pomaga tylko przytrzymanie przycisków. Zmiany:
 `test_reboot_safety.py` sprawdza skrypty (w tym przebieg hooka z zadaniem ignorującym
 SIGTERM i jego limit czasu), kolejność startu, generowanie rc i kompiluje
 `RestartDynamicServices` z łatki; `verify_runtime_image.py` sprawdza gotowy obraz.
+
+## Poprawki z przeglądu — 14.12.2026
+
+- **Kasowanie kluczy KeyMint.** `key_guard.py` przełącza
+  `ro.crypto.metadata_init_delete_all_keys.enabled` na `false` tylko wtedy, gdy w
+  `system.prop` dawcy jest dokładnie jedno `=true`; inaczej przerywa build.
+  `verify_runtime_image.py` odrzuca obraz, w którym któryś plik właściwości ma inną
+  wartość albo jej brak.
+- **Wartości KeyMint tylko ze stocka (łatka 0001).** Wersja i poziomy poprawek
+  pochodzą z podpowiedzi `twrp.keymint.osver/ospatch/venpatch` albo z prywatnego
+  montażu tylko do odczytu partycji `system`/`vendor` aktywnego slotu
+  (`/tmp/neo8-stock-*`, erofs lub ext4 z `noload`), nigdy z `/system`, `/vendor` ani
+  właściwości samego recovery. Walidacja jak w `neo8-stock-properties.patch` z main:
+  wersja 14–30 (dwie cyfry, opcjonalnie `.x`), poziomy `RRRR-MM-DD` z prawdziwą datą,
+  rok 2000–2098. Bez poprawnych wartości przełączenie jest odrzucane, zanim cokolwiek
+  zostanie zatrzymane, więc do `resetprop` trafiają tylko cyfry, kropki i myślniki.
+  `test_service_stop.py` kompiluje prawdziwe funkcje i sprawdza m.in. odrzucenie
+  99.87.36, 2099-12-31, 2026-02-30 i wstrzyknięcia `;reboot`.
+- **Znacznik startu Wi-Fi.** `hal-retry.sh` zapisuje w `/tmp/neo8-wifi-start` czas
+  ostatniej próby IWifi.start; sukces albo błąd krytyczny go usuwa, przekroczenie
+  czasu (status 3) zostawia. Hook przed restartem, gdy znacznik ma mniej niż 60 s, a
+  `wlan0` jeszcze nie ma, czeka na `wlan0` do 25 s — także w 8-sekundowej przerwie
+  między próbami, gdy żaden proces nie wisi w sterowniku.
+- **persist w chroocie audio tylko do odczytu** (`bind … ro`: bind i remount `ro`;
+  jeśli remount się nie uda, bind jest zdejmowany). Montaż persist w łatce 0001 zostaje
+  do zapisu do czasu testu, bo zapisywać może tam moduł TEE.
+- **Rozgrzewanie Wi-Fi jako opt-in.** Bez pliku `AERA/wifi-prewarm` w pamięci
+  wewnętrznej Wi-Fi (i moduł GPU) startuje dopiero po włączeniu Wi-Fi.

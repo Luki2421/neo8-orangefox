@@ -129,10 +129,15 @@ start_wifi_hal() {
 }
 sleep() { echo "$1" >> "$TEST_ROOT/sleeps"; }
 '''
+            mark = root / 'mark'
             result = subprocess.run(['sh', '-c', mocks + retry + '\nstart_wifi_hal_with_retry'],
-                env={'PATH': '/usr/bin:/bin', 'TEST_ROOT': tmp},
+                env={'PATH': '/usr/bin:/bin', 'TEST_ROOT': tmp, 'NEO8_WIFI_START_MARK': str(mark)},
                 capture_output=True, text=True, timeout=5)
             assert result.returncode == expected, (statuses, result.stdout, result.stderr)
+            # The reboot hook's marker stays only while the driver may still be starting.
+            assert mark.exists() == (expected == 3), (statuses, mark.exists())
+            if expected == 3:
+                float(mark.read_text())
             assert (root / 'calls').read_text().splitlines() == ['call'] * len(statuses)
             pauses = (root / 'sleeps').read_text().splitlines() if (root / 'sleeps').exists() else []
             assert pauses == ['8'] * (len(statuses) - 1), (statuses, pauses)
@@ -148,17 +153,17 @@ def check_prewarm():
     # No boot, init or early-boot trigger may start the hardware loader.
     triggers = [line for line in rc.splitlines() if line.startswith('on ')]
     assert triggers == ['on property:sys.aera.wlan.up=1', 'on property:twrp.decrypt.done=true'], triggers
-    cases = [  # (storage present, marker, service state, expect request)
-        (True, False, '', True), (True, False, 'stopped', True), (True, True, '', False),
-        (True, False, 'running', False), (True, False, 'restarting', False),
-        (False, False, '', True), (True, True, 'running', False)]
+    cases = [  # (storage present, opt-in file, service state, expect request)
+        (True, True, '', True), (True, True, 'stopped', True), (True, False, '', False),
+        (True, True, 'running', False), (True, True, 'restarting', False),
+        (False, False, '', False), (True, False, 'running', False), (True, False, 'stopped', False)]
     for storage, marker, state, expected in cases:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             if storage:
                 (root / 'media/AERA').mkdir(parents=True)
             if marker:
-                (root / 'media/AERA/no-wifi-prewarm').touch()
+                (root / 'media/AERA/wifi-prewarm').touch()
             body = script.replace('MEDIA=/data/media/0', f'MEDIA={root}/media')
             body = body.replace('exec >>/tmp/neo8-wifi-service.log 2>&1', f'exec >>{root}/log 2>&1')
             body = body.replace('export PATH=/system/bin:/sbin:/vendor/bin', '')

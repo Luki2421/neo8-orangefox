@@ -9,6 +9,8 @@
 # in the background with a deadline, and every loop is bounded. Worst case about
 # 10 s; about 45 s when the reboot comes while the WLAN driver is starting (it
 # waits up to about 20 s for the modem's MAC service, which recovery lacks).
+# The start is seen from a task blocked in the driver or from the Wi-Fi
+# loader's marker (between IWifi.start attempts the kernel works alone).
 # The script always exits 0. Each step is logged with the uptime; the log is
 # copied to AERA/logs/neo8-before-reboot.log (previous one: .prev.log).
 export PATH=${NEO8_BEFORE_REBOOT_PATH:-/system/bin:/sbin}
@@ -19,6 +21,9 @@ PROC=${NEO8_BEFORE_REBOOT_PROC:-/proc}
 NET=${NEO8_BEFORE_REBOOT_NET:-/sys/class/net}
 WLAN_WAIT=${NEO8_BEFORE_REBOOT_WLAN_WAIT:-250}      # tenths of a second
 WLAN_SETTLE=${NEO8_BEFORE_REBOOT_WLAN_SETTLE:-80}   # tenths of a second
+# Written by the Wi-Fi loader (hal-retry.sh) with the uptime of its last
+# IWifi.start; present while a WLAN driver start may still be running.
+WLAN_MARK=${NEO8_WIFI_START_MARK:-/tmp/neo8-wifi-start}
 exec >>"$LOG" 2>&1 </dev/null
 
 up() { cut -d' ' -f1 /proc/uptime; }
@@ -106,6 +111,23 @@ stop_group() {
 
 say "Neo8 before-reboot: start (Wi-Fi service: $(getprop init.svc.wpa_supplicant), load $(cat /proc/loadavg 2>/dev/null))"
 
+# A WLAN driver start may run in the kernel with no process blocked in it (the
+# loader's 8 s settle between IWifi.start attempts). The loader's marker shows
+# it: fresh (last attempt within 60 s) and no wlan0 yet means a start in progress.
+wlan_mark=""
+if [ -f "$WLAN_MARK" ] && [ ! -d "$NET/wlan0" ]; then
+    now=$(up)
+    started=$(cat "$WLAN_MARK" 2>/dev/null)
+    case "$started" in
+        ''|*[!0-9.]*) started=0 ;;
+    esac
+    age=$((${now%.*} - ${started%.*}))
+    if [ "$age" -ge 0 ] && [ "$age" -lt 60 ]; then
+        wlan_mark=$age
+        say "WLAN driver start in progress (Wi-Fi loader marker, last attempt ${age} s ago)"
+    fi
+fi
+
 # 1. GPU clients: AERA's browser and games (the AERA UI renders in software).
 stop_group "Browser/games" 10 aera-browser retroarch aera-doom
 
@@ -127,7 +149,8 @@ fi
 #    inside the WLAN driver means the driver is starting; a kernel shutdown in
 #    the middle of that start can hang. Wait for that call (up to 25 s), then
 #    up to 8 s for wlan0, which appears when the start has finished, and take
-#    wlan0 down. Report whatever stays blocked and go on with the reboot.
+#    wlan0 down. With only the loader's marker, wait up to 25 s for wlan0.
+#    Report whatever stays blocked and go on with the reboot.
 limit=20
 n=0
 wlan_start=""
@@ -151,10 +174,17 @@ done
 if [ -n "$still" ]; then
     say "Still blocked in the kernel after $(secs $n):"
     for pid in $still; do describe "$pid"; done
-elif [ -n "$wlan_start" ]; then
-    say "WLAN driver call returned after $(secs $n)"
+elif [ -n "$wlan_start$wlan_mark" ]; then
+    settle=$WLAN_SETTLE
+    if [ -n "$wlan_start" ]; then
+        say "WLAN driver call returned after $(secs $n)"
+    else
+        # Only the marker: the start runs in the kernel; wait for its end.
+        settle=$WLAN_WAIT
+        say "Waiting up to $(secs "$settle") for wlan0 (end of the WLAN driver start)"
+    fi
     n=0
-    while [ ! -d "$NET/wlan0" ] && [ "$n" -lt "$WLAN_SETTLE" ]; do
+    while [ ! -d "$NET/wlan0" ] && [ "$n" -lt "$settle" ]; do
         sleep 0.1
         n=$((n + 1))
     done

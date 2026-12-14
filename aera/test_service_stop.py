@@ -8,6 +8,7 @@ import tempfile
 
 STUBS = r'''
 #include <cassert>
+#include <cctype>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -73,7 +74,9 @@ static std::string GetProperty(const std::string& key, const std::string& fallba
     auto found = props.find(key); return found == props.end() ? fallback : found->second;
 }
 }}
-static std::string readRecoveryBuildProperty(const std::vector<std::string>&, const std::string& name) {
+static std::string readStockBuildProperty(const std::string& partition,
+        const std::vector<std::string>&, const std::string& name) {
+    assert(partition == (name == "ro.vendor.build.security_patch" ? "vendor" : "system"));
     auto found = props.find("stock-file:" + name);
     return found == props.end() ? "" : found->second;
 }
@@ -118,6 +121,41 @@ int main() {
     assert(commands == 4 && sleeps == 100);
     reset(); binder_ks = false; assert(!setRecoveryKeyMintEnvironment(true));
     assert(commands == 4 && sleeps == 100);
+    // Stock partitions instead of the stock-reader hints; Android 17 is accepted.
+    reset(); props.erase("twrp.keymint.osver"); props.erase("twrp.keymint.ospatch");
+    props.erase("twrp.keymint.venpatch");
+    props["stock-file:ro.build.version.release"] = "17";
+    props["stock-file:ro.build.version.security_patch"] = "2026-11-01";
+    props["stock-file:ro.vendor.build.security_patch"] = "2026-11-01";
+    assert(setRecoveryKeyMintEnvironment(false) && commands == 4);
+    assert(props["twrp.keymint.os_version"] == "17");
+    // No stock values: the recovery's own properties are never used.
+    reset(); props.erase("twrp.keymint.osver"); props.erase("twrp.keymint.ospatch");
+    props.erase("twrp.keymint.venpatch");
+    props["ro.build.version.release"] = "16"; props["ro.build.version.security_patch"] = "2026-05-01";
+    props["ro.bootimage.build.version.security_patch"] = "2026-05-01";
+    props["ro.vendor.build.security_patch"] = "2026-01-01";
+    assert(!setRecoveryKeyMintEnvironment(true));
+    assert(commands == 0 && sleeps == 0 && states["vendor.keymint"] == "running");
+    assert(props.find("twrp.keymint.ready") == props.end());
+    // Malformed or implausible values are refused before anything is stopped.
+    const char* bad[][3] = {
+        {"99.87.36", "2026-08-01", "2026-08-01"}, {"16", "2099-12-31", "2026-08-01"},
+        {"16", "2026-08-01;reboot", "2026-08-01"}, {"16 ;x", "2026-08-01", "2026-08-01"},
+        {"16", "2026-02-30", "2026-08-01"}, {"16", "2026-08-01", ""}, {"", "2026-08-01", "2026-08-01"},
+        {"9", "2026-08-01", "2026-08-01"}, {"16..1", "2026-08-01", "2026-08-01"},
+        {"16", "2026-8-01", "2026-08-01"}, {"16", "2026-08-01", "2026-13-01"},
+    };
+    for (auto& values : bad) {
+        reset(); props.erase("twrp.keymint.venpatch");
+        props["twrp.keymint.osver"] = values[0]; props["twrp.keymint.ospatch"] = values[1];
+        props["stock-file:ro.vendor.build.security_patch"] = values[2];
+        if (values[0][0] == 0) { props.erase("twrp.keymint.osver"); }
+        assert(!setRecoveryKeyMintEnvironment(true));
+        assert(commands == 0 && sleeps == 0 && states["keystore2"] == "running");
+    }
+    reset(); props["twrp.keymint.osver"] = "16.0.0"; props["twrp.keymint.ospatch"] = "2024-02-29";
+    assert(setRecoveryKeyMintEnvironment(true) && commands == 4);
 }
 '''
 
@@ -128,9 +166,11 @@ def main():
     text = (args.vold_root / 'Decrypt.cpp').read_text()
     start = text.index('\tbool syncKeystore2DbForDecrypt() {')
     end = text.index('\n\t/* C++ replacement', start)
+    checks = text.index('static bool validStockOsVersion(')
+    checks_end = text.index('inline std::string hidlVec2String(', checks)
     with tempfile.TemporaryDirectory(prefix='neo8-stop-test-', dir='/tmp') as directory:
         source = Path(directory) / 'stop.cpp'
-        source.write_text(STUBS + text[start:end] + CASES)
+        source.write_text(STUBS + text[checks:checks_end] + text[start:end] + CASES)
         binary = Path(directory) / 'stop'
         subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', str(source), '-o', str(binary)], check=True)
         subprocess.run([str(binary)], check=True, timeout=5)

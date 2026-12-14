@@ -161,5 +161,5 @@ def validate_wifi_image(entries, reference):
         raise ValueError('Wi-Fi may only start on a UI request or after decryption')
     if not entries['system/bin/neo8-wifi-prewarm.sh']['mode'] & 0o111:
         raise ValueError('Non-executable Wi-Fi pre-warm script')
-    return {'wlan_backend': True, 'on_demand_service': True, 'prewarm_after_decrypt': True,
+    return {'wlan_backend': True, 'on_demand_service': True, 'prewarm_after_decrypt': 'opt-in (AERA/wifi-prewarm)',
             'stock_mount_root': '/tmp/aera-wifi'}
