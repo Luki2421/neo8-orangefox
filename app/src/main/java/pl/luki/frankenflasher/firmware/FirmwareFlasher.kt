@@ -127,6 +127,20 @@ class FirmwareFlasher(
                     catch (e: Exception) { log(tr("nie usunieto $p: ${e.message}", "not deleted $p: ${e.message}", "не удалён $p: ${e.message}")) }
                 }
             }
+            // Stare partycje logiczne slotu docelowego (z wczesniejszego flashu) zajmuja super: przy kolejnym
+            // powiekszaniu (resize) jednej z nich nie ma miejsca, bo reszta jeszcze stoi ("Not enough space to resize
+            // partition"). Przy zmianie slotu slot docelowy dostaje caly nowy system - usuwamy wszystkie jego partycje;
+            // bez zmiany - tylko te, ktore i tak zaraz wgrywamy (powstana od nowa).
+            val planned = fw["SYSTEM"].map { if (it.base.endsWith("_a") || it.base.endsWith("_b")) it.base else "${it.base}_$slot" }.toSet()
+            val now = fb.getVarAll().mapNotNull { Regex("""is-logical:([^:]+):\s*yes""").find(it)?.groupValues?.get(1) }.toSet()
+            val stale = now.filter { it.endsWith("_$slot") && (switching || it in planned) }.sorted()
+            if (stale.isNotEmpty() && planned.isNotEmpty()) {
+                val del = ArrayList<String>()
+                for (p in stale) try { fb.command("delete-logical-partition:$p", 60_000); del += p } catch (_: Exception) {}
+                log(tr("slot $slot: usunieto ${del.size} starych partycji logicznych przed wgraniem (miejsce w super): ${del.joinToString()}",
+                    "slot $slot: deleted ${del.size} old logical partitions before flashing (space in super): ${del.joinToString()}",
+                    "слот $slot: удалено ${del.size} старых логических разделов перед прошивкой (место в super): ${del.joinToString()}"))
+            }
         }
 
         val sys = fw["SYSTEM"]
