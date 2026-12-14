@@ -24,6 +24,8 @@ class FlashPlan private constructor(
     val superSize: Long,
     /** Zajetosc super przez partycje logiczne starego slotu; -1 = nieznana (bootloader ich nie widzi). */
     val oldSlotUse: Long,
+    /** Liczba partycji logicznych starego slotu (zapas na wyrownanie). */
+    val oldSlotParts: Int,
     val superEmptyWipe: Boolean,
     val vbmetaOff: Boolean,
     private val opt: FlashOptions,
@@ -34,10 +36,13 @@ class FlashPlan private constructor(
         "Cannot read the active slot (current-slot) from an A/B phone - not guessing the slot. Reconnect and check Info.",
         "Не удаётся прочитать активный слот (current-slot) телефона A/B - слот не угадываю. Переподключите и проверьте Info.") else null
 
-    /** Stary system (partycje logiczne starego slotu) usuwany na starcie - bez powrotu, jesli flash sie nie uda. */
-    val deleteOldNow get() = !superImage && switching && opt.freeOldSlotFirst
-    /** Stary slot zostaje, chyba ze nowy system sie obok niego nie zmiesci. */
-    val deleteOldIfNoSpace get() = !superImage && switching && !opt.freeOldSlotFirst
+    /** Nowy system miesci sie w super obok starego slotu (zapas: RESERVE + 1 MB wyrownania na kazda partycje). */
+    val fitsBeside: Boolean get() = !superImage && switching && superSize > 0 && oldSlotUse >= 0 &&
+        logicalNeed + oldSlotUse + RESERVE + MB * ((counts["SYSTEM"] ?: 0) + oldSlotParts) <= superSize
+    /** Stary system usuwany na starcie - tylko gdy nowy sie obok NIE miesci (albo nie wiadomo); bez powrotu, jesli flash sie nie uda. */
+    val deleteOldNow get() = !superImage && switching && opt.freeOldSlotFirst && !fitsBeside
+    /** Stary slot zostaje i jest aktywny do konca zapisu; usuwany tylko, gdy telefon zglosi brak miejsca. */
+    val deleteOldIfNoSpace get() = !superImage && switching && !deleteOldNow
     /** Bez przelaczania: partycje logiczne drugiego slotu usuwane (opcja). */
     val deleteOtherSlot get() = !superImage && !switching && hasSlots && opt.deleteOtherSlot && !superEmptyWipe
 
@@ -81,13 +86,20 @@ class FlashPlan private constructor(
             if (superEmptyWipe) append("\n• ").append(tr("super_empty.img: CALY uklad super wyczyszczony - partycje logiczne OBU slotow USUNIETE",
                 "super_empty.img: the WHOLE super layout wiped - logical partitions of BOTH slots DELETED",
                 "super_empty.img: ВСЯ разметка super стёрта - логические разделы ОБОИХ слотов УДАЛЕНЫ"))
-            if (deleteOldNow) append("\n• ").append(tr("USUWANE NA STARCIE: partycje logiczne slotu ${up(current)} (obecny system${if (oldSlotUse > 0) ", ${mb(oldSlotUse)}" else ""}) - jesli flash sie nie uda, nie ma do czego wrocic",
-                "DELETED AT START: logical partitions of slot ${up(current)} (the current system${if (oldSlotUse > 0) ", ${mb(oldSlotUse)}" else ""}) - if the flash fails there is nothing to go back to",
-                "УДАЛЯЮТСЯ В НАЧАЛЕ: логические разделы слота ${up(current)} (текущая система${if (oldSlotUse > 0) ", ${mb(oldSlotUse)}" else ""}) - если прошивка не удастся, возвращаться некуда"))
+            if (deleteOldNow) {
+                append("\n• ").append(tr("USUWANE NA STARCIE: partycje logiczne slotu ${up(current)} (obecny system${if (oldSlotUse > 0) ", ${mb(oldSlotUse)}" else ""}) - jesli flash sie nie uda, nie ma do czego wrocic",
+                    "DELETED AT START: logical partitions of slot ${up(current)} (the current system${if (oldSlotUse > 0) ", ${mb(oldSlotUse)}" else ""}) - if the flash fails there is nothing to go back to",
+                    "УДАЛЯЮТСЯ В НАЧАЛЕ: логические разделы слота ${up(current)} (текущая система${if (oldSlotUse > 0) ", ${mb(oldSlotUse)}" else ""}) - если прошивка не удастся, возвращаться некуда"))
+                if (oldSlotUse < 0 || superSize <= 0) append(tr(". Zajetosc super widac dopiero w fastbootd - jesli nowy system zmiesci sie obok, stary ZOSTANIE",
+                    ". Super usage is visible only in fastbootd - if the new system fits beside it, the old one STAYS",
+                    ". Занятость super видна только в fastbootd - если новая система поместится рядом, старая ОСТАНЕТСЯ"))
+                else append(" (${mb(logicalNeed)} + ${mb(oldSlotUse)} > super ${mb(superSize)})")
+            }
             if (deleteOldIfNoSpace) {
-                val fits = superSize > 0 && oldSlotUse >= 0 && logicalNeed <= superSize - oldSlotUse - RESERVE
                 append("\n• ").append(when {
-                    fits -> tr("Slot ${up(current)} (obecny system) ZOSTAJE - nowy miesci sie obok", "Slot ${up(current)} (current system) STAYS - the new one fits beside it", "Слот ${up(current)} (текущая система) ОСТАЁТСЯ - новая помещается рядом")
+                    fitsBeside -> tr("Slot ${up(current)} (obecny system) ZOSTAJE - nowy miesci sie obok; przelaczenie slotu dopiero po udanym zapisie, przy bledzie telefon uruchomi stary system",
+                        "Slot ${up(current)} (current system) STAYS - the new one fits beside it; the slot is switched only after a successful write, on an error the phone boots the old system",
+                        "Слот ${up(current)} (текущая система) ОСТАЁТСЯ - новая помещается рядом; слот переключается только после успешной записи, при ошибке телефон загрузит старую систему")
                     oldSlotUse >= 0 && superSize > 0 -> tr("Slot ${up(current)} (obecny system, ${mb(oldSlotUse)}) ZOSTANIE USUNIETY - nowy sie obok nie zmiesci",
                         "Slot ${up(current)} (current system, ${mb(oldSlotUse)}) WILL BE DELETED - the new one does not fit beside it",
                         "Слот ${up(current)} (текущая система, ${mb(oldSlotUse)}) БУДЕТ УДАЛЁН - новая рядом не поместится")
@@ -111,6 +123,7 @@ class FlashPlan private constructor(
     companion object {
         /** Zapas w super na metadane i wyrownanie. */
         const val RESERVE = 8L shl 20
+        private const val MB = 1L shl 20
 
         /** Linie "getvar all" ("partition-size:boot_a: 0x6000000") -> mapa. */
         fun vars(lines: List<String>): Map<String, String> = lines.mapNotNull { l ->
@@ -148,9 +161,10 @@ class FlashPlan private constructor(
             val logical = v.filter { (k, x) -> k.startsWith("is-logical:") && x == "yes" }.keys.map { it.removePrefix("is-logical:") }
             val oldUse = if (cur == null || logical.isEmpty()) -1L
                 else logical.filter { it.endsWith("_$cur") }.sumOf { hex(v["partition-size:$it"]) }
+            val oldParts = if (cur == null) 0 else logical.count { it.endsWith("_$cur") }
             val superEmpty = !superImage && !switching && opt.useSuperEmpty && fw["SUPER"].any { it.name.equals("super_empty.img", true) }
             val vbmetaOff = opt.disableVbmeta && fw["BOOTLOADER"].any { it.base.startsWith("vbmeta") }
-            return FlashPlan(superImage, hasSlots, cur, switching, slot, physBoth, counts, need, superSize, oldUse, superEmpty, vbmetaOff, opt)
+            return FlashPlan(superImage, hasSlots, cur, switching, slot, physBoth, counts, need, superSize, oldUse, oldParts, superEmpty, vbmetaOff, opt)
         }
     }
 }

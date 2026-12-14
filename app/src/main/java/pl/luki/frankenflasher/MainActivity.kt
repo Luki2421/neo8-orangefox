@@ -709,10 +709,13 @@ class MainActivity : Activity() {
         setConn(false)
     }
 
+    /** Operacja na drugim telefonie: odrzucona (nie kolejkowana), gdy trwa inna - zeby np. czyszczenie stukniete w trakcie
+     *  flasha nie wykonalo sie po nim bez ponownego pytania. busy ustawiane przed kolejka (dwa szybkie stukniecia = jedno). */
     private fun withFb(block: (Fastboot) -> Unit) {
         val f = fb ?: run { log(tr("Najpierw nacisnij Polacz", "Tap Connect first", "Сначала нажмите «Подключить»")); return }
+        if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
+        busy = true
         exec.execute {
-            busy = true
             try { block(f) } catch (e: Exception) { log("BLAD: ${e.message}") } finally { busy = false }
         }
     }
@@ -2501,34 +2504,6 @@ class MainActivity : Activity() {
         return n
     }
 
-    /** Zapis przez su: dane obrazu na stdin polecenia (dd na partycje). */
-    private fun suWrite(cmd: String, src: File, what: String): String {
-        val p = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
-        val out = StringBuilder()
-        val t = Thread { try { p.inputStream.bufferedReader().forEachLine { synchronized(out) { out.appendLine(it) } } } catch (_: Exception) {} }.apply { start() }
-        var n = 0L; var shown = -1L; val total = src.length()
-        try {
-            p.outputStream.use { o ->
-                src.inputStream().use { i ->
-                    val b = ByteArray(1 shl 20)
-                    while (true) {
-                        val k = i.read(b); if (k < 0) break
-                        o.write(b, 0, k); n += k
-                        val pc = if (total > 0) n * 100 / total else 100
-                        if (pc != shown) { shown = pc; setStep("$what: $pc%") }
-                    }
-                }
-            }
-        } catch (e: java.io.IOException) {
-            p.waitFor(); t.join(3000)
-            throw java.io.IOException("$what: przerwane po ${n / 1024} KB (${e.message}): ${synchronized(out) { out.toString().trim() }}")
-        }
-        p.waitFor(); t.join(3000)
-        val msg = synchronized(out) { out.toString().trim() }
-        if (p.exitValue() != 0) throw java.io.IOException("$what: su ${p.exitValue()} $msg")
-        return msg
-    }
-
     private fun flashImgPicked(uri: Uri) {
         if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
         busy = true
@@ -2556,8 +2531,15 @@ class MainActivity : Activity() {
                     "Image: $name (${img.length() / 1024} KB, sha256 ${sha.take(16)}...), partitions: ${parts.size}, active slot: ${slot.ifEmpty { "none (no A/B)" }}",
                     "Образ: $name (${img.length() / 1024} КБ, sha256 ${sha.take(16)}...), разделов: ${parts.size}, активный слот: ${slot.ifEmpty { "нет (без A/B)" }}"))
                 // grupy bez _a/_b; bez partycji z danymi egzemplarza (persist, modemst, userdata, super...)
-                val groups = parts.keys.groupBy { it.removeSuffix("_a").removeSuffix("_b") }
+                // i bez lancucha startowego (xbl, abl, tz...) - na dzialajacym telefonie zly obraz = brak startu, czesto tylko EDL
+                val all = parts.keys.filter { pl.luki.frankenflasher.franken.RootFlash.safeName(it) }
+                    .groupBy { it.removeSuffix("_a").removeSuffix("_b") }
                     .filterKeys { !pl.luki.frankenflasher.franken.ServicePackage.neverFlash(it) }
+                val chain = all.keys.filter { pl.luki.frankenflasher.franken.RootFlash.bootChain(it) }.sorted()
+                val groups = all.filterKeys { it !in chain }
+                if (chain.isNotEmpty()) log(tr("Obraz: lancuch startowy pominiety (${chain.joinToString()}) - na tym telefonie nie wgrywam, tylko kompletem przez fastboot z drugiego telefonu",
+                    "Image: boot chain hidden (${chain.joinToString()}) - never flashed on this phone, only as a full set via fastboot from a second phone",
+                    "Образ: цепочка загрузки скрыта (${chain.joinToString()}) - на этом телефоне не прошивается, только комплектом через fastboot со второго телефона"))
                 val fb = name.substringBeforeLast('.').lowercase()
                 val order = groups.keys.sortedWith(compareBy<String>({ b -> when { fb == b -> 0; fb.startsWith(b) || fb.contains(b) -> 1; else -> 2 } }, { it.length * -1 }, { it }))
                 runOnUiThread { flashChoosePart(img, name, sha, dir, parts, groups, order, slot) }
@@ -2592,16 +2574,25 @@ class MainActivity : Activity() {
     }
 
     /** Sprawdzenia przed zapisem (rozmiar, zamontowanie, ARB) w tle, potem potwierdzenie. */
+    /** Prawdziwe urzadzenie partycji [t] po sprawdzeniu tozsamosci (PARTNAME, nie zamontowana, nie w uzyciu, rozmiar). */
+    private fun rootTarget(dir: String, t: String, size: Long): String {
+        val rf = pl.luki.frankenflasher.franken.RootFlash
+        if (!rf.safeName(t) || pl.luki.frankenflasher.franken.ServicePackage.neverFlash(t) || rf.bootChain(t))
+            throw java.io.IOException(tr("$t: tej partycji nie wgrywam na dzialajacym telefonie", "$t: this partition is never flashed on the running phone", "$t: этот раздел не прошивается на работающем телефоне"))
+        val p = rf.parseProbe(su(rf.probeScript("$dir/$t"), 30).second)
+        rf.problems(p, t, size).firstOrNull()?.let { throw java.io.IOException(it) }
+        return p.real
+    }
+
     private fun flashCheck(img: File, name: String, sha: String, dir: String, parts: Map<String, Long>, targets: List<String>) {
         exec.execute {
             try {
+                val reals = LinkedHashMap<String, String>()
                 for (t in targets) {
                     val sz = parts[t] ?: 0L
                     if (sz <= 0) throw java.io.IOException(tr("$t: nieznany rozmiar partycji", "$t: unknown partition size", "$t: неизвестный размер раздела"))
                     if (img.length() > sz) throw java.io.IOException(tr("$name (${img.length()} B) jest wiekszy niz $t ($sz B)", "$name (${img.length()} B) is larger than $t ($sz B)", "$name (${img.length()} Б) больше, чем $t ($sz Б)"))
-                    val real = su("readlink -f $dir/$t", 20).second.lines().firstOrNull()?.trim().orEmpty()
-                    val mounted = real.isNotEmpty() && su("grep -q \"^$real \" /proc/mounts", 20).first == 0
-                    if (mounted) throw java.io.IOException(tr("$t jest zamontowana ($real) - wgraj ja z recovery albo fastboot", "$t is mounted ($real) - flash it from recovery or fastboot", "$t смонтирован ($real) - прошейте из recovery или fastboot"))
+                    reals[t] = rootTarget(dir, t, sz)
                 }
                 // podpisany obraz Qualcomma: ARB nizszy niz w telefonie = zablokowany telefon
                 val arbNew = pl.luki.frankenflasher.franken.ServicePackage.arbIndex(img)
@@ -2609,7 +2600,7 @@ class MainActivity : Activity() {
                 if (arbNew != null) {
                     val cur = File(cacheDir, "flash_cur.bin")
                     try {
-                        suRead("cat $dir/${targets.first()}", cur, null, parts[targets.first()] ?: 0, tr("ARB: odczyt ${targets.first()}", "ARB: reading ${targets.first()}", "ARB: чтение ${targets.first()}"))
+                        suRead("cat ${reals.getValue(targets.first())}", cur, null, parts[targets.first()] ?: 0, tr("ARB: odczyt ${targets.first()}", "ARB: reading ${targets.first()}", "ARB: чтение ${targets.first()}"))
                         val arbCur = pl.luki.frankenflasher.franken.ServicePackage.arbIndex(cur)
                         if (arbCur == null) throw java.io.IOException(tr("${targets.first()}: nie odczytano ARB obrazu w telefonie - nie wgrywam podpisanego obrazu (ARB $arbNew) w ciemno",
                             "${targets.first()}: could not read the phone's ARB - not flashing a signed image (ARB $arbNew) blindly", "${targets.first()}: не прочитан ARB в телефоне - подписанный образ (ARB $arbNew) не прошиваю вслепую"))
@@ -2619,14 +2610,14 @@ class MainActivity : Activity() {
                 }
                 runOnUiThread {
                     AlertDialog.Builder(this).setTitle(tr("Wgrac obraz?", "Flash the image?", "Прошить образ?"))
-                        .setMessage(tr("$name (${img.length() / 1024} KB, sha256 ${sha.take(16)}...)\n-> ${targets.joinToString { "$dir/$it" }}$arbNote\n\n" +
-                            "Najpierw kopia partycji do FrankenFlasher/backup, po zapisie sprawdzenie sumy. Zly obraz na aktywnym slocie moze zatrzymac start telefonu - " +
+                        .setMessage(tr("$name (${img.length() / 1024} KB, sha256 ${sha.take(16)}...)\n-> ${targets.joinToString { "$dir/$it (${reals[it]})" }}$arbNote\n\n" +
+                            "Najpierw kopia partycji do FrankenFlasher/backup. Zapis jednym poleceniem roota: tuz przed nim ponowne sprawdzenie partycji i obrazu, po nim suma odczytana z nosnika. Zly obraz na aktywnym slocie moze zatrzymac start telefonu - " +
                             "kopie wgrasz tym samym przyciskiem (z rootem) albo fastbootem z drugiego telefonu.",
-                            "$name (${img.length() / 1024} KB, sha256 ${sha.take(16)}...)\n-> ${targets.joinToString { "$dir/$it" }}$arbNote\n\n" +
-                            "First a partition backup to FrankenFlasher/backup, after writing a checksum check. A bad image on the active slot may stop the phone from booting - " +
+                            "$name (${img.length() / 1024} KB, sha256 ${sha.take(16)}...)\n-> ${targets.joinToString { "$dir/$it (${reals[it]})" }}$arbNote\n\n" +
+                            "First a partition backup to FrankenFlasher/backup. Written in one root command: the partition and image are re-checked right before, the checksum is read back from the storage after. A bad image on the active slot may stop the phone from booting - " +
                             "flash the backup with the same button (with root) or with fastboot from a second phone.",
-                            "$name (${img.length() / 1024} КБ, sha256 ${sha.take(16)}...)\n-> ${targets.joinToString { "$dir/$it" }}$arbNote\n\n" +
-                            "Сначала копия раздела в FrankenFlasher/backup, после записи проверка суммы. Плохой образ в активном слоте может помешать загрузке - " +
+                            "$name (${img.length() / 1024} КБ, sha256 ${sha.take(16)}...)\n-> ${targets.joinToString { "$dir/$it (${reals[it]})" }}$arbNote\n\n" +
+                            "Сначала копия раздела в FrankenFlasher/backup. Запись одной командой root: прямо перед ней повторная проверка раздела и образа, после - сумма, прочитанная с носителя. Плохой образ в активном слоте может помешать загрузке - " +
                             "копию прошейте этой же кнопкой (с root) или fastboot со второго телефона."))
                         .setPositiveButton(tr("Wgraj", "Flash", "Прошить")) { _, _ -> flashDo(img, name, sha, dir, parts, targets) }
                         .setNegativeButton(tr("Anuluj", "Cancel", "Отмена")) { _, _ -> busy = false }.setOnCancelListener { busy = false }.show()
@@ -2644,20 +2635,27 @@ class MainActivity : Activity() {
                 val bdir = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/backup").apply { mkdirs() }
                 val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date())
                 for (t in targets) {
-                    val dev = "$dir/$t"
+                    val size = parts[t] ?: throw java.io.IOException(tr("$t: nieznany rozmiar partycji", "$t: unknown partition size", "$t: неизвестный размер раздела"))
+                    val real = rootTarget(dir, t, size)
                     val bak = File(bdir, "$t-$ts.img")
                     val bmd = java.security.MessageDigest.getInstance("SHA-256")
-                    val n = suRead("cat $dev", bak, bmd, parts[t] ?: 0, tr("Kopia $t", "Backup $t", "Копия $t"))
-                    if (n != (parts[t] ?: n)) throw java.io.IOException(tr("kopia $t niepelna ($n z ${parts[t]} B) - nie zapisuje", "backup of $t incomplete ($n of ${parts[t]} B) - not writing", "копия $t неполная ($n из ${parts[t]} Б) - не записываю"))
+                    val n = suRead("cat $real", bak, bmd, size, tr("Kopia $t", "Backup $t", "Копия $t"))
+                    if (n != size) throw java.io.IOException(tr("kopia $t niepelna ($n z $size B) - nie zapisuje", "backup of $t incomplete ($n of $size B) - not writing", "копия $t неполная ($n из $size Б) - не записываю"))
+                    val bakSha = bmd.digest().joinToString("") { "%02x".format(it) }
                     log(tr("Obraz: kopia $t -> FrankenFlasher/backup/${bak.name} (${n / 1024} KB)", "Image: backup $t -> FrankenFlasher/backup/${bak.name} (${n / 1024} KB)", "Образ: копия $t -> FrankenFlasher/backup/${bak.name} (${n / 1024} КБ)"))
-                    suWrite("blockdev --setrw $dev 2>/dev/null; dd of=$dev bs=4194304 conv=notrunc,fsync 2>&1 && sync", img, tr("Zapis $t", "Writing $t", "Запись $t"))
-                    val vmd = java.security.MessageDigest.getInstance("SHA-256")
-                    suRead("head -c ${img.length()} $dev", null, vmd, img.length(), tr("Sprawdzanie $t", "Verifying $t", "Проверка $t"))
-                    val got = vmd.digest().joinToString("") { "%02x".format(it) }
-                    if (got != sha) throw java.io.IOException(tr("$t: suma po zapisie sie nie zgadza (${got.take(16)}... zamiast ${sha.take(16)}...) - wgraj kopie ${bak.name}",
-                        "$t: checksum after writing does not match (${got.take(16)}... instead of ${sha.take(16)}...) - flash the backup ${bak.name}",
-                        "$t: сумма после записи не совпадает (${got.take(16)}... вместо ${sha.take(16)}...) - прошейте копию ${bak.name}"))
-                    log(tr("Obraz: $name -> $t OK (suma zgodna)", "Image: $name -> $t OK (checksum matches)", "Образ: $name -> $t OK (сумма совпадает)"))
+                    setStep(tr("Zapis $t: kontrola, zapis, suma z nosnika...", "Writing $t: check, write, read-back checksum...", "Запись $t: проверка, запись, сумма с носителя..."))
+                    // jedno uruchomienie su: tozsamosc i stan partycji, plik obrazu, partycja bez zmian od kopii, dd, SHA-256 z nosnika
+                    val (rc, out) = su(pl.luki.frankenflasher.franken.RootFlash.writeScript(img.absolutePath, "$dir/$t", t, size, img.length(), sha, bakSha), 900)
+                    val ok = out.lines().lastOrNull { it.startsWith("OK ") }
+                    if (rc != 0 || ok == null) {
+                        val err = out.lines().lastOrNull { it.startsWith("ERR ") }
+                        if (err != null && err.startsWith("ERR PRZED ")) throw java.io.IOException(tr("$t: ${err.removePrefix("ERR PRZED ")} - nic nie zapisano",
+                            "$t: ${err.removePrefix("ERR PRZED ")} - nothing written", "$t: ${err.removePrefix("ERR PRZED ")} - ничего не записано"))
+                        val why = err?.removePrefix("ERR ZAPIS ")?.removePrefix("ERR PO ") ?: "su $rc: ${out.takeLast(300)}"
+                        throw java.io.IOException(tr("$t: $why - partycja mogla zostac zmieniona, wgraj kopie ${bak.name}",
+                            "$t: $why - the partition may have changed, flash the backup ${bak.name}", "$t: $why - раздел мог измениться, прошейте копию ${bak.name}"))
+                    }
+                    log(tr("Obraz: $name -> $t OK (SHA-256 odczytane z nosnika zgodne)", "Image: $name -> $t OK (SHA-256 read back from storage matches)", "Образ: $name -> $t OK (SHA-256, прочитанный с носителя, совпадает)"))
                 }
                 setStep(tr("Obraz wgrany - zadziala po restarcie", "Image flashed - takes effect after reboot", "Образ прошит - после перезагрузки"))
             } catch (e: Exception) {

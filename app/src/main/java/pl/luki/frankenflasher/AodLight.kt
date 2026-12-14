@@ -125,9 +125,15 @@ internal object AodLight {
         thread = null
     }
 
-    /** AOD wlaczone w ustawieniach (brak wpisu = wedlug konfiguracji systemu, tu: tak). */
+    /** AOD wlaczone w ustawieniach; brak wpisu = domyslna wartosc systemu (config_dozeAlwaysOnEnabled), jak w AOSP. */
     private fun aodOn(c: Context): Boolean = try {
-        Settings.Secure.getInt(c.contentResolver, "doze_always_on", 1) != 0
+        Settings.Secure.getInt(c.contentResolver, "doze_always_on", if (aodDefault()) 1 else 0) != 0
+    } catch (_: Exception) { aodDefault() }
+
+    private fun aodDefault(): Boolean = try {
+        val r = android.content.res.Resources.getSystem()
+        val id = r.getIdentifier("config_dozeAlwaysOnEnabled", "bool", "android")
+        id == 0 || r.getBoolean(id)
     } catch (_: Exception) { true }
 
     private fun update() {

@@ -156,27 +156,54 @@ class FirmwareFlasher(
             "Stan telefonu inny niz przy potwierdzeniu (slot ${confirmed.current ?: "-"} -> ${plan.current ?: "-"}) - NIC NIE ZAPISANO, nacisnij Flash ponownie i sprawdz plan",
             "Phone state differs from the confirmation (slot ${confirmed.current ?: "-"} -> ${plan.current ?: "-"}) - NOTHING WRITTEN, tap Flash again and check the plan",
             "Состояние телефона отличается от подтверждения (слот ${confirmed.current ?: "-"} -> ${plan.current ?: "-"}) - НИЧЕГО НЕ ЗАПИСАНО, нажмите Flash снова и проверьте план"))
+        // odchylenie od potwierdzonego planu wolno tylko w strone mniej niszczaca
+        if (confirmed != null && plan.deleteOldNow && !confirmed.deleteOldNow) throw FastbootException(tr(
+            "Plan sie zmienil: stary slot ${plan.current ?: "-"} musialby byc usuniety na starcie, a w oknie zostawal - NIC NIE ZAPISANO, nacisnij Flash ponownie",
+            "The plan changed: old slot ${plan.current ?: "-"} would have to be deleted at start, but the dialog kept it - NOTHING WRITTEN, tap Flash again",
+            "План изменился: старый слот ${plan.current ?: "-"} пришлось бы удалить в начале, а в окне он оставался - НИЧЕГО НЕ ЗАПИСАНО, нажмите Flash снова"))
         preflight()
         if (plan.superImage) { runSuper(fw["SUPER"].first { it.name.equals("super.img", true) }); return }
         val current = plan.current ?: "a"
         switching = plan.switching
         val slot = plan.slot
-        // Stary slot zachowany (freeOldSlotFirst wylaczone): set_active dopiero po udanym zapisie - przy bledzie telefon
-        // dalej startuje ze starego systemu. Z usuwaniem starego slotu kolejnosc jak w FFF (set_active na poczatku).
-        val activateAtEnd = switching && !opt.freeOldSlotFirst
+        // Stary slot zostaje (nowy miesci sie obok albo opcja wylaczona): set_active dopiero po udanym zapisie - przy
+        // bledzie telefon dalej startuje ze starego systemu. Usuwany na starcie tylko, gdy nowy sie obok nie zmiesci.
+        val activateAtEnd = switching && !plan.deleteOldNow
+        try { write(current, slot, activateAtEnd, confirmed) } catch (e: Exception) {
+            // zerwany kabel / blad przed przelaczeniem: stary system nietkniety i nadal aktywny - powiedz to wprost
+            if (!activateAtEnd || activated || freedOldSlot) throw e
+            val note = tr(" Aktywny jest nadal slot $current - stary system nietkniety, mozna go uruchomic albo powtorzyc flash.",
+                " Slot $current is still active - the old system is untouched, you can boot it or repeat the flash.",
+                " Активен по-прежнему слот $current - старая система не тронута, её можно загрузить или повторить прошивку.")
+            throw if (e is DeviceHungException) DeviceHungException((e.message ?: "") + note) else FastbootException((e.message ?: e.toString()) + note)
+        }
+    }
+
+    /** set_active na slot docelowy juz wykonany (przy przelaczaniu). */
+    private var activated = false
+
+    private fun write(current: String, slot: String, activateAtEnd: Boolean, confirmed: FlashPlan?) {
         if (switching) {
             // Jak FFF TrySwitchToOppositeSlotAsync: usun -cow, set_active na drugi slot, wszystko na niego.
             step(tr("Przelaczanie slotu $current -> $slot", "Switching slot $current -> $slot", "Переключение слота $current -> $slot"))
             log(tr("== Przelaczanie slotu: $current -> $slot (jak FFF) ==", "== Switching slot: $current -> $slot (like FFF) ==", "== Переключение слота: $current -> $slot (как FFF) =="))
             try {
                 val cows = fb.getVarAll().mapNotNull { Regex("""is-logical:([^:]+-cow):\s*yes""").find(it)?.groupValues?.get(1) }
-                for (c in cows) try { fb.command("delete-logical-partition:$c", 60_000); log(tr("usunieto $c", "deleted $c", "удалён $c")) } catch (_: Exception) {}
-            } catch (_: Exception) {}
-            if (!activateAtEnd) fb.command("set_active:$slot", 30_000)
-            if (opt.freeOldSlotFirst) {
-                log(tr("aktywny slot: $slot - usuwam partycje logiczne slotu $current (miejsce w super)", "active slot: $slot - deleting logical partitions of slot $current (space in super)", "активный слот: $slot - удаляю логические разделы слота $current (место в super)"))
+                for (c in cows) try { fb.command("delete-logical-partition:$c", 60_000); log(tr("usunieto $c", "deleted $c", "удалён $c")) }
+                    catch (e: Exception) { log(tr("nie usunieto $c: ${e.message}", "not deleted $c: ${e.message}", "не удалён $c: ${e.message}")) }
+            } catch (e: Exception) { log(tr("lista partycji -cow nieodczytana: ${e.message}", "-cow partition list not read: ${e.message}", "список разделов -cow не прочитан: ${e.message}")) }
+            if (!activateAtEnd) { fb.command("set_active:$slot", 30_000); activated = true }
+            if (plan.deleteOldNow) {
+                log(tr("aktywny slot: $slot - usuwam partycje logiczne slotu $current (nowy system sie obok nie zmiesci)", "active slot: $slot - deleting logical partitions of slot $current (the new system does not fit beside it)", "активный слот: $slot - удаляю логические разделы слота $current (новая система рядом не поместится)"))
                 freeSlot(fb, current)
-            } else log(tr("partycje wgrywane na slot $slot, slot $current zostaje i jest aktywny do konca zapisu", "flashing to slot $slot, slot $current stays and remains active until the write completes", "прошивка в слот $slot, слот $current остаётся активным до конца записи"))
+            } else {
+                if (plan.fitsBeside) log(tr("slot $current (stary system, ${plan.oldSlotUse shr 20} MB) ZOSTAJE - nowy (${plan.logicalNeed shr 20} MB) miesci sie obok w super (${plan.superSize shr 20} MB)",
+                    "slot $current (old system, ${plan.oldSlotUse shr 20} MB) STAYS - the new one (${plan.logicalNeed shr 20} MB) fits beside it in super (${plan.superSize shr 20} MB)",
+                    "слот $current (старая система, ${plan.oldSlotUse shr 20} МБ) ОСТАЁТСЯ - новая (${plan.logicalNeed shr 20} МБ) помещается рядом в super (${plan.superSize shr 20} МБ)"))
+                if (confirmed?.deleteOldNow == true) log(tr("(w oknie: usuwany na starcie - odczyt w fastbootd pokazal, ze nowy system miesci sie obok, wiec stary zostaje)",
+                    "(dialog: deleted at start - fastbootd showed the new system fits beside it, so the old one stays)", "(в окне: удаляется в начале - fastbootd показал, что новая система помещается рядом, поэтому старая остаётся)"))
+                log(tr("partycje wgrywane na slot $slot, slot $current zostaje i jest aktywny do konca zapisu", "flashing to slot $slot, slot $current stays and remains active until the write completes", "прошивка в слот $slot, слот $current остаётся активным до конца записи"))
+            }
         } else {
             log(if (plan.physBoth) tr("== Fizyczne: oba sloty, logiczne: slot $slot ==", "== Physical: both slots, logical: slot $slot ==", "== Физические: оба слота, логические: слот $slot ==") else tr("== Slot docelowy: $slot ==", "== Target slot: $slot ==", "== Целевой слот: $slot =="))
         }
@@ -211,7 +238,8 @@ class FirmwareFlasher(
             val stale = now.filter { it.endsWith("_$slot") && (switching || it in planned) }.sorted()
             if (stale.isNotEmpty() && planned.isNotEmpty()) {
                 val del = ArrayList<String>()
-                for (p in stale) try { fb.command("delete-logical-partition:$p", 60_000); del += p } catch (_: Exception) {}
+                for (p in stale) try { fb.command("delete-logical-partition:$p", 60_000); del += p }
+                    catch (e: Exception) { log(tr("nie usunieto $p: ${e.message}", "not deleted $p: ${e.message}", "не удалён $p: ${e.message}")) }
                 log(tr("slot $slot: usunieto ${del.size} starych partycji logicznych przed wgraniem (miejsce w super): ${del.joinToString()}",
                     "slot $slot: deleted ${del.size} old logical partitions before flashing (space in super): ${del.joinToString()}",
                     "слот $slot: удалено ${del.size} старых логических разделов перед прошивкой (место в super): ${del.joinToString()}"))
@@ -243,12 +271,13 @@ class FirmwareFlasher(
 
         if (failed.isEmpty()) {
             if (activateAtEnd) {
-                fb.command("set_active:$slot", 30_000)
+                fb.command("set_active:$slot", 30_000); activated = true
                 log(tr("wszystko wgrane - aktywny slot: $slot", "everything flashed - active slot: $slot", "всё прошито - активный слот: $slot"))
             } else if (!switching && plan.physBoth && current != "a") {
                 try { fb.command("set_active:a", 30_000); log(tr("aktywny slot: a", "active slot: a", "активный слот: a")) } catch (e: Exception) { failed += "set_active:a (${e.message})" }
             }
-        } else if (activateAtEnd) log(tr("bledy zapisu - aktywny zostaje slot $current (stary system)", "write errors - slot $current (old system) stays active", "ошибки записи - активным остаётся слот $current (старая система)"))
+        } else if (activateAtEnd && !freedOldSlot) log(tr("bledy zapisu - aktywny zostaje slot $current (stary system nietkniety)", "write errors - slot $current (old system, untouched) stays active", "ошибки записи - активным остаётся слот $current (старая система не тронута)"))
+        else if (activateAtEnd) log(tr("bledy zapisu - stary slot $current usuniety z braku miejsca, nie ma systemu do uruchomienia: powtorz flash", "write errors - old slot $current was deleted for lack of space, no system to boot: repeat the flash", "ошибки записи - старый слот $current удалён из-за нехватки места, системы нет: повторите прошивку"))
         finish()
     }
 
@@ -343,12 +372,15 @@ class FirmwareFlasher(
         else { f.command("create-logical-partition:$target:$size", 180_000); log(tr("utworzono $target", "created $target", "создан $target")) }
     }
 
+    /** Usuwa partycje logiczne slotu [s] - tylko nazwy z sufiksem _[s] (slot "a"/"b"). */
     private fun freeSlot(f: Fastboot, s: String) {
+        if (s != "a" && s != "b") throw FastbootException("freeSlot: slot '$s'")
         freedOldSlot = true
         val parts = f.getVarAll().mapNotNull { Regex("""is-logical:([^:]+):\s*yes""").find(it)?.groupValues?.get(1) }
         val del = ArrayList<String>()
         for (p in parts.filter { it.endsWith("_$s") }) {
-            try { f.command("delete-logical-partition:$p", 60_000); del += p } catch (_: Exception) {}
+            try { f.command("delete-logical-partition:$p", 60_000); del += p }
+            catch (e: Exception) { log(tr("nie usunieto $p: ${e.message}", "not deleted $p: ${e.message}", "не удалён $p: ${e.message}")) }
         }
         log(tr("usunieto ${del.size} partycji slotu $s", "deleted ${del.size} partitions of slot $s", "удалено ${del.size} разделов слота $s") + if (del.isNotEmpty()) ": ${del.joinToString()}" else "")
     }
