@@ -418,6 +418,7 @@ class MainActivity : Activity() {
         ui.row(cSup, ui.button(tr("Zbuduj super.img", "Build super.img", "Собрать super.img"), G) { buildSuperFlasher(false) })
         ui.row(cSup, ui.button(tr("Zbuduj hybrid ZIP (recovery + PC)", "Build hybrid ZIP (recovery + PC)", "Собрать гибридный ZIP (recovery + ПК)"), G) { buildSuperFlasher(true) })
         ui.toggle(cSup, tr("flashuj przez super.img, jesli jest w folderze", "flash via super.img if present in the folder", "прошивать через super.img, если он есть в папке"), { opt.useSuperImage }, { opt.useSuperImage = it })
+        ui.toggle(cSup, tr("hybrid ZIP / flash_all: zachowaj obecne recovery (bez recovery.img)", "hybrid ZIP / flash_all: keep current recovery (no recovery.img)", "hybrid ZIP / flash_all: сохранить текущий recovery (без recovery.img)"), { opt.keepRecovery }, { opt.keepRecovery = it })
 
         // Strona 4: Franken
         val p4 = pages[3]
@@ -1998,11 +1999,15 @@ class MainActivity : Activity() {
             return
         }
         busy = true
-        // rozmiar super: wpisany > z OTA (super_def.json) > zapamietany z telefonu (Polacz) > wyliczony z grupy w payload
-        val size = superEdit.text.toString().trim().toLongOrNull()?.takeIf { it > 0 }
+        // rozmiar super: z OTA (super_def.json) > wpisany > zapamietany z telefonu (Polacz) > oszacowany z grupy w payload
+        val typed = superEdit.text.toString().trim().toLongOrNull()?.takeIf { it > 0 }
+        val size = typed
             ?: prefs.getLong("superSize", 0L).takeIf { it > 0 && !File(folder, "super_def.json").isFile }?.also {
                 log(tr("super: rozmiar zapamietany z telefonu: $it B", "super: size remembered from the phone: $it B", "super: размер запомнен с телефона: $it Б"))
             }
+        val sizeFrom = if (typed != null) tr("wpisany recznie", "entered manually", "введён вручную")
+            else tr("odczytany z telefonu (getvar partition-size:super)", "read from the phone (getvar partition-size:super)", "прочитан с телефона (getvar partition-size:super)")
+        val keepRec = opt.keepRecovery
         exec.execute {
             busy = true
             try {
@@ -2039,7 +2044,7 @@ class MainActivity : Activity() {
                     val sys = groups["SYSTEM"].orEmpty().associateBy { it.name.removeSuffix(".img") }
                     val deb = debloatTool().apply(sys, debloatSet(), debloatWork(), ::setStep)
                     groups["SYSTEM"] = deb.values.toList()
-                    pl.luki.frankenflasher.franken.HybridZip(::log, ::setProgress).build(groups, folder, size, vbmetaOff(deb != sys), zip)
+                    pl.luki.frankenflasher.franken.HybridZip(::log, ::setProgress).build(groups, folder, size, vbmetaOff(deb != sys), zip, keepRec, sizeFrom)
                     log(tr("Recovery (OrangeFox/AERA/TWRP): Install -> ${zip.name}. PC: rozpakuj ZIP i uruchom flash_all.bat w bootloaderze.",
                         "Recovery (OrangeFox/AERA/TWRP): Install -> ${zip.name}. PC: extract the ZIP and run flash_all.bat in bootloader.",
                         "Recovery (OrangeFox/AERA/TWRP): Install -> ${zip.name}. ПК: распакуйте ZIP и запустите flash_all.bat в режиме bootloader."))
@@ -2047,7 +2052,7 @@ class MainActivity : Activity() {
                     setStep(tr("Budowanie super.img", "Building super.img", "Сборка super.img"))
                     val sys = File(folder, "SYSTEM").listFiles { f -> f.isFile && f.name.endsWith(".img") && f.length() > 0 }.orEmpty().associateBy { it.name.removeSuffix(".img") }
                     val imgs = debloatTool().apply(sys, debloatSet(), debloatWork(), ::setStep)
-                    pl.luki.frankenflasher.franken.SuperFlasher(::log, ::setProgress).build(folder, size, imgs, vbmetaOff(imgs != sys))
+                    pl.luki.frankenflasher.franken.SuperFlasher(::log, ::setProgress).build(folder, size, imgs, vbmetaOff(imgs != sys), keepRec, sizeFrom)
                 }
                 log(tr("Super flasher gotowy w ${(System.currentTimeMillis() - t0) / 1000} s: ${folder.path}", "Super flasher ready in ${(System.currentTimeMillis() - t0) / 1000} s: ${folder.path}", "Super flasher готов за ${(System.currentTimeMillis() - t0) / 1000} с: ${folder.path}"))
                 setStep(tr("Super flasher gotowy", "Super flasher ready", "Super flasher готов"))
@@ -2364,10 +2369,14 @@ class MainActivity : Activity() {
         val base = frBase ?: groups["SYSTEM"]?.firstOrNull { it.parentFile?.parentFile?.let { d -> File(d, "CRITICAL").isDirectory } == true }?.parentFile?.parentFile
         if (base == null) { log(tr("Wybierz folder bazy (Neo 8)", "Pick the base folder (Neo 8)", "Выберите папку базы (Neo 8)")); return }
         if (!hasAllFiles()) { requestAllFiles(); return }
-        val size = superEdit.text.toString().trim().toLongOrNull()?.takeIf { it > 0 }
+        val typed = superEdit.text.toString().trim().toLongOrNull()?.takeIf { it > 0 }
+        val size = typed
             ?: prefs.getLong("superSize", 0L).takeIf { it > 0 && !File(base, "super_def.json").isFile && !File(base, "super_groups.txt").isFile }?.also {
                 log(tr("super: rozmiar zapamietany z telefonu: $it B", "super: size remembered from the phone: $it B", "super: размер запомнен с телефона: $it Б"))
             }
+        val sizeFrom = if (typed != null) tr("wpisany recznie", "entered manually", "введён вручную")
+            else tr("odczytany z telefonu (getvar partition-size:super)", "read from the phone (getvar partition-size:super)", "прочитан с телефона (getvar partition-size:super)")
+        val keepRec = opt.keepRecovery
         if (size == null && !File(base, "super_def.json").isFile && !File(base, "super_groups.txt").isFile) {
             log(tr("Folder bazy nie ma super_groups.txt ani super_def.json - rozpakuj baze w tej aplikacji (zakladka OTA), wpisz rozmiar super (Neo 8: 18790481920) albo raz podlacz telefon (Polacz)",
                 "Base folder has no super_groups.txt or super_def.json - extract the base in this app (OTA tab), enter the super size (Neo 8: 18790481920) or connect the phone once (Connect)",
@@ -2383,7 +2392,7 @@ class MainActivity : Activity() {
                 val sys = groups["SYSTEM"].orEmpty().associateBy { it.name.removeSuffix(".img") }
                 groups["SYSTEM"] = debloatTool().apply(sys, debloatSet(), debloatWork(), ::setStep).values.toMutableList()
                 // Franken zawsze wymaga wylaczonej weryfikacji: obrazy dawcy i poprawione nie pasuja do vbmeta bazy
-                pl.luki.frankenflasher.franken.HybridZip(::log, ::setProgress).build(groups, base, size, vbmetaOff(true), zip)
+                pl.luki.frankenflasher.franken.HybridZip(::log, ::setProgress).build(groups, base, size, vbmetaOff(true), zip, keepRec, sizeFrom)
                 log(tr("Recovery (TWRP/AERA/OrangeFox): Install -> FrankenFlasher/${zip.name}, potem Format Data (zmiana systemu). Gotowe w ${(System.currentTimeMillis() - t0) / 1000} s",
                     "Recovery (TWRP/AERA/OrangeFox): Install -> FrankenFlasher/${zip.name}, then Format Data (system change). Done in ${(System.currentTimeMillis() - t0) / 1000} s",
                     "Recovery (TWRP/AERA/OrangeFox): Install -> FrankenFlasher/${zip.name}, затем Format Data (смена системы). Готово за ${(System.currentTimeMillis() - t0) / 1000} с"))

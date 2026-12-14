@@ -21,6 +21,8 @@ class FlashOptions(
     var freeOldSlotFirst: Boolean = true,
     /** Super flasher: jesli w SUPER jest super.img - wszystko w bootloaderze, super jednym obrazem. */
     var useSuperImage: Boolean = true,
+    /** Hybrid ZIP i flash_all: recovery.img pomijany przez wszystkie instalatory (zostaje obecne recovery). */
+    var keepRecovery: Boolean = true,
 )
 
 /** Flash calego folderu firmware: fizyczne w bootloaderze, logiczne w fastbootd. */
