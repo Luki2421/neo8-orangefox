@@ -79,6 +79,10 @@ object IntegrityFiles {
         return GMS_TARGETS.filter { it !in have }
     }
 
+    /** Linia dla target.txt: GMS z '!' - wymusza generowanie certyfikatu z keyboxa (bez '!' TrickyStore robi tylko
+     *  leaf-hack i keybox nie jest uzywany, wiec STRONG nie przejdzie). Sklep zwykla nazwa. */
+    fun targetLine(pkg: String) = if (pkg == "com.google.android.gms") "$pkg!" else pkg
+
     // ------------------------------------------------------------------------------------------------ pif.json
 
     class PifInfo(val fields: LinkedHashMap<String, Any?>) {

@@ -124,7 +124,9 @@ cat > $dir/.franken.new || { echo "ERR zapis"; exit 1; }
 [ "${'$'}(stat -c %s $dir/.franken.new)" = "$n" ] || { rm -f $dir/.franken.new; echo "ERR niepelny zapis"; exit 1; }
 """.trimStart()
 
-    private const val KILL_PI = "killall com.google.android.gms.unstable 2>/dev/null; am force-stop com.android.vending 2>/dev/null; true"
+    // killall nazwy procesu zawodzi (toybox tnie comm do 15 znakow); am force-stop na pakiecie restartuje GMS (w tym proces
+    // unstable/DroidGuard) i Sklep - przy nastepnym sprawdzeniu atestacja idzie od nowa.
+    private const val KILL_PI = "am force-stop com.google.android.gms 2>/dev/null; am force-stop com.android.vending 2>/dev/null; true"
 
     fun keyboxPlan(bytes: ByteArray, st: Status): Plan {
         if (!st.root) throw IOException(st.rootMsg)
@@ -139,8 +141,9 @@ cat > $dir/.franken.new || { echo "ERR zapis"; exit 1; }
             "  ${k.algorithm.uppercase()}: сертификат ${k.leafSerial.take(16)}, действует до ${k.leafNotAfter?.let { java.text.SimpleDateFormat("yyyy-MM-dd").format(it) } ?: "?"}") }
         if (st.keybox != null || st.keyboxErr != null) steps += tr("obecny keybox -> kopia keybox.xml.bak-<data>", "current keybox -> backup keybox.xml.bak-<date>", "текущий keybox -> копия keybox.xml.bak-<дата>")
         steps += tr("nowy -> $TS/keybox.xml (TrickyStore wczytuje od razu)", "new -> $TS/keybox.xml (TrickyStore loads it immediately)", "новый -> $TS/keybox.xml (TrickyStore загружает сразу)")
-        if (add.isNotEmpty()) steps += tr("target.txt: dopisze ${add.joinToString()} (bez nich keybox nie dziala dla Play Integrity)",
-            "target.txt: will add ${add.joinToString()} (without them the keybox does not apply to Play Integrity)", "target.txt: добавлю ${add.joinToString()} (без них keybox не работает для Play Integrity)")
+        val addLines = add.map { IntegrityFiles.targetLine(it) }
+        if (add.isNotEmpty()) steps += tr("target.txt: dopisze ${addLines.joinToString()} (bez nich keybox nie dziala dla Play Integrity)",
+            "target.txt: will add ${addLines.joinToString()} (without them the keybox does not apply to Play Integrity)", "target.txt: добавлю ${addLines.joinToString()} (без них keybox не работает для Play Integrity)")
         if (st.tsModules.any { it.endsWith("(OFF)") }) steps += tr("UWAGA: modul TrickyStore jest wylaczony", "NOTE: the TrickyStore module is disabled", "ВНИМАНИЕ: модуль TrickyStore отключён")
         val script = StringBuilder("T=$TS\n$STAMP\n[ -d \$T ] || { echo \"ERR brak \$T\"; exit 1; }\n")
         script.append(recv("\$T", bytes.size))
@@ -150,7 +153,7 @@ cat > $dir/.franken.new || { echo "ERR zapis"; exit 1; }
         if (add.isNotEmpty()) {
             script.append("[ -f \$T/target.txt ] && cp -p \$T/target.txt \$T/target.txt.bak-\$ts\n")
             script.append("echo >> \$T/target.txt\n")
-            add.forEach { script.append("echo $it >> \$T/target.txt\n") }
+            addLines.forEach { script.append("echo $it >> \$T/target.txt\n") }
         }
         script.append("echo OK\n")
         return Plan(tr("Wgrac keybox.xml?", "Write keybox.xml?", "Записать keybox.xml?"), steps, script.toString(), bytes)
