@@ -175,11 +175,16 @@ class OtaExtractor(
                 ZipLocator.findStored(ch, "payload.bin") ?: throw noPayloadError(ch)
             } else 0L
             val info = PayloadParser.parse(ch, base)
+            // pelny firmware: bez wyboru albo wybrane wszystkie partycje. Tylko wtedy uklad super (super_def.json,
+            // super_groups.txt) i znacznik extract_ok.txt - po nich folder uchodzi za kompletny (baza miksu, budowa super)
+            val full = only == null || info.parts.all { it.name in only }
             val superDef = if (inputName.endsWith(".zip", true)) try {
                 ZipLocator.readEntry(ch) { n -> n.replace('\\', '/').contains("META/") && n.substringAfterLast('/').startsWith("super_def") && n.endsWith(".json") }
             } catch (_: Exception) { null } else null
-            if (superDef != null) log(tr("OTA: znaleziono ${superDef.first} (uklad partycji super)", "OTA: found ${superDef.first} (super partition layout)", "OTA: найден ${superDef.first} (разметка раздела super)"))
+            if (superDef != null) log(if (full) tr("OTA: znaleziono ${superDef.first} (uklad partycji super)", "OTA: found ${superDef.first} (super partition layout)", "OTA: найден ${superDef.first} (разметка раздела super)")
+                else tr("OTA: ${superDef.first} pominiety (wybrane partycje, nie caly firmware)", "OTA: ${superDef.first} skipped (selected partitions, not the full firmware)", "OTA: ${superDef.first} пропущен (выбранные разделы, не вся прошивка)"))
             log(tr("payload: ${info.parts.size} partycji, blok ${info.blockSize}, logicznych: ${info.dynamic.size}", "payload: ${info.parts.size} partitions, block ${info.blockSize}, logical: ${info.dynamic.size}", "payload: разделов ${info.parts.size}, блок ${info.blockSize}, логических: ${info.dynamic.size}"))
+            if (only != null && full) log(tr("Wybrano wszystkie partycje - folder jak po pelnym rozpakowaniu (uklad super i znacznik)", "All partitions selected - folder as after a full extraction (super layout and marker)", "Выбраны все разделы - папка как после полной распаковки (разметка super и маркер)"))
             val parts = if (only == null) info.parts else info.parts.filter { it.name in only }
             for (p in parts) for (o in p.ops) {
                 if (o.type !in setOf(OpType.REPLACE, OpType.REPLACE_BZ, OpType.REPLACE_XZ, OpType.ZSTD, OpType.ZERO, OpType.DISCARD))
@@ -224,14 +229,17 @@ class OtaExtractor(
                 synchronized(opened) { for (f in opened) try { f.close() } catch (_: Exception) {} }
             }
             if (bad.isNotEmpty()) throw IllegalStateException(tr("Bledne sumy: ${bad.joinToString()} - NIE flashuj, rozpakuj ponownie", "Bad checksums: ${bad.joinToString()} - DO NOT flash, extract again", "Неверные контрольные суммы: ${bad.joinToString()} - НЕ прошивайте, распакуйте заново"))
-            if (only == null && superDef != null) try { outDir.write("super_def.json", superDef.second) } catch (_: Exception) {}
-            // uklad super z OTA (grupy i rozmiary) - dla budowania super flashera (tylko pelne rozpakowanie)
-            if (only == null && info.groups.isNotEmpty()) try {
+            if (full && superDef != null) try { outDir.write("super_def.json", superDef.second) } catch (_: Exception) {}
+            // uklad super z OTA (grupy i rozmiary) - dla budowania super flashera (tylko pelny firmware)
+            if (full && info.groups.isNotEmpty()) try {
                 val txt = info.groups.joinToString("\n") { g -> "${g.name} ${g.size} ${g.partitions.joinToString(",")}" } + "\n"
                 outDir.write("super_groups.txt", txt.toByteArray())
             } catch (_: Exception) {}
-            if (only == null) try { outDir.write("extract_ok.txt", "$inputName\n".toByteArray()) } catch (_: Exception) {}
-            log(tr("Rozpakowano do: $outName - wszystkie sumy SHA-256 zgodne", "Extracted to: $outName - all SHA-256 checksums match", "Распаковано в: $outName - все контрольные суммы SHA-256 совпадают"))
+            if (full) try { outDir.write("extract_ok.txt", "$inputName\n".toByteArray()) } catch (_: Exception) {}
+            if (full) log(tr("Rozpakowano do: $outName - wszystkie sumy SHA-256 zgodne", "Extracted to: $outName - all SHA-256 checksums match", "Распаковано в: $outName - все контрольные суммы SHA-256 совпадают"))
+            else log(tr("Pobrano wybrane partycje (${parts.size} z ${info.parts.size}) do: $outName - ich sumy SHA-256 zgodne. To nie pelny firmware (bez super_def.json, super_groups.txt i extract_ok.txt) - nie nadaje sie na baze miksu ani do budowy super",
+                "Downloaded selected partitions (${parts.size} of ${info.parts.size}) to: $outName - their SHA-256 checksums match. Not a full firmware (no super_def.json, super_groups.txt or extract_ok.txt) - not usable as a mix base or for building super",
+                "Скачаны выбранные разделы (${parts.size} из ${info.parts.size}) в: $outName - их контрольные суммы SHA-256 совпадают. Это не полная прошивка (без super_def.json, super_groups.txt и extract_ok.txt) - не подходит как база сборки или для создания super"))
         }
     }
 
