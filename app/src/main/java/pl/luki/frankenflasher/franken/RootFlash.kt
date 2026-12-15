@@ -22,7 +22,7 @@ object RootFlash {
         return BOOT_CHAIN.any { if (it.endsWith("*")) n.startsWith(it.dropLast(1)) else n == it }
     }
 
-    private val SAFE_NAME = Regex("[A-Za-z0-9_.\\-]+")
+    private val SAFE_NAME = Regex("[A-Za-z0-9_][A-Za-z0-9_.\\-]*")
     private val SAFE_PATH = Regex("/[A-Za-z0-9_./\\-]+")
     private val HEX64 = Regex("[0-9a-f]{64}")
 

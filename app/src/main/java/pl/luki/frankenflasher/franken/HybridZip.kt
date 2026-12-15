@@ -46,8 +46,8 @@ class HybridZip(private val log: (String) -> Unit, private val progress: (Long, 
     companion object {
         private const val MB = 1L shl 20
         private val PHYS_GROUPS = listOf("CRITICAL", "EXTRA", "MODEM", "BOOTLOADER")
-        /** Nazwy partycji trafiaja do skryptow powloki - tylko bezpieczne znaki. */
-        private val NAME = Regex("[A-Za-z0-9_]+")
+        /** Nazwy partycji trafiaja do skryptow powloki - tylko bezpieczne znaki (np. vm-bootsys); bez "-" na poczatku. */
+        private val NAME = Regex("[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
         /** --disable-verity --disable-verification: flagi AVB (offset 120, big-endian) |= 3. */
         fun patchVbmeta(d: ByteArray): ByteArray {
@@ -87,8 +87,8 @@ class HybridZip(private val log: (String) -> Unit, private val progress: (Long, 
         }
         log(recoveryNote)
         (phys.map { it.second.name.removeSuffix(".img") } + st.images.keys).forEach { n ->
-            if (!NAME.matches(n)) throw IOException(tr("Nieobslugiwana nazwa partycji '$n' (dozwolone litery, cyfry i _)",
-                "Unsupported partition name '$n' (letters, digits and _ only)", "Неподдерживаемое имя раздела '$n' (только буквы, цифры и _)"))
+            if (!NAME.matches(n)) throw IOException(tr("Nieobslugiwana nazwa partycji '$n' (dozwolone litery, cyfry, _ . -, bez - na poczatku)",
+                "Unsupported partition name '$n' (letters, digits, _ . - only, no leading -)", "Неподдерживаемое имя раздела '$n' (только буквы, цифры, _ . -, без - в начале)"))
         }
         phys.groupBy { it.second.name }.entries.firstOrNull { it.value.size > 1 }?.let { (n, l) ->
             throw IOException(tr("$n jest w kilku grupach (${l.joinToString { it.first }}) - nie wiadomo, ktory wgrac",
