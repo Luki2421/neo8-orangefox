@@ -465,6 +465,11 @@ class MainActivity : Activity() {
         }, ui.button(tr("Lista", "List", "Список"), G) { extraApks(log = true) })
         ui.toggle(cFr, tr("biblioteki my_product/lib64 do product (Aparat)", "my_product/lib64 libraries to product (Camera)", "библиотеки my_product/lib64 в product (Камера)"), { frOpt.productLibs }, { frOpt.productLibs = it })
         ui.toggle(cFr, tr("nagrywanie rozmow (flagi regionu, jak modul Callrec)", "call recording (region flags, like the Callrec module)", "запись звонков (флаги региона, как модуль Callrec)"), { frOpt.callRecording }, { frOpt.callRecording = it })
+        // Play Integrity bez modulow: fingerprint z FrankenFlasher/pif.json wpisany w build.prop przy budowie
+        ui.toggle(cFr, tr("Play Integrity bez modulow: fingerprint z FrankenFlasher/pif.json w build.prop (BASIC/DEVICE, nie STRONG)",
+            "Play Integrity without modules: fingerprint from FrankenFlasher/pif.json in build.prop (BASIC/DEVICE, not STRONG)",
+            "Play Integrity без модулей: fingerprint из FrankenFlasher/pif.json в build.prop (BASIC/DEVICE, не STRONG)"),
+            { prefs.getBoolean("frIntegrity", false) }, { prefs.edit().putBoolean("frIntegrity", it).apply() })
         ui.toggle(cFr, tr("pomin my_preload", "skip my_preload", "пропустить my_preload"), { frOpt.skipMyPreload }, { frOpt.skipMyPreload = it })
         ui.toggle(cFr, tr("diagnoza startu: adb od startu, klucz komputera z FrankenFlasher/adbkey.pub (tylko do testow)", "boot diagnosis: adb from boot, PC key from FrankenFlasher/adbkey.pub (testing only)", "диагностика загрузки: adb с начала загрузки, ключ ПК из FrankenFlasher/adbkey.pub (только для тестов)"), { frOpt.bootDebug }, { frOpt.bootDebug = it })
         val cTools = ui.card(p4, tr("Narzedzia / testy", "Tools / tests", "Инструменты / тесты"))
@@ -1929,6 +1934,7 @@ class MainActivity : Activity() {
                 frOpt.perf = prefs.getBoolean("frPerf", true)
                 frOpt.extraApks = if (prefs.getBoolean("frApps", true)) extraApks(log = true) else emptyList()
                 frOpt.adbKeys = if (frOpt.bootDebug) readAdbKeys() else null
+                frOpt.integrityPif = if (prefs.getBoolean("frIntegrity", false)) readIntegrityPif() else null
                 val r = pl.luki.frankenflasher.franken.Franken(b, d, out, File(filesDir, "franken_work"), tools, ::log, ::setStep).build(frOpt)
                 val fw = FirmwareFolder(r.groups.mapValues { (_, l) -> l.map { pl.luki.frankenflasher.firmware.DocImage(it) } })
                 frResult = fw
@@ -1943,6 +1949,26 @@ class MainActivity : Activity() {
                 log(tr("BLAD Franken: za malo pamieci ($e)", "Franken ERROR: out of memory ($e)", "ОШИБКА Franken: не хватает памяти ($e)")); e.stackTrace.take(8).forEach { log("    at $it") }
                 setStep(tr("BLAD: za malo pamieci", "ERROR: out of memory", "ОШИБКА: не хватает памяти"))
             } finally { busy = false }
+        }
+    }
+
+    /** pif.json dla Play Integrity bez modulow: FrankenFlasher/pif.json (fingerprint certyfikowanego urzadzenia).
+     *  null = brak albo niepoprawny (zglaszane teraz, nie po calej budowie). */
+    private fun readIntegrityPif(): ByteArray? {
+        val f = File(android.os.Environment.getExternalStorageDirectory(), "FrankenFlasher/pif.json")
+        if (!f.isFile) { log(tr("Integralnosc: wlaczona, ale brak FrankenFlasher/pif.json - wrzuc tam pif.json certyfikowanego urzadzenia",
+            "Integrity: enabled but no FrankenFlasher/pif.json - drop a certified device's pif.json there",
+            "Целостность: включено, но нет FrankenFlasher/pif.json - положите туда pif.json сертифицированного устройства")); return null }
+        return try {
+            val b = f.readBytes()
+            pl.luki.frankenflasher.perf.IntegrityFiles.parsePif(b)
+            log(tr("Integralnosc: FrankenFlasher/pif.json wczytany (${b.size} B)", "Integrity: FrankenFlasher/pif.json loaded (${b.size} B)", "Целостность: FrankenFlasher/pif.json загружен (${b.size} Б)"))
+            b
+        } catch (e: Exception) {
+            log(tr("Integralnosc: FrankenFlasher/pif.json niepoprawny (${e.message}) - fingerprint pominiety",
+                "Integrity: FrankenFlasher/pif.json invalid (${e.message}) - fingerprint skipped",
+                "Целостность: FrankenFlasher/pif.json некорректен (${e.message}) - fingerprint пропущен"))
+            null
         }
     }
 

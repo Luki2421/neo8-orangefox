@@ -124,6 +124,10 @@ class Franken(
          *  adbd czyta je zawsze (/adb_keys -> /product/etc/security/adb_keys), takze gdy init dawcy wymusza
          *  ro.adb.secure=1 (PenguinOS: SetSafetyNetProps) - ten komputer wchodzi bez pytania. */
         var adbKeys: String? = null,
+        /** pif.json wbudowany w build.prop miksu (bez modulow): fingerprint certyfikowanego urzadzenia w
+         *  system/system_ext/product/vendor/odm/my_product - Play Integrity BASIC, czesto DEVICE. STRONG wymaga
+         *  keyboxa i haka w Keystore (modul), czego build.prop nie zastapi. null = bez zmian. */
+        var integrityPif: ByteArray? = null,
     )
 
     /** Wynik: obraz -> plik (SYSTEM z bazy/dawcy/poprawiony), grupy fizyczne z bazy. */
@@ -306,6 +310,8 @@ class Franken(
             }
         }
 
+        opt.integrityPif?.let { spoofFingerprint(chosen, outSys, it) }
+
         val groups = LinkedHashMap<String, List<File>>()
         for (g in listOf("CRITICAL", "EXTRA", "MODEM", "BOOTLOADER")) {
             groups[g] = File(baseDir, g).listFiles { f -> f.name.endsWith(".img", true) && f.length() > 0 }.orEmpty().sortedBy { it.name }
@@ -321,6 +327,53 @@ class Franken(
         log(tr("  * = poprawiony, (B) = z bazy, reszta z dawcy", "  * = patched, (B) = from base, rest from donor", "  * = исправлен, (B) = из базы, остальное от донора"))
         work.deleteRecursively()
         return Result(groups)
+    }
+
+    /**
+     * Fingerprint z pif.json w build.prop wszystkich partycji tozsamosci (bez modulow). Pojedyncze pola rozbite z
+     * fingerprintu dla spojnosci, nanoszone na wszystkie warianty partycji (ro.product.<part>.model...), zeby
+     * spoofowana tozsamosc wygrala kolejnosc zrodel (ro.product.property_source_order: odm,vendor,product,...).
+     * Daje Play Integrity BASIC, czesto DEVICE; nie STRONG (to wymaga keyboxa i haka Keystore = modul).
+     */
+    private fun spoofFingerprint(chosen: MutableMap<String, File>, outSys: File, pif: ByteArray) {
+        step(tr("Integralnosc: fingerprint w build.prop", "Integrity: fingerprint in build.prop", "Целостность: fingerprint в build.prop"))
+        val info = try { pl.luki.frankenflasher.perf.IntegrityFiles.parsePif(pif) } catch (e: Exception) {
+            log(tr("Integralnosc: zly pif.json (${e.message}) - fingerprint pominiety", "Integrity: bad pif.json (${e.message}) - fingerprint skipped", "Целостность: плохой pif.json (${e.message}) - fingerprint пропущен")); return
+        }
+        val fams = pl.luki.frankenflasher.perf.IntegrityFiles.fingerprintProps(info)
+        val parts = linkedMapOf(
+            "system" to listOf("system/build.prop", "build.prop"),
+            "system_ext" to listOf("etc/build.prop", "build.prop"),
+            "product" to listOf("etc/build.prop", "build.prop"),
+            "vendor" to listOf("build.prop", "etc/build.prop"),
+            "odm" to listOf("etc/build.prop", "build.prop"),
+            "my_product" to listOf("build.prop", "etc/build.prop"))
+        var total = 0
+        val done = ArrayList<String>()
+        val skipped = ArrayList<String>()
+        for ((part, paths) in parts) {
+            val img = chosen[part] ?: continue
+            if (fsType(img) != "erofs") { skipped += part; continue }
+            val path = paths.firstOrNull { p -> try { imgCat(img, p) != null } catch (_: Exception) { false } } ?: continue
+            val old = String(imgCat(img, path)!!)
+            val (txt, n) = pl.luki.frankenflasher.perf.IntegrityFiles.applyFingerprint(old, fams)
+            if (n == 0) continue
+            val out = File(outSys, "$part.img")
+            if (img.canonicalPath != out.canonicalPath) copyImage(img, out)
+            ErofsPatcher(out).use { p -> p.putFile(path, txt.toByteArray()); p.commit() }
+            checkImage(out)
+            chosen[part] = out
+            total += n; done += "$part/$path ($n)"
+        }
+        if (total == 0) {
+            log(tr("Integralnosc: nie znaleziono build.prop do zmiany (partycje nie sa EROFS?) - fingerprint nie wpisany",
+                "Integrity: no build.prop to change (partitions not EROFS?) - fingerprint not written",
+                "Целостность: не найден build.prop (разделы не EROFS?) - fingerprint не записан")); return
+        }
+        if (skipped.isNotEmpty()) log(tr("Integralnosc: pominieto (nie EROFS): ${skipped.joinToString()}", "Integrity: skipped (not EROFS): ${skipped.joinToString()}", "Целостность: пропущено (не EROFS): ${skipped.joinToString()}"))
+        log(tr("Integralnosc: fingerprint ${info.fingerprint} -> ${done.joinToString()} - razem $total wlasciwosci. Bez modulow i bez roota: Play Integrity BASIC, czesto DEVICE; STRONG wymaga keyboxa i modulu.",
+            "Integrity: fingerprint ${info.fingerprint} -> ${done.joinToString()} - $total props total. Module-free, no root: Play Integrity BASIC, often DEVICE; STRONG needs a keybox and a module.",
+            "Целостность: fingerprint ${info.fingerprint} -> ${done.joinToString()} - всего свойств: $total. Без модулей и root: Play Integrity BASIC, часто DEVICE; STRONG требует keybox и модуль."))
     }
 
     /** Wlasciwosci z pierwszego istniejacego build.prop w obrazie (bez wypakowania). */

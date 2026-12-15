@@ -83,6 +83,46 @@ object IntegrityFiles {
      *  leaf-hack i keybox nie jest uzywany, wiec STRONG nie przejdzie). Sklep zwykla nazwa. */
     fun targetLine(pkg: String) = if (pkg == "com.google.android.gms") "$pkg!" else pkg
 
+    // ---------------------------------------------------------------------------------- wybor modulu PIF
+
+    /** Moduł roota z /data/adb/modules: [idName] = "id nazwa" (do dopasowań), [files] = obecne pliki PIF. */
+    class ModInfo(val dir: String, val id: String, val name: String, val version: String, val author: String,
+                  val disabled: Boolean, val files: Set<String>) {
+        val idName get() = "$id $name".lowercase()
+        val tricky get() = Regex("tricky|teesim|always.?strong").containsMatchIn(idName)
+    }
+
+    /** [kind]: FORK/PROP/LEGACY/GENERIC/NONE (tekstem - mapowane na enum w Integrity). [dir] = katalog modułu ("" dla samego /data/adb/pif.json). */
+    class PifPick(val kind: String, val dir: String, val name: String, val version: String, val author: String, val disabled: Boolean, val files: Set<String>)
+
+    private val PIF_FILES = setOf("custom.pif.json", "custom.pif.prop", "pif.prop", "pif.json", "killpi.sh", "autopif2.sh", "example.pif.json", "example.pif.prop")
+    private val DEDICATED = setOf("custom.pif.json", "custom.pif.prop", "killpi.sh", "autopif2.sh", "example.pif.json", "example.pif.prop")
+    private val PIF_NAME = Regex("playintegrity|integrityfix|(^|[ ._-])pif([ ._-]|$)")
+    private val INJECT_NAME = Regex("inject|strong")
+
+    /**
+     * Wybiera moduł PIF niezależnie od nazwy katalogu:
+     *  - dedykowany moduł PIF (pliki custom.pif.json / custom.pif.prop / killpi.sh / example.pif.json albo nazwa playintegrity, pif) -> FORK/PROP/LEGACY wg plików;
+     *  - sam TrickyStore z wstrzykiwaniem (np. AlwaysStrong [Inject]) albo istniejący /data/adb/pif.json -> GENERIC (zapis do /data/adb/pif.json);
+     *  - nic z powyższego -> NONE.
+     */
+    fun pickPif(mods: List<ModInfo>, globalPif: Boolean): PifPick {
+        val dedicated = mods.filter { m -> m.files.any { it in PIF_FILES } || PIF_NAME.containsMatchIn(m.idName) }
+            .sortedWith(compareBy({ it.disabled }, { it.files.none { f -> f in DEDICATED } }))
+        dedicated.firstOrNull()?.let { d ->
+            val kind = when {
+                d.files.any { it in DEDICATED } || d.author.contains("osm0sis", true) || d.name.contains("Fork", true) -> "FORK"
+                "pif.prop" in d.files && "pif.json" !in d.files -> "PROP"
+                else -> "LEGACY"
+            }
+            return PifPick(kind, d.dir, d.name, d.version, d.author, d.disabled, d.files)
+        }
+        val inject = mods.firstOrNull { it.tricky && INJECT_NAME.containsMatchIn(it.idName) }
+        if (globalPif || inject != null)
+            return PifPick("GENERIC", inject?.dir ?: "", inject?.name ?: "", inject?.version ?: "", inject?.author ?: "", inject?.disabled ?: false, inject?.files ?: emptySet())
+        return PifPick("NONE", "", "", "", "", false, emptySet())
+    }
+
     // ------------------------------------------------------------------------------------------------ pif.json
 
     class PifInfo(val fields: LinkedHashMap<String, Any?>) {
@@ -131,7 +171,79 @@ object IntegrityFiles {
         return out.joinToString("\n") + "\n"
     }
 
-    /** Scisly parser JSON (moduly PIF nie przyjmuja np. przecinka przed '}' - lepiej powiedziec to od razu, z numerem linii). */
+    // ------------------------------------------------------------------- fingerprint do build.prop (bez modulow)
+
+    class FpParts(val brand: String, val product: String, val device: String, val release: String,
+                  val id: String, val incremental: String, val type: String, val tags: String)
+
+    /** marka/produkt/urzadzenie:wersja/ID/inkrement:typ/tagi -> czesci; null gdy format sie nie zgadza. */
+    fun parseFingerprint(fp: String): FpParts? {
+        val c = fp.split(':'); if (c.size != 3) return null
+        val a = c[0].split('/'); val b = c[1].split('/'); val d = c[2].split('/')
+        if (a.size != 3 || b.size != 3 || d.size != 2) return null
+        if ((a + b + d).any { it.isEmpty() }) return null
+        return FpParts(a[0], a[1], a[2], b[0], b[1], b[2], d[0], d[1])
+    }
+
+    /**
+     * Rodziny wlasciwosci build.prop z pif.json (klucz bez "ro." i bez partycji -> wartosc). Pojedyncze pola rozbite z
+     * fingerprintu, zeby byly spojne (Play Integrity sprawdza zgodnosc fingerprintu z osobnymi polami); MODEL/MANUFACTURER/
+     * SECURITY_PATCH z jawnych kluczy pif.json, jesli sa.
+     */
+    fun fingerprintProps(p: PifInfo): LinkedHashMap<String, String> {
+        val fp = p.fingerprint
+        val f = parseFingerprint(fp) ?: bad("pif.json: FINGERPRINT ma zly format: $fp", "pif.json: bad FINGERPRINT format: $fp")
+        val out = LinkedHashMap<String, String>()
+        out["build.fingerprint"] = fp
+        out["build.id"] = p.field("ID") ?: f.id
+        out["build.version.incremental"] = p.field("INCREMENTAL") ?: f.incremental
+        out["build.version.release"] = p.field("RELEASE") ?: f.release
+        out["build.version.release_or_codename"] = p.field("RELEASE") ?: f.release
+        out["build.type"] = f.type
+        out["build.tags"] = f.tags
+        out["product.brand"] = p.field("BRAND") ?: f.brand
+        out["product.name"] = p.field("PRODUCT") ?: f.product
+        out["product.device"] = p.field("DEVICE") ?: f.device
+        p.field("MODEL")?.let { out["product.model"] = it }
+        p.field("MANUFACTURER")?.let { out["product.manufacturer"] = it }
+        p.field("SECURITY_PATCH")?.let { out["build.version.security_patch"] = it }
+        return out
+    }
+
+    private fun famRegex(fam: String) =
+        if (fam.startsWith("product."))
+            Regex("^ro\\.product\\.(?:[A-Za-z0-9_]+\\.)?" + Regex.escape(fam.removePrefix("product.")) + "\\s*=")
+        else
+            Regex("^ro\\.(?:[A-Za-z0-9_]+\\.)?" + Regex.escape(fam) + "\\s*=")
+
+    /**
+     * Nanosi [fams] na jeden build.prop: dla kazdej rodziny podmienia wszystkie warianty partycji, ktore sa w pliku
+     * (ro.build.fingerprint, ro.system.build.fingerprint, ro.product.<part>.model...). Gdy rodziny nie ma - dopisuje
+     * kanoniczne ro.<rodzina>. Zwraca nowy tekst i liczbe zmienionych/dopisanych linii.
+     */
+    fun applyFingerprint(buildProp: String, fams: Map<String, String>): Pair<String, Int> {
+        val nl = if (buildProp.contains("\r\n")) "\r\n" else "\n"
+        val endsNl = buildProp.endsWith("\n")
+        val lines = buildProp.split(Regex("\r\n|\n")).toMutableList()
+        if (endsNl && lines.isNotEmpty() && lines.last().isEmpty()) lines.removeAt(lines.size - 1)
+        var changed = 0
+        for ((fam, value) in fams) {
+            val rx = famRegex(fam)
+            var matched = false
+            for (i in lines.indices) {
+                val l = lines[i]
+                if (l.startsWith("#")) continue
+                if (rx.containsMatchIn(l.trimStart())) {
+                    val key = l.substringBefore('=')
+                    val repl = "$key=$value"
+                    if (lines[i] != repl) { lines[i] = repl; changed++ }
+                    matched = true
+                }
+            }
+            if (!matched) { lines.add("ro.$fam=$value"); changed++ }
+        }
+        return (lines.joinToString(nl) + if (endsNl) nl else "") to changed
+    }
     private class Json(val s: String) {
         var i = 0
         fun parse(): Any? { val v = value(); ws(); if (i != s.length) err("nadmiarowe znaki za koncem", "extra characters after the end"); return v }
