@@ -6,6 +6,8 @@ import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
@@ -100,7 +102,7 @@ class PerfActivity : ComponentActivity() {
 
 private fun t(pl: String, en: String) = if (PiLocale.polish) pl else en
 
-private enum class Page { Home, Dexopt, Kernel, Stats, Bg, Apps }
+private enum class Page { Home, Dexopt, Kernel, Stats, Bg, Apps, Integrity }
 
 @Composable
 private fun PerfRoot(onExit: () -> Unit) {
@@ -115,6 +117,7 @@ private fun PerfRoot(onExit: () -> Unit) {
         Page.Stats -> t("Czas w częstotliwościach", "Time in frequencies")
         Page.Bg -> t("Aplikacje w tle", "Background apps")
         Page.Apps -> t("Odinstaluj aplikacje", "Uninstall apps")
+        Page.Integrity -> t("Integralność Play (root)", "Play Integrity (root)")
     }
     Scaffold(topBar = {
         TopAppBar(title = { Text(title) }, navigationIcon = {
@@ -129,6 +132,7 @@ private fun PerfRoot(onExit: () -> Unit) {
                 Page.Stats -> StatsScreen()
                 Page.Bg -> BgScreen(avail)
                 Page.Apps -> AppsScreen()
+                Page.Integrity -> IntegrityScreen()
             }
         }
     }
@@ -156,6 +160,7 @@ private fun Home(avail: Boolean, open: (Page) -> Unit) {
         item { Tile(PiIcons.Assessment, t("Czas w częstotliwościach", "Time in frequencies"), t("Ile CPU i GPU pracowały na każdym zegarze", "How long CPU and GPU ran at each clock")) { open(Page.Stats) } }
         item { Tile(PiIcons.Apps, t("Aplikacje w tle", "Background apps"), t("Autostart, aktywność w tle, zamrażanie", "Autostart, background activity, freezing")) { open(Page.Bg) } }
         item { Tile(PiIcons.Close, t("Odinstaluj aplikacje", "Uninstall apps"), t("Także systemowe, z przywracaniem - bez roota, jak ADB", "System ones too, with restore - no root, like ADB")) { open(Page.Apps) } }
+        item { Tile(PiIcons.Security, t("Integralność Play (root)", "Play Integrity (root)"), t("Twój keybox.xml i pif.json dla TrickyStore i modułu PIF", "Your keybox.xml and pif.json for TrickyStore and the PIF module")) { open(Page.Integrity) } }
     }
 }
 
@@ -174,6 +179,96 @@ private fun Tile(icon: ImageVector, title: String, sub: String, onClick: () -> U
             }
             Icon(PiIcons.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+}
+
+// ------------------------------------------------------------------------------------------- integralnosc Play (root)
+
+@Composable
+private fun IntegrityScreen() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var st by remember { mutableStateOf<Integrity.Status?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf<Pair<String, Boolean>?>(null) }   // tekst, blad
+    var plan by remember { mutableStateOf<Integrity.Plan?>(null) }
+    fun load() = scope.launch { busy = true; st = withContext(Dispatchers.IO) { Integrity.status() }; busy = false }
+    LaunchedEffect(Unit) { load() }
+    fun picked(keybox: Boolean): (android.net.Uri?) -> Unit = { uri ->
+        if (uri != null) scope.launch {
+            busy = true; msg = null
+            val r = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = Integrity.read(ctx, uri)
+                    val s = st ?: Integrity.status()
+                    if (keybox) Integrity.keyboxPlan(bytes, s) else Integrity.pifPlan(bytes, s)
+                }
+            }
+            busy = false
+            r.onSuccess { plan = it }.onFailure { msg = (it.message ?: it.toString()) to true }
+        }
+    }
+    val kbPick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), picked(true))
+    val pifPick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), picked(false))
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item { Note(t("Wymaga roota (APatch / Magisk / KernelSU) oraz modułów: TrickyStore albo TEESimulator (keybox) i Play Integrity Fork albo PIF Inject (pif.json). " +
+            "Pliki podajesz sam - aplikacja ich nie pobiera, tylko sprawdza i kładzie tam, gdzie czytają je moduły. Przed każdą podmianą zostaje kopia poprzedniego pliku.",
+            "Needs root (APatch / Magisk / KernelSU) and modules: TrickyStore or TEESimulator (keybox) and Play Integrity Fork or PIF Inject (pif.json). " +
+            "You provide the files - the app does not download them, it only checks them and puts them where the modules read them. Every replaced file is backed up first.")) }
+        if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        msg?.let { (m, err) -> item { Note(m, warn = err) } }
+        val s = st
+        if (s != null && !s.root) item { Note(s.rootMsg, warn = true) }
+        if (s != null && s.root) {
+            item {
+                Group("TrickyStore", if (s.tsDir) s.tsModules.joinToString().ifBlank { "/data/adb/tricky_store" } else t("brak", "missing")) {
+                    if (!s.tsDir) Text(t("Brak /data/adb/tricky_store - zainstaluj TrickyStore albo TEESimulator i uruchom telefon ponownie.",
+                        "No /data/adb/tricky_store - install TrickyStore or TEESimulator and reboot."), style = MaterialTheme.typography.bodyMedium)
+                    else {
+                        Text(s.keybox?.summary() ?: s.keyboxErr?.let { t("obecny keybox: $it", "current keybox: $it") } ?: t("brak keybox.xml", "no keybox.xml"),
+                            style = MaterialTheme.typography.bodyMedium)
+                        val miss = IntegrityFiles.missingTargets(s.target)
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            IntegrityFiles.GMS_TARGETS.forEach { pk -> Chip(pk.substringAfterLast('.') + if (pk in miss) " ✗" else " ✓", pk !in miss) }
+                        }
+                        if (miss.isNotEmpty()) Text(t("target.txt bez ${miss.joinToString()} - dopiszę przy wgrywaniu keyboxa", "target.txt lacks ${miss.joinToString()} - added when writing a keybox"),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Button(onClick = { kbPick.launch(arrayOf("*/*")) }, enabled = !busy && s.tsDir, modifier = Modifier.fillMaxWidth()) { Text(t("Wgraj keybox.xml", "Write keybox.xml")) }
+                }
+            }
+            item {
+                Group(t("Moduł PIF", "PIF module"), if (s.pif.disabled) t("wyłączony", "disabled") else "") {
+                    Text(s.pif.label, style = MaterialTheme.typography.bodyMedium)
+                    s.pif.fingerprints.forEach { (f, fp) -> Text("${f.substringAfterLast('/')}: $fp", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    Spacer(Modifier.height(10.dp))
+                    Button(onClick = { pifPick.launch(arrayOf("*/*")) }, enabled = !busy && s.pif.kind != Integrity.PifKind.NONE, modifier = Modifier.fillMaxWidth()) {
+                        Text(t("Wgraj pif.json", "Write pif.json"))
+                    }
+                }
+            }
+            item { OutlinedButton(onClick = { load() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(t("Odśwież stan", "Refresh status")) } }
+        }
+    }
+    plan?.let { p ->
+        AlertDialog(onDismissRequest = { plan = null }, title = { Text(p.title) },
+            text = { Text(p.steps.joinToString("\n") { if (it.startsWith("  ")) it else "• $it" }, style = MaterialTheme.typography.bodyMedium) },
+            confirmButton = {
+                TextButton(onClick = {
+                    plan = null
+                    scope.launch {
+                        busy = true
+                        val (ok, out) = withContext(Dispatchers.IO) { Integrity.run(p) }
+                        msg = out to !ok
+                        busy = false
+                        load()
+                    }
+                }) { Text(t("Wgraj", "Write")) }
+            },
+            dismissButton = { TextButton(onClick = { plan = null }) { Text(t("Anuluj", "Cancel")) } })
     }
 }
 
