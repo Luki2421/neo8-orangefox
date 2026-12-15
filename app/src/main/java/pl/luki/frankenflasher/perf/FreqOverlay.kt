@@ -11,6 +11,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
@@ -100,7 +101,8 @@ internal object FreqOverlay {
     private val tick = object : Runnable {
         override fun run() {
             val v = view ?: return
-            v.text = text()
+            // zgaszony ekran: okienka nie widac - bez odczytow sysfs i baterii (petla i tak stoi, gdy procesor spi)
+            if (app?.getSystemService(PowerManager::class.java)?.isInteractive != false) v.text = text()
             h.postDelayed(this, 1000)
         }
     }

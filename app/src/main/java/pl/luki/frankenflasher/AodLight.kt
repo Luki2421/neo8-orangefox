@@ -40,6 +40,9 @@ internal object AodLight {
     const val PROP = "vendor.franken.aod_light"
     const val NODE = "/sys/kernel/oplus_display/aod_light_mode_set"
     private const val FALLBACK_MS = 1500L
+    private const val FLUSH_MS = 1200L
+    private const val SLOW_US = 1_000_000          // czujnik ciagly wake-up: probka co 1 s
+    private const val BATCH_US = 10_000_000        // ... i wybudzenie najwyzej co 10 s
     const val MODE_HIGH = 0   // 50 nitow
     const val MODE_LOW = 1    // 10 nitow
 
@@ -82,6 +85,16 @@ internal object AodLight {
         if (registered && lastAt < regAt) setMode(MODE_LOW, "brak odczytu czujnika")
     }
 
+    private val flush = Runnable { if (registered) try { sm?.flush(listener) } catch (_: Exception) {} }
+
+    /** Tryb raportowania czujnika do dumpsys: ciagly wake-up to stale wybudzenia (wtedy paczki). */
+    private fun sensorKind(s: Sensor?): String = if (s == null) "-" else when (s.reportingMode) {
+        Sensor.REPORTING_MODE_CONTINUOUS -> "ciagly"
+        Sensor.REPORTING_MODE_ON_CHANGE -> "przy_zmianie"
+        Sensor.REPORTING_MODE_ONE_SHOT -> "jednorazowy"
+        else -> "specjalny"
+    } + if (s.isWakeUpSensor) "+wakeup" else ""
+
     /** Z uslugi PowerInsight: watek i nasluch ekranu. */
     @Synchronized
     fun start(ctx: Context) {
@@ -116,6 +129,7 @@ internal object AodLight {
         try { app?.unregisterReceiver(receiver) } catch (_: Exception) {}
         val h = handler
         if (h != null) h.post {
+            h.removeCallbacks(flush)
             h.removeCallbacks(fallback)
             if (registered) try { sm?.unregisterListener(listener) } catch (_: Exception) {}
             registered = false
@@ -142,12 +156,21 @@ internal object AodLight {
         val dozing = pm?.isInteractive == false && aodOn(c)
         if (dozing && !registered) {
             val s = sensor
-            registered = s != null && try { sm?.registerListener(listener, s, SensorManager.SENSOR_DELAY_NORMAL, h) == true } catch (e: Exception) {
+            // czujnik wake-up budzi procesor przy kazdym zdarzeniu. "Przy zmianie" (0/1 jak w ColorOS) budzi tylko przy
+            // przejsciu ciemno/jasno - bez zmian. Gdyby byl ciagly, budzilby co 200 ms: wtedy probka co 1 s w paczkach
+            // co najwyzej co BATCH_US, a pierwszy odczyt przez flush przed FALLBACK_MS
+            val batch = s != null && s.isWakeUpSensor && s.reportingMode == Sensor.REPORTING_MODE_CONTINUOUS
+            registered = s != null && try {
+                if (batch) sm?.registerListener(listener, s, SLOW_US, BATCH_US, h) == true
+                else sm?.registerListener(listener, s, SensorManager.SENSOR_DELAY_NORMAL, h) == true
+            } catch (e: Exception) {
                 Log.w(TAG, "rejestracja: $e"); false
             }
             regAt = System.currentTimeMillis()
+            if (registered && batch) h.postDelayed(flush, FLUSH_MS)
             if (registered) h.postDelayed(fallback, FALLBACK_MS) else setMode(MODE_LOW, "brak czujnika $SENSOR")
         } else if (!dozing && registered) {
+            h.removeCallbacks(flush)
             h.removeCallbacks(fallback)
             try { sm?.unregisterListener(listener) } catch (_: Exception) {}
             registered = false
@@ -184,7 +207,7 @@ internal object AodLight {
 
     /** Do dumpsys uslugi PowerInsight (skrypty diagnozy). */
     fun dumpState(pw: PrintWriter) {
-        pw.println("FrankenAod watek=$started czujnik=${sensor?.name ?: "-"} nasluch=$registered odczytow=$events " +
+        pw.println("FrankenAod watek=$started czujnik=${sensor?.name ?: "-"} raport=${sensorKind(sensor)} nasluch=$registered odczytow=$events " +
             "ostatni=${if (lastAt > 0) "$lastValue o ${time(lastAt)}" else "-"} tryb=$lastMode ustawien=$sets " +
             "panel=${node()} blad=${lastError ?: "-"}")
     }

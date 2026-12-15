@@ -4,7 +4,10 @@
 # (/system/bin/secilc telefonu jest dla aplikacji zablokowany przez SELinux - error=13).
 # Uzycie: build-secilc.sh [CC] [wyjscie]  (bez argumentow: NDK arm64 -> jniLibs/arm64-v8a/libsecilc.so)
 set -euo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+. "$HERE/git-pinned.sh"
 VER=3.11
+VER_COMMIT=2233a23a4d4f1bf29054037babec13f30d038e65   # commit tagu 3.11
 API=34
 if [ $# -ge 1 ]; then CC="$1"; OUT="$2"; STRIP=strip
 else
@@ -14,7 +17,7 @@ else
   OUT="$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libsecilc.so"
 fi
 W=/tmp/secilcbuild; rm -rf $W; mkdir -p $W; cd $W
-git clone -q --depth 1 -b $VER https://github.com/SELinuxProject/selinux.git
+clone_pinned https://github.com/SELinuxProject/selinux.git "$VER" "$VER_COMMIT" selinux
 cd selinux
 flex -o libsepol/cil/src/cil_lexer.c libsepol/cil/src/cil_lexer.l
 S=libsepol
