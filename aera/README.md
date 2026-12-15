@@ -11,7 +11,8 @@
 - Potwierdzone 15.12.2026: odszyfrowanie z wartościami KeyMint tylko ze stocka (obrazy
   680e2c1 i 4c02e4d).
 - Do potwierdzenia na telefonie: Format Data po ZIP-ie, który przepisuje Super (łatka
-  0013), oczekiwanie hooka na start sterownika Wi-Fi, restart po instalacji ZIP, backup
+  0013, obraz z 9a72a9a), instalacja ZIP-a po Format Data bez restartu (łatka 0014),
+  oczekiwanie hooka na start sterownika Wi-Fi, restart po instalacji ZIP, backup
   i przywracanie partycji Super (łatka 0012).
 - Domyślnie Wi-Fi startuje dopiero na żądanie (rozgrzewanie: plik `AERA/wifi-prewarm`).
   persist: do zapisu w vold (Weaver/TEE), tylko do odczytu w chroocie audio.
@@ -656,3 +657,14 @@ traktowane jak usunięte; istniejące, którego nie da się usunąć, nadal prze
 `test_super_unmap.py` kompiluje prawdziwą funkcję z podstawionym libdm: z niepoprawioną
 funkcją pierwszy przypadek (Super przepisany przez ZIP) kończy się dokładnie tym błędem.
 Obejście bez nowego obrazu: po takim ZIP-ie restart do recovery, potem Format Data.
+
+Łatka 0014 (ta sama ścieżka, znalezione w kodzie): przed odmapowaniem Super Format Data
+zatrzymuje usługi, które używają stockowych montowań z Super (np. włączone Wi-Fi), i
+zapisuje je na liście wstrzymanych. Nic ich potem nie uruchamia (mapowań nie ma do
+restartu recovery) ani nie czyści listy, a `Run_Zip_Install` odmawia, gdy lista nie jest
+pusta: każda instalacja ZIP-a w tej sesji kończyła się `Another partition operation is
+still active; refusing ZIP install`. Teraz `Check_Pending_Merges` czyści listę po
+odmapowaniu (także nieudanym) i pokazuje `Stopped for Format Data until recovery
+restarts: Wi-Fi`. `test_super_unmap.py` kompiluje też prawdziwe `Check_Pending_Merges`;
+bez łatki pierwszy przypadek (Wi-Fi włączone, potem ZIP) kończy się błędem.
+Obejście bez nowego obrazu: po Format Data restart do recovery, potem ZIP.

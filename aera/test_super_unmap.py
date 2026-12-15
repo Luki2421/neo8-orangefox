@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""Compile the patched TWPartitionManager::Unmap_Super_Devices with host doubles.
+"""Compile the patched Format Data Super unmap path with host doubles.
 
 Device report 15.12.2026: after a ZIP rewrote Super, Format Data stopped with
 "Unable to unmap dynamic partitions": the ZIP had removed the old mappings and
 DestroyLogicalPartition (libdm DM_DEV_REMOVE) fails on a name that is gone.
 Patch 0013 skips mappings that no longer exist; a mapping that exists but
-cannot be removed must still stop the operation. libdm, the mapper directory
-and the partition objects are doubles; real Format Data needs a device test.
+cannot be removed must still stop the operation.
+
+Patch 0014: Format Data (Check_Pending_Merges) never restarted the services
+that the unmap stopped, and the saved list made every later ZIP install in
+the session fail with "Another partition operation is still active". The list
+is now cleared after the unmap, also when it fails, with a message on screen.
+
+libdm, the snapshot manager, the mapper directory and the partition objects
+are doubles; real Format Data needs a device test.
 """
 import argparse
 from pathlib import Path
@@ -97,6 +104,99 @@ int main() {
 '''
 
 
+FORMAT_HARNESS = r'''
+#include <algorithm>
+#include <cassert>
+#include <cstdarg>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+static std::string printed, logged;
+static void capture(std::string* out, const char* format, ...) {
+    char text[512];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    *out += text;
+}
+#define LOGINFO(...) capture(&logged, __VA_ARGS__)
+#define LOGERR(...) capture(&logged, __VA_ARGS__)
+#define gui_print(...) capture(&printed, __VA_ARGS__)
+static std::vector<std::string> gQuiescedDynamicServices;
+namespace android { namespace base {
+static std::string Join(const std::vector<std::string>& items, const char* separator) {
+    std::string out;
+    for (const auto& item : items) out += (out.empty() ? "" : separator) + item;
+    return out;
+}
+}}
+static bool have_snapshot_manager, wiped;
+namespace android { namespace snapshot {
+struct SnapshotManager {
+    static std::unique_ptr<SnapshotManager> NewForFirstStageMount() {
+        return have_snapshot_manager ? std::make_unique<SnapshotManager>() : nullptr;
+    }
+    int GetUpdateState(double* progress) { *progress = 1.0; return 0; }
+    bool HandleImminentDataWipe(const std::function<void()>& callback) { callback(); wiped = true; return true; }
+};
+}}
+static bool unmap_result;
+static int unmap_calls;
+static std::vector<std::string> unmap_stops;
+struct TWPartitionManager {
+    bool Check_Pending_Merges();
+    // Like QuiesceDynamicPartitionUsers: start a fresh list, then record each stop.
+    bool Unmap_Super_Devices(bool = false) {
+        ++unmap_calls;
+        gQuiescedDynamicServices = unmap_stops;
+        return unmap_result;
+    }
+};
+'''
+
+FORMAT_MAIN = r'''
+// The ZIP install guard (Run_Zip_Install, checked in the source below).
+static bool zip_install_allowed() { return gQuiescedDynamicServices.empty(); }
+
+static bool run(bool result, std::vector<std::string> stops, bool snapshot_manager = true) {
+    printed.clear(); logged.clear(); wiped = false; unmap_calls = 0;
+    unmap_result = result; unmap_stops = std::move(stops); have_snapshot_manager = snapshot_manager;
+    TWPartitionManager manager;
+    return manager.Check_Pending_Merges();
+}
+
+int main() {
+    // Wi-Fi was on: Format Data goes on, the list is gone, a ZIP may follow.
+    assert(run(true, {"wpa_supplicant"}) && wiped && zip_install_allowed());
+    assert(printed == "Stopped for Format Data until recovery restarts: Wi-Fi\n");
+    assert(logged.find("Format Data stopped wpa_supplicant;") != std::string::npos);
+    // Several services: Wi-Fi named once, others by service name.
+    assert(run(true, {"wpa_supplicant", "neo8-wifi-prewarm", "vendor.audio-hal"}) && zip_install_allowed());
+    assert(printed == "Stopped for Format Data until recovery restarts: Wi-Fi, vendor.audio-hal\n");
+    // A failed unmap still forgets the list, but stops before the wipe.
+    assert(!run(false, {"wpa_supplicant"}) && !wiped && zip_install_allowed());
+    assert(printed == "Stopped for Format Data until recovery restarts: Wi-Fi\n");
+    assert(logged.find("Unable to unmap dynamic partitions.") != std::string::npos);
+    // Nothing stopped: no message.
+    assert(run(true, {}) && wiped && printed.empty() && zip_install_allowed());
+    // No snapshot manager: nothing is unmapped or stopped.
+    assert(!run(true, {"wpa_supplicant"}, false) && unmap_calls == 0 && printed.empty());
+    return 0;
+}
+'''
+
+
+def compile_and_run(compiler, tmp, name, code):
+    source, binary = Path(tmp) / (name + '.cpp'), Path(tmp) / name
+    source.write_text(code)
+    subprocess.run([compiler, '-std=c++17', '-Wall', '-Werror', '-Wno-unused-function',
+                    str(source), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--recovery-root', type=Path, required=True)
@@ -104,14 +204,15 @@ def main():
     text = (args.recovery_root / 'partitionmanager.cpp').read_text()
     code = function(text, 'bool TWPartitionManager::Unmap_Super_Devices(')
     assert 'GetDmDevicePathByName(blk_device_partition, &mapped)' in code, 'patch 0013 is missing'
+    merges = function(text, 'bool TWPartitionManager::Check_Pending_Merges(')
+    assert 'gQuiescedDynamicServices.clear();' in merges, 'patch 0014 is missing'
+    guard = function(text, 'int TWPartitionManager::Run_Zip_Install(')
+    assert '!gQuiescedDynamicServices.empty()' in guard, 'ZIP install guard changed; update this test'
     compiler = shutil.which('clang++') or shutil.which('g++')
     with tempfile.TemporaryDirectory() as tmp:
-        source, binary = Path(tmp) / 'test.cpp', Path(tmp) / 'test'
-        source.write_text(HARNESS + code + MAIN)
-        subprocess.run([compiler, '-std=c++17', '-Wall', '-Werror', '-Wno-unused-function',
-                        str(source), '-o', str(binary)], check=True)
-        subprocess.run([str(binary)], check=True)
-    print('Super unmap checks passed (actual function, host doubles)')
+        compile_and_run(compiler, tmp, 'unmap', HARNESS + code + MAIN)
+        compile_and_run(compiler, tmp, 'format', FORMAT_HARNESS + merges + FORMAT_MAIN)
+    print('Super unmap and Format Data service checks passed (actual functions, host doubles)')
 
 
 if __name__ == '__main__':

@@ -1,0 +1,32 @@
+diff --git a/partitionmanager.cpp b/partitionmanager.cpp
+index 4f081d2..b48128c 100755
+--- a/partitionmanager.cpp
++++ b/partitionmanager.cpp
+@@ -6317,7 +6317,26 @@ bool TWPartitionManager::Check_Pending_Merges() {
+ 		return false;
+ 	}
+ 
+-	if (!Unmap_Super_Devices()) {
++	const bool unmapped = Unmap_Super_Devices();
++	// Neo8: Format Data never restarts the services that the unmap stopped
++	// (Wi-Fi and other users of the stock vendor mounts): the mappings they
++	// mount are gone until recovery restarts, also after a failed unmap.
++	// Forget them here; a list left behind would make every later ZIP install
++	// in this session fail with "Another partition operation is still active".
++	if (!gQuiescedDynamicServices.empty()) {
++		std::vector<std::string> names;
++		for (const auto& service : gQuiescedDynamicServices) {
++			const std::string name = service == "wpa_supplicant" || service == "neo8-wifi-prewarm" ? "Wi-Fi" : service;
++			if (std::find(names.begin(), names.end(), name) == names.end())
++				names.push_back(name);
++		}
++		const std::string stopped = android::base::Join(names, ", ");
++		LOGINFO("Neo8: Format Data stopped %s; not restarting before a recovery reboot\n",
++			android::base::Join(gQuiescedDynamicServices, ", ").c_str());
++		gui_print("Stopped for Format Data until recovery restarts: %s\n", stopped.c_str());
++		gQuiescedDynamicServices.clear();
++	}
++	if (!unmapped) {
+ 		LOGERR("Unable to unmap dynamic partitions.\n");
+ 		return false;
+ 	}
