@@ -2236,7 +2236,10 @@ class MainActivity : Activity() {
                     tr("Moje (${mine.size})", "Mine (${mine.size})", "Мои (${mine.size})") to { mine.forEach { checked[it] = true } },
                     tr("Zapisz zaznaczone jako Moje", "Save checked as Mine", "Сохранить отмеченные как «Мои»") to {
                         val sel = apps.indices.filter { checked[it] }.map { apps[it].pkg ?: apps[it].name }
-                        try { pl.luki.frankenflasher.franken.UadList.save(mineFile, sel); log(tr("debloat: zapisano ${sel.size} pozycji jako Moje (FrankenFlasher/debloat_moje.txt)", "debloat: saved ${sel.size} entries as Mine (FrankenFlasher/debloat_moje.txt)", "debloat: сохранено записей как «Мои»: ${sel.size} (FrankenFlasher/debloat_moje.txt)")) }
+                        // pozycje Moje, ktorych nie ma w tych obrazach (inny dawca), nie dalo sie odznaczyc - zostaja na liscie
+                        val keep = missing.filter { it !in sel }
+                        try { pl.luki.frankenflasher.franken.UadList.save(mineFile, sel + keep); log(tr("debloat: zapisano ${sel.size} pozycji jako Moje (FrankenFlasher/debloat_moje.txt)", "debloat: saved ${sel.size} entries as Mine (FrankenFlasher/debloat_moje.txt)", "debloat: сохранено записей как «Мои»: ${sel.size} (FrankenFlasher/debloat_moje.txt)") +
+                            if (keep.isEmpty()) "" else tr(" + ${keep.size} spoza tych obrazow zostaje: ${keep.joinToString()}", " + ${keep.size} not in these images kept: ${keep.joinToString()}", " + ${keep.size} вне этих образов сохранено: ${keep.joinToString()}")) }
                         catch (e: Exception) { log(tr("debloat: nie udalo sie zapisac Moje: ${e.message}", "debloat: could not save Mine: ${e.message}", "debloat: не удалось сохранить «Мои»: ${e.message}")) }
                     },
                     tr("Odznacz wszystko", "Uncheck all", "Снять все отметки") to { checked.fill(false) })

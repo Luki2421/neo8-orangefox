@@ -24,8 +24,9 @@ class UadList(private val cache: File, private val log: (String) -> Unit) {
          * o logach, telemetrii, statystykach, diagnostyce, reklamach albo sledzeniu (OPPO/realme/OnePlus/HeyTap).
          * Bez aplikacji z funkcjami dla uzytkownika (przegladarka, sklep, chmura, motywy, odtwarzacze, zdrowie...).
          */
-        /** Pakiet "Moje": domyslna lista uzytkownika - 70 aplikacji z jego debloatu (log 26.11.2026), nazwy katalogow
-         *  aplikacji (app/priv-app/<nazwa>). W pliku FrankenFlasher/debloat_moje.txt moga byc nazwy katalogow albo pakietow. */
+        /** Pakiet "Moje": domyslna lista uzytkownika - jego debloat z 15.12.2026 (83 aplikacje, nazwy katalogow
+         *  app/priv-app/<nazwa>; PrintSpooler odznaczony) + pakiety z "Odzyskaj aplikacje systemowe".
+         *  W pliku FrankenFlasher/debloat_moje.txt moga byc nazwy katalogow albo pakietow. */
         val MINE_DEFAULT = listOf(
             "AccessoryFramework",
             "AICore",
@@ -33,6 +34,7 @@ class UadList(private val cache: File, private val log: (String) -> Unit) {
             "AndroidSystemIntelligence_Features",
             "ARCore",
             "AssistantScreen",
+            "BackupAndRestore",
             "BookmarkProvider",
             "Browser",
             "BTtestmode",
@@ -44,22 +46,28 @@ class UadList(private val cache: File, private val log: (String) -> Unit) {
             "CloudService",
             "CrossDeviceServicesStub",
             "DCS",
+            "Drive_del",
             "EasterEgg",
             "Facebook",
             "Facebook-appmanager",
             "Facebook-installer",
             "Facebook-services",
+            "FinShellPay",
+            "Gamecenter",
             "GlobalSearch",
             "GoogleCalendarSyncAdapter",
             "GoogleContacts",
             "GoogleDialer",
+            "GoogleFitbit",
             "GoogleGemini",
+            "GoogleOne",
             "HeyCast",
             "InstagramStub",
             "Instant",
             "KeKeMarket",
             "KeKePay",
             "KeKeThemeSpace",
+            "KeKeUserCenterAccount",
             "KeyChain",
             "LFEHer",
             "LinktoWindows",
@@ -70,20 +78,26 @@ class UadList(private val cache: File, private val log: (String) -> Unit) {
             "Melody",
             "Messages",
             "Metis",
+            "Music",
             "Olc",
+            "OPBreathMode",
+            "OplusDocumentsReader",
             "OplusGames",
             "OplusOperationManual",
             "OplusPhoneActivation",
             "OplusQualityProtect",
             "OplusSecurityKeyboard",
             "OppoCompass2",
+            "OppoNote2",
+            "OppoTranslation",
+            "OppoWeather2",
             "OppoWeatherService",
             "OPSynergy",
             "OTrace",
             "PersonalSafety",
+            "PhoneManager",
             "Photos",
             "PostmanService",
-            "PrintSpooler",
             "PrivateComputeServices",
             "SAUHelper",
             "SearchSelector",
@@ -97,8 +111,8 @@ class UadList(private val cache: File, private val log: (String) -> Unit) {
             "Videos_del",
             "YouTube",
             "YTMusic_del",
-            // "Odzyskaj aplikacje systemowe" (27.11.2026): Dokumenty, Klonowanie telefonu, Notatki, Tlumaczenie,
-            // Game Center, Zen Space, realme Community, realme Store
+            // "Odzyskaj aplikacje systemowe" (27.11.2026) - pakiety, zeby pasowaly tez u dawcow z innymi nazwami katalogow:
+            // Dokumenty, Klonowanie telefonu, Notatki, Tlumaczenie, Game Center, Zen Space, realme Community, realme Store
             "andes.oplus.documentsreader",
             "com.coloros.backuprestore",
             "com.coloros.note",
@@ -106,15 +120,15 @@ class UadList(private val cache: File, private val log: (String) -> Unit) {
             "com.nearme.gamecenter",
             "com.oneplus.brickmode",
             "com.realmecomm.app",
-            "com.realmestore.app",
+            "com.realmestore.app"
         )
 
         /** Druga domyslna lista (70 katalogow z debloatu 26.11.2026) - plik z nia bez zmian jest zastepowany nowa. */
         private val MINE_V2 = setOf("AccessoryFramework", "AICore", "AndroidAutoStub", "AndroidSystemIntelligence_Features", "ARCore", "AssistantScreen", "BookmarkProvider", "Browser", "BTtestmode", "BuiltInPrintService", "Calendar", "CalendarGoogle", "CalendarProvider", "Chrome64", "CloudService", "CrossDeviceServicesStub", "DCS", "EasterEgg", "Facebook", "Facebook-appmanager", "Facebook-installer", "Facebook-services", "GlobalSearch", "GoogleCalendarSyncAdapter", "GoogleContacts", "GoogleDialer", "GoogleGemini", "HeyCast", "InstagramStub", "Instant", "KeKeMarket", "KeKePay", "KeKeThemeSpace", "KeyChain", "LFEHer", "LinktoWindows", "LocationProxy", "LogKit", "MCS", "Meet", "Melody", "Messages", "Metis", "Olc", "OplusGames", "OplusOperationManual", "OplusPhoneActivation", "OplusQualityProtect", "OplusSecurityKeyboard", "OppoCompass2", "OppoWeatherService", "OPSynergy", "OTrace", "PersonalSafety", "Photos", "PostmanService", "PrintSpooler", "PrivateComputeServices", "SAUHelper", "SearchSelector", "Shelper", "SoftsimRedteaRoaming", "StdSP", "SubsystemApp", "Tag", "Traceur", "VideoGallery", "Videos_del", "YouTube", "YTMusic_del")
 
         /** Dopisywane do zmienionego przez uzytkownika pliku (wersja 3 listy). */
-        private val MINE_ADDED_V3 = listOf("andes.oplus.documentsreader", "com.coloros.backuprestore", "com.coloros.note", "com.coloros.translate", "com.nearme.gamecenter", "com.oneplus.brickmode", "com.realmecomm.app", "com.realmestore.app")
-        private const val MINE_VERSION = 3
+        /** 4: lista z 15.12.2026 zastepuje starsza (poprzedni plik zostaje obok jako debloat_moje_v<N>.txt). */
+        private const val MINE_VERSION = 4
 
         /** Pierwsza domyslna lista (74 pakiety ze skryptu MT Manager) - plik z nia bez zmian jest zastepowany nowa. */
         private val MINE_V1 = setOf("android.autoinstalls.config.oneplus", "com.android.apps.tag", "com.android.bips", "com.android.bookmarkprovider", "com.android.chrome", "com.android.egg", "com.android.hotwordenrollment.okgoogle", "com.android.hotwordenrollment.xgoogle", "com.android.internal.display.cutout.emulation.corner", "com.android.internal.display.cutout.emulation.double", "com.android.internal.display.cutout.emulation.hole", "com.android.internal.display.cutout.emulation.tall", "com.android.internal.display.cutout.emulation.waterfall", "com.android.keychain", "com.android.printspooler", "com.android.providers.calendar", "com.android.traceur", "com.coloros.activation", "com.coloros.assistantscreen", "com.coloros.compass2", "com.coloros.operationManual", "com.coloros.video", "com.coloros.weather.service", "com.facebook.appmanager", "com.facebook.services", "com.facebook.system", "com.google.ambient.streaming", "com.google.android.adservices.api", "com.google.android.aicore", "com.google.android.apps.bard", "com.google.android.apps.messaging", "com.google.android.apps.photos", "com.google.android.apps.safetyhub", "com.google.android.apps.setupwizard.searchselector", "com.google.android.apps.tachyon", "com.google.android.as", "com.google.android.as.oss", "com.google.android.calendar", "com.google.android.contacts", "com.google.android.inputmethod.latin", "com.google.android.printservice.recommendation", "com.google.android.projection.gearhead", "com.google.android.setupwizard", "com.google.android.youtube", "com.google.ar.core", "com.heytap.accessory", "com.heytap.browser", "com.heytap.cloud", "com.heytap.market", "com.heytap.mydevices", "com.microsoft.appmanager", "com.oneplus.account", "com.oneplus.membership", "com.oneplus.oshare", "com.oplus.bttestmode", "com.oplus.cast", "com.oplus.games", "com.oplus.linker", "com.oplus.locationproxy", "com.oplus.logkit", "com.oplus.melody", "com.oplus.metis", "com.oplus.olc", "com.oplus.omoji", "com.oplus.pay", "com.oplus.phonemanager", "com.oplus.securepay", "com.oplus.securitykeyboard", "com.oplus.stdsp", "com.oplus.subsys", "com.oplus.themestore", "com.oppo.quicksearchbox", "com.redteamobile.roaming", "net.oneplus.weather")
@@ -128,7 +142,10 @@ class UadList(private val cache: File, private val log: (String) -> Unit) {
                 val ver = lines.firstNotNullOfOrNull { Regex("""^#\s*wersja\s+(\d+)""").find(it.trim())?.groupValues?.get(1)?.toIntOrNull() } ?: 0
                 when {
                     set == MINE_V1 || set == MINE_V2 -> { save(file, MINE_DEFAULT); MINE_DEFAULT.toSet() }
-                    ver < MINE_VERSION -> (set + MINE_ADDED_V3).also { save(file, set.toList() + MINE_ADDED_V3.filter { it !in set }) }
+                    ver < MINE_VERSION -> {
+                        try { file.copyTo(File(file.parentFile, "debloat_moje_v$ver.txt"), overwrite = true) } catch (_: Exception) {}
+                        save(file, MINE_DEFAULT); MINE_DEFAULT.toSet()
+                    }
                     else -> set
                 }
             } catch (_: Exception) { MINE_DEFAULT.toSet() }
