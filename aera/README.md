@@ -1,5 +1,22 @@
 # AERA dla realme Neo8 — eksperyment kompilacji
 
+## Stan aktualny (15.12.2026)
+
+- Gałąź `aera-neo8-sync`, workflow `.github/workflows/aera-build.yml` (ręcznie lub
+  automatycznie po pushu zmian w `aera/**`). Obraz: artefakt
+  `aera-development-image-unreviewed`, przechowywany 7 dni.
+- Potwierdzone na telefonie (obraz z 327f379, 12.12.2026): start, dotyk, odszyfrowanie
+  z kolejnym startem HAL-i szyfrowania, Wi-Fi, hook restartu (logi z 45 s i 147 s);
+  dźwięk z głośnika działa, ale to eksperyment.
+- Do potwierdzenia na telefonie: odszyfrowanie z wartościami KeyMint tylko ze stocka
+  (od 680e2c1), oczekiwanie hooka na start sterownika Wi-Fi (od 90197b7), restart po
+  instalacji ZIP, backup i przywracanie partycji Super (łatka 0012).
+- Domyślnie Wi-Fi startuje dopiero na żądanie (rozgrzewanie: plik `AERA/wifi-prewarm`).
+  persist: do zapisu w vold (Weaver/TEE), tylko do odczytu w chroocie audio.
+- Logi: `AERA/logs/neo8-before-reboot.log` (+ `.prev.log`), `AERA/logs/lastrecoverylog.log`,
+  w recovery `/tmp/neo8-crypto-hal.log` i `/tmp/neo8-wifi-service.log`.
+- Niżej: dziennik zmian, od najstarszych.
+
 Bazą sprzętową jest **TWRP 1.1**, commit
 `2b2981897893068276cef8040dca9171f53e9c9a`, oraz działający obraz
 `TWRP_Neo8_1.1_nullguard_TEST.img` dostarczony przez użytkownika.
@@ -600,3 +617,24 @@ SIGTERM i jego limit czasu), kolejność startu, generowanie rc i kompiluje
   do zapisu do czasu testu, bo zapisywać może tam moduł TEE.
 - **Rozgrzewanie Wi-Fi jako opt-in.** Bez pliku `AERA/wifi-prewarm` w pamięci
   wewnętrznej Wi-Fi (i moduł GPU) startuje dopiero po włączeniu Wi-Fi.
+
+## Poprawki z drugiego przeglądu — 15.12.2026
+
+- **Błąd `resetprop` przy przełączaniu KeyMint (łatka 0001).** Przed zmianą funkcja
+  zapamiętuje cztery wartości; gdy któreś `resetprop` się nie uda, przywraca już
+  zmienione (tylko zwykłe wartości: litery, cyfry, `.-_`), uruchamia ponownie
+  `vendor.keymint` i `keystore2` i zwraca błąd. Gdy KeyMint nie wstanie, `keystore2`
+  też jest uruchamiany: vold czeka na niego bez limitu. `neo8-keystore-stop.patch`
+  przeniesiony na nowy kontekst. `test_service_stop.py` sprawdza błąd każdego z
+  czterech wywołań, przywrócone wartości i stan usług.
+- **Wspólny budżet hooka.** Wszystkie oczekiwania w `beforereboot.sh` mieszczą się w
+  55 s; potem tylko kopia logu (jeden krok w tle, 3 s, także `mkdir`/`mv` na /data) i
+  `sync` (1,5 s). Test: sterownik WLAN, który nigdy nie wraca, i zawieszony `mkdir`
+  naraz — hook kończy się po ok. 6 s przy budżecie 3 s.
+- **Gotowość HAL-i szyfrowania.** Po każdym starcie skrypt czeka do 3 s na stan
+  `running` w init i po 1 s sprawdza go ponownie; `vendor.crypto_hal.ready=1` tylko
+  gdy działają wszystkie trzy, inaczej `0` i nazwa usługi w logu. Rejestracji w
+  Binderze nie da się tu sprawdzić (brak narzędzia `service`); czeka na nią vold.
+  Start mimo zamontowanego stockowego `/vendor` po 5 s zostaje: bez Weavera vold
+  czekałby bez końca.
+- Workflow startuje sam także po pushu na `aera-neo8-sync`.

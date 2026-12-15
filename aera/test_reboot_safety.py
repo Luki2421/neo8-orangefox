@@ -54,7 +54,7 @@ def stand_ins(directory, pgrep_target, pattern='wpa_supplicant'):
                   '  pgrep) [ "$3" = %s ] && echo %s ;;\n'
                   '  tac) shift; tac "$@" ;;\nesac\nexit 0\n' % (calls, pattern, pgrep_target),
         'setprop': '#!/bin/sh\necho "setprop $*" >> "%s"\n' % calls,
-        'getprop': '#!/bin/sh\necho running\n',
+        'getprop': '#!/bin/sh\ncase "$1" in "init.svc.$FAKE_STOPPED") echo stopped ;; *) echo running ;; esac\n',
     }
     for name in ('umount', 'dmesg', 'sync'):
         tools[name] = '#!/bin/sh\necho "%s $*" >> "%s"\n' % (name, calls)
@@ -166,6 +166,39 @@ def run_hook_wlan_start():
     return timings
 
 
+def run_hook_budget():
+    """Everything stuck at once: a WLAN driver call that never returns and a
+    /data that hangs on mkdir. The shared budget (3 s here) ends the waits and
+    the log copy has its own 3 s; the hook still exits."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        pid = unused_pid()
+        fake_task(tmp / 'proc', pid, 'wlan_hdd_state_ctrl_param_write')
+        stand_ins(tmp, pid, 'android.hardware.wifi-service')
+        (tmp / 'mkdir').write_text('#!/bin/sh\nexec sleep 8\n')
+        (tmp / 'mkdir').chmod(0o755)
+        (tmp / 'net').mkdir()
+        (tmp / 'media').mkdir()
+        env = dict(os.environ, NEO8_BEFORE_REBOOT_PATH='%s:/usr/bin:/bin' % tmp,
+                   NEO8_BEFORE_REBOOT_TOYBOX=str(tmp / 'toybox'),
+                   NEO8_BEFORE_REBOOT_LOG=str(tmp / 'hook.log'),
+                   NEO8_BEFORE_REBOOT_MEDIA=str(tmp / 'media'),
+                   NEO8_BEFORE_REBOOT_PROC=str(tmp / 'proc'),
+                   NEO8_BEFORE_REBOOT_NET=str(tmp / 'net'),
+                   NEO8_BEFORE_REBOOT_BUDGET='30',
+                   NEO8_WIFI_START_MARK=str(tmp / 'no-mark'))
+        start = time.monotonic()
+        subprocess.run(['sh', str(HERE / 'reboot/beforereboot.sh')], env=env, check=True,
+                       timeout=60, stdout=subprocess.DEVNULL)
+        elapsed = time.monotonic() - start
+        log = (tmp / 'hook.log').read_text()
+        assert 'WLAN driver start in progress' in log and 'Still blocked in the kernel after' in log, log
+        assert 'Time budget of 3.0 s used up' in log, log
+        assert 'not finished in 3 s' in log, log
+        assert elapsed < 10, elapsed
+        return round(elapsed, 1)
+
+
 def host_uptime():
     return float(Path('/proc/uptime').read_text().split()[0])
 
@@ -215,18 +248,28 @@ def run_hook_marker():
 
 
 def run_order():
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp = Path(tmp)
-        calls = stand_ins(tmp, 0)
-        env = dict(os.environ, NEO8_CRYPTO_ORDER_PATH='%s:/usr/bin:/bin' % tmp,
-                   NEO8_CRYPTO_ORDER_LOG=str(tmp / 'order.log'))
-        start = time.monotonic()
-        subprocess.run(['sh', str(HERE / 'reboot/neo8-crypto-hal-order.sh')], env=env, check=True, timeout=30)
-        elapsed = time.monotonic() - start
-        props = [line.split()[1] for line in calls.read_text().splitlines() if line.startswith('setprop')]
-        assert props == [prop for _, _, prop in rs.ORDERED] + ['vendor.crypto_hal.ready'], props
-        assert 2.9 < elapsed < 9, elapsed
-        assert 'started in order' in (tmp / 'order.log').read_text()
+    for stopped in ('', 'secure_element_hal_service.aidl'):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            calls = stand_ins(tmp, 0)
+            env = dict(os.environ, NEO8_CRYPTO_ORDER_PATH='%s:/usr/bin:/bin' % tmp,
+                       NEO8_CRYPTO_ORDER_LOG=str(tmp / 'order.log'), FAKE_STOPPED=stopped)
+            start = time.monotonic()
+            subprocess.run(['sh', str(HERE / 'reboot/neo8-crypto-hal-order.sh')], env=env, check=True, timeout=30)
+            elapsed = time.monotonic() - start
+            props = [line.split()[1:3] for line in calls.read_text().splitlines() if line.startswith('setprop')]
+            log = (tmp / 'order.log').read_text()
+            # Every service is requested in order, even after one failed.
+            assert [name for name, _ in props] == [prop for _, _, prop in rs.ORDERED] + ['vendor.crypto_hal.ready']
+            if stopped:
+                assert props[-1] == ['vendor.crypto_hal.ready', '0'], props
+                assert "secure_element_hal_service.aidl is not running (state 'stopped'" in log, log
+                assert 'not running: secure_element_hal_service.aidl' in log, log
+                assert 5.9 < elapsed < 12, elapsed   # 3 s wait for the stopped one
+            else:
+                assert props[-1] == ['vendor.crypto_hal.ready', '1'], props
+                assert 'HALs running, started in order' in log, log
+                assert 2.9 < elapsed < 9, elapsed
 
 
 def synthetic_tree():
@@ -342,6 +385,7 @@ def main():
         elapsed = run_hook()
         wlan = run_hook_wlan_start()
         wlan.update(('marker ' + case, value) for case, value in run_hook_marker().items())
+        wlan['all stuck, 3 s budget'] = run_hook_budget()
         run_order()
         synthetic_tree()
         print('reboot safety checks passed (hook: %s s with a stubborn task; WLAN driver start: %s)'

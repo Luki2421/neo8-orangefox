@@ -6,9 +6,11 @@
 # start, a playing audio DSP session or a GPU client of the browser.
 #
 # Nothing here may block the reboot: anything that can sleep in the kernel runs
-# in the background with a deadline, and every loop is bounded. Worst case about
-# 10 s; about 45 s when the reboot comes while the WLAN driver is starting (it
-# waits up to about 20 s for the modem's MAC service, which recovery lacks).
+# in the background with a deadline, every loop is bounded, and all waits share
+# one budget (55 s; then only the bounded log copy and sync follow, about 5 s).
+# Usually about 2 s; up to about 45 s when the reboot comes while the WLAN
+# driver is starting (it waits about 20 s for the modem's MAC service, which
+# recovery lacks).
 # The start is seen from a task blocked in the driver or from the Wi-Fi
 # loader's marker (between IWifi.start attempts the kernel works alone).
 # The script always exits 0. Each step is logged with the uptime; the log is
@@ -24,19 +26,29 @@ WLAN_SETTLE=${NEO8_BEFORE_REBOOT_WLAN_SETTLE:-80}   # tenths of a second
 # Written by the Wi-Fi loader (hal-retry.sh) with the uptime of its last
 # IWifi.start; present while a WLAN driver start may still be running.
 WLAN_MARK=${NEO8_WIFI_START_MARK:-/tmp/neo8-wifi-start}
+BUDGET=${NEO8_BEFORE_REBOOT_BUDGET:-550}            # tenths of a second, all waits
 exec >>"$LOG" 2>&1 </dev/null
+
+# Uptime in hundredths of a second (/proc/uptime has two decimals).
+now_cs() {
+    local t
+    t=$(cut -d' ' -f1 /proc/uptime)
+    echo $(( ${t%.*} * 100 + 1${t#*.} - 100 ))
+}
+START_CS=$(now_cs)
+in_budget() { [ $(( $(now_cs) - START_CS )) -lt $(( BUDGET * 10 )) ]; }
 
 up() { cut -d' ' -f1 /proc/uptime; }
 say() { echo "[$(up)] $*"; }
 secs() { echo "$(($1 / 10)).$(($1 % 10)) s"; }
 
 # Scheduler state of a task ("D" = blocked inside the kernel, "Z" = exited).
-state_of() { sed 's/.*) //' "$PROC/$1/stat" 2>/dev/null | cut -d' ' -f1; }
-alive() {
-    local s
-    s=$(state_of "$1")
-    [ -n "$s" ] && [ "$s" != Z ] && [ "$s" != X ]
-}
+# $PROC is for the tasks this hook stops; its own children are always in /proc.
+state_in() { sed 's/.*) //' "$1/$2/stat" 2>/dev/null | cut -d' ' -f1; }
+state_of() { state_in "$PROC" "$1"; }
+running_state() { [ -n "$1" ] && [ "$1" != Z ] && [ "$1" != X ]; }
+alive() { running_state "$(state_of "$1")"; }
+child_alive() { running_state "$(state_in /proc "$1")"; }
 describe() {
     local pid="$1" s
     alive "$pid" || return 0
@@ -60,12 +72,12 @@ bounded() {
     shift
     "$@" &
     pid=$!
-    while alive "$pid" && [ "$n" -lt "$limit" ]; do
+    while child_alive "$pid" && [ "$n" -lt "$limit" ] && in_budget; do
         sleep 0.1
         n=$((n + 1))
     done
-    if alive "$pid"; then
-        say "still running after $(secs $n), left behind: $*"
+    if child_alive "$pid"; then
+        say "still running after $(secs $n), left behind: $* (state $(state_in /proc "$pid"))"
         describe "$pid"
         return 1
     fi
@@ -97,7 +109,7 @@ stop_group() {
     while :; do
         live=""
         for pid in $pids; do alive "$pid" && live="$live $pid"; done
-        [ -n "$live" ] && [ "$n" -lt "$limit" ] || break
+        [ -n "$live" ] && [ "$n" -lt "$limit" ] && in_budget || break
         sleep 0.1
         n=$((n + 1))
     done
@@ -154,7 +166,7 @@ fi
 limit=20
 n=0
 wlan_start=""
-while [ "$n" -lt "$limit" ]; do
+while [ "$n" -lt "$limit" ] && in_budget; do
     still=""
     for pid in $LEFT; do alive "$pid" && still="$still $pid"; done
     [ -n "$still" ] || break
@@ -184,7 +196,7 @@ elif [ -n "$wlan_start$wlan_mark" ]; then
         say "Waiting up to $(secs "$settle") for wlan0 (end of the WLAN driver start)"
     fi
     n=0
-    while [ ! -d "$NET/wlan0" ] && [ "$n" -lt "$settle" ]; do
+    while [ ! -d "$NET/wlan0" ] && [ "$n" -lt "$settle" ] && in_budget; do
         sleep 0.1
         n=$((n + 1))
     done
@@ -203,15 +215,23 @@ for mount_point in $(cut -d' ' -f2 /proc/mounts | grep -E \
     bounded 5 umount -l "$mount_point" || say "cannot detach $mount_point"
 done
 
+in_budget || say "Time budget of $(secs "$BUDGET") used up; going on with the reboot"
 say "Kernel log (last 40 lines):"
 dmesg 2>/dev/null | tail -n 40 | sed 's/^/    /'
 say "Neo8 before-reboot: done"
 
-if [ -d "$MEDIA" ]; then
-    mkdir -p "$MEDIA/AERA/logs"
-    [ -f "$MEDIA/AERA/logs/neo8-before-reboot.log" ] &&
+# Every /data access of the copy runs in one background step with a deadline:
+# a stuck /data must not hold the reboot here. (START_CS is reset so that the
+# copy and sync get their own few seconds even after a used-up budget.)
+save_log() {
+    [ -d "$MEDIA" ] || return 0
+    mkdir -p "$MEDIA/AERA/logs" || return 1
+    if [ -f "$MEDIA/AERA/logs/neo8-before-reboot.log" ]; then
         mv -f "$MEDIA/AERA/logs/neo8-before-reboot.log" "$MEDIA/AERA/logs/neo8-before-reboot.prev.log"
-    bounded 10 cp "$LOG" "$MEDIA/AERA/logs/neo8-before-reboot.log"
-fi
+    fi
+    cp "$LOG" "$MEDIA/AERA/logs/neo8-before-reboot.log"
+}
+START_CS=$(now_cs)
+bounded 30 save_log || say "log copy to $MEDIA/AERA/logs not finished in 3 s"
 bounded 15 sync
 exit 0

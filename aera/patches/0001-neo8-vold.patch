@@ -27,7 +27,7 @@
  #include <base/threading/platform_thread.h>
  #include <android/hardware/confirmationui/1.0/types.h>
  #include <aidl/android/hardware/gatekeeper/IGatekeeper.h>
-@@ -103,6 +107,107 @@ using android::hardware::gatekeeper::V1_0::GatekeeperResponse;
+@@ -103,6 +107,116 @@ using android::hardware::gatekeeper::V1_0::GatekeeperResponse;
  using GKResponse = ::android::service::gatekeeper::GateKeeperResponse;
  using GKResponseCode = ::android::service::gatekeeper::ResponseCode;
  
@@ -117,6 +117,15 @@
 +	return true;
 +}
 +
++// Only restore plain property values (they go into a shell command line).
++static bool safeRestoreValue(const std::string& value) {
++	if (value.empty() || value.size() > 64) return false;
++	for (const char c : value) {
++		if (!isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '-' && c != '_') return false;
++	}
++	return true;
++}
++
 +static bool validStockPatchLevel(const std::string& patch) {
 +	if (patch.size() != 10 || patch[4] != '-' || patch[7] != '-') return false;
 +	for (size_t i = 0; i < patch.size(); ++i) {
@@ -135,7 +144,7 @@
  inline std::string hidlVec2String(const ::keystore::hidl_vec<uint8_t>& value) {
      return std::string(reinterpret_cast<const std::string::value_type*>(&value[0]), value.size());
  }
-@@ -395,6 +500,64 @@ struct weaver_data_struct {
+@@ -395,6 +509,64 @@ struct weaver_data_struct {
  	int slot;
  };
  
@@ -200,7 +209,7 @@
  /* C++ replacement for
   * https://android.googlesource.com/platform/frameworks/base/+/android-8.0.0_r23/services/core/java/com/android/server/locksettings/SyntheticPasswordManager.java#501
   * called here
-@@ -503,6 +666,156 @@ namespace keystore {
+@@ -503,6 +675,178 @@ namespace keystore {
  		dstof.close();
  	}
  
@@ -302,18 +311,38 @@
 +			usleep(100000);
 +		}
 +
-+		snprintf(command, sizeof(command),
-+		         "/system/bin/resetprop ro.build.version.release %s", os_version.c_str());
-+		if (system(command) != 0) return false;
-+		snprintf(command, sizeof(command),
-+		         "/system/bin/resetprop ro.build.version.release_or_codename %s", os_version.c_str());
-+		if (system(command) != 0) return false;
-+		snprintf(command, sizeof(command),
-+		         "/system/bin/resetprop ro.build.version.security_patch %s", os_patch.c_str());
-+		if (system(command) != 0) return false;
-+		snprintf(command, sizeof(command),
-+		         "/system/bin/resetprop ro.vendor.build.security_patch %s", vendor_patch.c_str());
-+		if (system(command) != 0) return false;
++		// If one resetprop fails, put back the values changed so far and start
++		// both services again: a stopped keystore2 would leave vold waiting
++		// for it without a limit.
++		const char* const switched[] = {
++			"ro.build.version.release", "ro.build.version.release_or_codename",
++			"ro.build.version.security_patch", "ro.vendor.build.security_patch"};
++		const std::string wanted[] = {os_version, os_version, os_patch, vendor_patch};
++		std::string previous[4];
++		for (int i = 0; i < 4; ++i)
++			previous[i] = android::base::GetProperty(switched[i], "");
++		for (int i = 0; i < 4; ++i) {
++			snprintf(command, sizeof(command), "/system/bin/resetprop %s %s",
++			         switched[i], wanted[i].c_str());
++			if (system(command) == 0) continue;
++			printf("Neo8 KeyMint environment: resetprop %s failed; restoring the previous values\n",
++			       switched[i]);
++			ALOGE("Neo8 KeyMint: resetprop %s failed; restoring", switched[i]);
++			for (int j = 0; j < i; ++j) {
++				if (!safeRestoreValue(previous[j])) {
++					printf("Neo8 KeyMint environment: cannot restore %s ('%s')\n",
++					       switched[j], previous[j].c_str());
++					continue;
++				}
++				snprintf(command, sizeof(command), "/system/bin/resetprop %s %s",
++				         switched[j], previous[j].c_str());
++				if (system(command) != 0)
++					printf("Neo8 KeyMint environment: restoring %s failed\n", switched[j]);
++			}
++			property_set("ctl.start", "vendor.keymint");
++			property_set("ctl.start", "keystore2");
++			return false;
++		}
 +
 +		property_set("ctl.start", "vendor.keymint");
 +		bool keymint_ready = false;
@@ -330,6 +359,8 @@
 +		if (!keymint_ready) {
 +			printf("Neo8 KeyMint environment: vendor.keymint failed to restart\n");
 +			ALOGE("Neo8 KeyMint: vendor.keymint did not become ready");
++			// Never leave keystore2 stopped: vold waits for it without a limit.
++			property_set("ctl.start", "keystore2");
 +			return false;
 +		}
 +
@@ -357,7 +388,7 @@
  	/* C++ replacement for function of the same name
  	* https://android.googlesource.com/platform/frameworks/base/+/android-8.0.0_r23/services/core/java/com/android/server/locksettings/SyntheticPasswordManager.java#867
  	* returning an empty string indicates an error */
-@@ -554,6 +867,11 @@ namespace keystore {
+@@ -554,6 +898,11 @@ namespace keystore {
  			KeystoreInfo keystore_info;
  			std::string handle = keystore_info.getHandle(user_id);
  			std::string keystore_alias = keystore_info.getAlias(handle);
@@ -369,7 +400,7 @@
  			int32_t error_code;
  			unsigned char* cipher_text = (unsigned char*)byteptr + 12; // The cipher text comes immediately after the IV
  			std::string cipher_text_str(byteptr, byteptr + spblob_data.size() - 14);
-@@ -676,15 +994,17 @@ bool Is_Weaver(const std::string& spblob_path, const std::string& handle_str) {
+@@ -676,15 +1025,17 @@ bool Is_Weaver(const std::string& spblob_path, const std::string& handle_str) {
  		spblob_path + "0" + handle_str + ".weaver",
  		spblob_path + "00" + handle_str + ".weaver"
  	};
@@ -390,7 +421,7 @@
  bool Free_Return(bool retval, void* weaver_key, password_data_struct* pwd) {
  	printf("Free_Return\n");
  	if (weaver_key)
-@@ -700,14 +1020,29 @@ bool Decrypt_CE_storage(const userid_t user_id, const std::string& secret) {
+@@ -700,14 +1051,29 @@ bool Decrypt_CE_storage(const userid_t user_id, const std::string& secret) {
  	printf("Attempting to unlock user storage\n");
  	int flags = android::os::IVold::STORAGE_FLAG_CE;
  	if (!fscrypt_unlock_ce_storage(user_id, secret)) {
@@ -422,7 +453,7 @@
  	printf("User %i Decrypted Successfully!\n", user_id);
  	return true;
  }
-@@ -730,6 +1065,13 @@ bool Decrypt_User_Synth_Pass(const userid_t user_id, const std::string& Password
+@@ -730,6 +1096,13 @@ bool Decrypt_User_Synth_Pass(const userid_t user_id, const std::string& Password
  	char spblob_path_char[PATH_MAX];
  	sprintf(spblob_path_char, "/data/system_de/%d/spblob/", user_id);
  	std::string spblob_path = spblob_path_char;
@@ -436,7 +467,7 @@
  	long handle = 0;
  	// Get the handle: https://android.googlesource.com/platform/frameworks/base/+/android-8.0.0_r23/services/core/java/com/android/server/locksettings/LockSettingsService.java#2017
  	KeystoreInfo keystore_info;
-@@ -775,6 +1117,7 @@ bool Decrypt_User_Synth_Pass(const userid_t user_id, const std::string& Password
+@@ -775,6 +1148,7 @@ bool Decrypt_User_Synth_Pass(const userid_t user_id, const std::string& Password
  		}
  		// Now we start driving weaverVerify: https://android.googlesource.com/platform/frameworks/base/+/android-8.0.0_r23/services/core/java/com/android/server/locksettings/SyntheticPasswordManager.java#343
  		// Called from https://android.googlesource.com/platform/frameworks/base/+/android-8.0.0_r23/services/core/java/com/android/server/locksettings/SyntheticPasswordManager.java#776
@@ -444,7 +475,7 @@
  		android::vold::Weaver weaver;
  		if (!weaver) {
  			printf("Failed to get weaver service\n");
-@@ -947,13 +1290,55 @@ bool Decrypt_User_Synth_Pass(const userid_t user_id, const std::string& Password
+@@ -947,13 +1321,55 @@ bool Decrypt_User_Synth_Pass(const userid_t user_id, const std::string& Password
  	// Now we will handle https://android.googlesource.com/platform/frameworks/base/+/android-8.0.0_r23/services/core/java/com/android/server/locksettings/SyntheticPasswordManager.java#816
  	// Plus we will include the last bit that computes the disk decrypt key found in:
  	// https://android.googlesource.com/platform/frameworks/base/+/android-8.0.0_r23/services/core/java/com/android/server/locksettings/SyntheticPasswordManager.java#153
@@ -501,7 +532,7 @@
  	if (!Decrypt_CE_storage(user_id, secret)) {
  		return Free_Return(retval, weaver_key, &pwd);
  	}
-@@ -966,17 +1351,26 @@ extern "C" int Get_Password_Type(const userid_t user_id, std::string& filename)
+@@ -966,17 +1382,26 @@ extern "C" int Get_Password_Type(const userid_t user_id, std::string& filename)
  	struct stat st;
  	char spblob_path_char[PATH_MAX];
  	sprintf(spblob_path_char, "/data/system_de/%d/spblob/", user_id);
@@ -535,7 +566,7 @@
  		// In Android <11 type 2 is PIN or password
  		// In Android 11+ type 3 is PIN and type 4 is password
  		if (pwd.password_type == 2) {
-@@ -995,23 +1389,38 @@ extern "C" int Get_Password_Type(const userid_t user_id, std::string& filename)
+@@ -995,23 +1420,38 @@ extern "C" int Get_Password_Type(const userid_t user_id, std::string& filename)
  		printf("using default password\n");
  		return 0; // We'll try the default password
  	}
@@ -590,7 +621,7 @@
  	filename = "";
  	return 0;
  }
-@@ -1029,19 +1438,26 @@ extern "C" bool Decrypt_User(const userid_t user_id, const std::string& Password
+@@ -1029,19 +1469,26 @@ extern "C" bool Decrypt_User(const userid_t user_id, const std::string& Password
  	}
      std::string filename;
      bool Default_Password = (Password == "!");

@@ -2,7 +2,7 @@ name: AERA Neo8 - experimental compilation
 
 on:
   push:
-    branches: [aera-neo8-experimental]
+    branches: [aera-neo8-experimental, aera-neo8-sync]
     paths: ['aera/**', '.github/workflows/aera-build.yml']
   workflow_dispatch:
 

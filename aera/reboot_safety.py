@@ -56,12 +56,16 @@ def script_files():
         if 'sys.powerctl' in line or 'while true' in line or ('umount' in line and '-l' not in words):
             raise ValueError('Before-reboot hook must not run: ' + line)
     order = files[CRYPTO_SCRIPT].decode()
-    props = [prop for _, _, prop in ORDERED]
-    positions = [order.index('setprop ' + prop + ' 1') for prop in props]
-    if positions != sorted(positions) or order.count('sleep 1\n') != 3:
-        raise ValueError('Crypto HAL order script must set the start properties in order')
-    if 'umount' in order or 'setprop vendor.crypto_hal.ready 1' not in order:
-        raise ValueError('Crypto HAL order script must not unmount and must finish')
+    calls = ['start_in_order %s %s\n' % (prop, service) for _, service, prop in ORDERED]
+    if any(order.count(call) != 1 for call in calls) or \
+            [order.index(call) for call in calls] != sorted(order.index(call) for call in calls):
+        raise ValueError('Crypto HAL order script must start NFC, SE and Weaver in this order')
+    for needle in ('setprop "$property" 1', 'sleep 1\n', 'setprop vendor.crypto_hal.ready 1',
+                   'setprop vendor.crypto_hal.ready 0', '[ "$n" -lt 30 ]'):
+        if needle not in order:
+            raise ValueError('Crypto HAL order script lacks ' + needle.strip())
+    if 'umount' in order:
+        raise ValueError('Crypto HAL order script must not unmount')
     return files
 
 

@@ -1,5 +1,10 @@
 # Neo8 OrangeFox — przygotowanie GitHub Actions
 
+> **Stan aktualny:** ta gałąź (`aera-neo8-sync`) buduje recovery **AERA** dla Neo8.
+> Opis i stan: [aera/README.md](aera/README.md), workflow
+> `.github/workflows/aera-build.yml`. Poniższy opis OrangeFox v4 dotyczy wcześniejszej
+> linii (gałąź `main`) i nie opisuje tej gałęzi.
+
 Cel projektu: kolejna wersja OrangeFox dla RMX8899 / RE6402L1, Android 16,
 RMX8899_16.0.10.500(CN01), z zachowaniem płynnego dotyku potwierdzonego w v3.
 

@@ -22,7 +22,8 @@ static std::map<std::string,std::string> states;
 static std::map<std::string,std::string> props;
 static bool stop_ks = true, stop_km = true, source_ready = true;
 static bool snapshot_ok = true, binder_ks = true, binder_km = true;
-static int backups = 0, unlinks = 0, commands = 0, sleeps = 0;
+static int backups = 0, unlinks = 0, commands = 0, sleeps = 0, fail_at = 0;
+static std::vector<std::string> ran;
 static int property_set(const char* key, const char* value) {
     std::string k(key), v(value);
     if (k == "ctl.stop") {
@@ -55,7 +56,8 @@ static int fake_usleep(unsigned int value) { assert(value == 100000); ++sleeps; 
 static int fake_system(const char* command) {
     assert(states["keystore2"] == "stopped" && states["vendor.keymint"] == "stopped");
     assert(std::string(command).rfind("/system/bin/resetprop ",0) == 0);
-    ++commands; return 0;
+    ran.push_back(command);
+    ++commands; return commands == fail_at ? 1 : 0;
 }
 static void* AServiceManager_checkService(const char* name) {
     bool available = std::string(name).find("keystore2") != std::string::npos ? binder_ks : binder_km;
@@ -91,7 +93,8 @@ static void reset() {
     props = {{"twrp.keymint.osver","16"}, {"twrp.keymint.ospatch","2026-08-01"},
              {"twrp.keymint.venpatch","2026-08-01"}};
     stop_ks = stop_km = source_ready = snapshot_ok = binder_ks = binder_km = true;
-    backups = unlinks = commands = sleeps = 0;
+    backups = unlinks = commands = sleeps = fail_at = 0;
+    ran.clear();
 }
 '''
 
@@ -156,6 +159,27 @@ int main() {
     }
     reset(); props["twrp.keymint.osver"] = "16.0.0"; props["twrp.keymint.ospatch"] = "2024-02-29";
     assert(setRecoveryKeyMintEnvironment(true) && commands == 4);
+    // A failing resetprop: the values changed so far are put back and both
+    // services run again (vold waits for keystore2 without a limit).
+    const char* names[] = {"ro.build.version.release", "ro.build.version.release_or_codename",
+                           "ro.build.version.security_patch", "ro.vendor.build.security_patch"};
+    const char* before[] = {"16", "16", "2026-05-01", "2026-01-01"};
+    for (int fail = 1; fail <= 4; ++fail) {
+        reset(); fail_at = fail;
+        for (int i = 0; i < 4; ++i) props[names[i]] = before[i];
+        assert(!setRecoveryKeyMintEnvironment(true));
+        assert(states["vendor.keymint"] == "running" && states["keystore2"] == "running");
+        assert(commands == fail + (fail - 1) && props["twrp.keymint.ready"] == "0");
+        for (int j = 0; j < fail - 1; ++j)
+            assert(ran[fail + j] == std::string("/system/bin/resetprop ") + names[j] + " " + before[j]);
+    }
+    // A previous value that is not plain text is never put into a command line.
+    reset(); fail_at = 2; props["ro.build.version.release"] = "16;reboot";
+    assert(!setRecoveryKeyMintEnvironment(true) && commands == 2);
+    assert(states["keystore2"] == "running");
+    // KeyMint does not come back: keystore2 is started anyway.
+    reset(); binder_km = false; assert(!setRecoveryKeyMintEnvironment(true));
+    assert(commands == 4 && states["keystore2"] == "running" && props["twrp.keymint.ready"] == "0");
 }
 '''
 
