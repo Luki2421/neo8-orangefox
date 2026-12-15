@@ -8,9 +8,11 @@
 - Potwierdzone na telefonie (obraz z 327f379, 12.12.2026): start, dotyk, odszyfrowanie
   z kolejnym startem HAL-i szyfrowania, Wi-Fi, hook restartu (logi z 45 s i 147 s);
   dźwięk z głośnika działa, ale to eksperyment.
-- Do potwierdzenia na telefonie: odszyfrowanie z wartościami KeyMint tylko ze stocka
-  (od 680e2c1), oczekiwanie hooka na start sterownika Wi-Fi (od 90197b7), restart po
-  instalacji ZIP, backup i przywracanie partycji Super (łatka 0012).
+- Potwierdzone 15.12.2026: odszyfrowanie z wartościami KeyMint tylko ze stocka (obrazy
+  680e2c1 i 4c02e4d).
+- Do potwierdzenia na telefonie: Format Data po ZIP-ie, który przepisuje Super (łatka
+  0013), oczekiwanie hooka na start sterownika Wi-Fi, restart po instalacji ZIP, backup
+  i przywracanie partycji Super (łatka 0012).
 - Domyślnie Wi-Fi startuje dopiero na żądanie (rozgrzewanie: plik `AERA/wifi-prewarm`).
   persist: do zapisu w vold (Weaver/TEE), tylko do odczytu w chroocie audio.
 - Logi: `AERA/logs/neo8-before-reboot.log` (+ `.prev.log`), `AERA/logs/lastrecoverylog.log`,
@@ -638,3 +640,19 @@ SIGTERM i jego limit czasu), kolejność startu, generowanie rc i kompiluje
   Start mimo zamontowanego stockowego `/vendor` po 5 s zostaje: bez Weavera vold
   czekałby bez końca.
 - Workflow startuje sam także po pushu na `aera-neo8-sync`.
+
+## Format Data po ZIP-ie, który przepisuje Super — 15.12.2026
+
+Zdjęcia z telefonu: ZIP z pełnym oprogramowaniem (51 partycji × 2 sloty + Super)
+zakończył się poprawnie, ale Format Data (zalecany przez ten ZIP) przerwał się z
+`E:Unable to unmap dynamic partitions.` Na urządzeniach Virtual A/B Format Data wywołuje
+`Check_Pending_Merges` → `Unmap_Super_Devices`. ZIP sam usunął stare mapowania
+(`isolated size probe … /dev/block/dm-10: No such file or directory` dla wszystkich
+partycji Super), a `DestroyLogicalPartition` (libdm `DM_DEV_REMOVE`) zwraca błąd dla
+nazwy, której już nie ma. Upstream w tej sytuacji zaleca restart recovery.
+
+Łatka 0013: mapowanie, którego już nie ma (`GetDmDevicePathByName` zwraca false), jest
+traktowane jak usunięte; istniejące, którego nie da się usunąć, nadal przerywa operację.
+`test_super_unmap.py` kompiluje prawdziwą funkcję z podstawionym libdm: z niepoprawioną
+funkcją pierwszy przypadek (Super przepisany przez ZIP) kończy się dokładnie tym błędem.
+Obejście bez nowego obrazu: po takim ZIP-ie restart do recovery, potem Format Data.

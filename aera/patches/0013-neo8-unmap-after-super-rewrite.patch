@@ -1,0 +1,23 @@
+diff --git a/partitionmanager.cpp b/partitionmanager.cpp
+index 95ba219..4f081d2 100755
+--- a/partitionmanager.cpp
++++ b/partitionmanager.cpp
+@@ -6242,7 +6242,17 @@ bool TWPartitionManager::Unmap_Super_Devices(bool preserve_partitions) {
+ 				blk_device_partition.append(PartitionManager.Get_Active_Slot_Suffix());
+ 			(*iter)->UnMount(false);
+ 			LOGINFO("removing dynamic partition: %s\n", blk_device_partition.c_str());
+-			destroyed = DestroyLogicalPartition(blk_device_partition);
++			// Neo8: a ZIP that rewrites Super (for example a full-firmware ZIP)
++			// removes the old logical-partition mappings itself. A mapping that is
++			// already gone has nothing left to unmap; DestroyLogicalPartition would
++			// fail on it and abort Format Data until the next recovery start.
++			std::string mapped;
++			if (!android::dm::DeviceMapper::Instance().GetDmDevicePathByName(blk_device_partition, &mapped)) {
++				LOGINFO("Neo8: %s is no longer mapped; nothing to remove\n", blk_device_partition.c_str());
++				destroyed = true;
++			} else {
++				destroyed = DestroyLogicalPartition(blk_device_partition);
++			}
+ 			std::string cow_partition = blk_device_partition + "-cow";
+ 			std::string cow_partition_path = "/dev/block/mapper/" + cow_partition;
+ 			struct stat st;

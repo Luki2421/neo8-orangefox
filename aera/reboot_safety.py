@@ -33,7 +33,9 @@ ORDERED = (
      'vendor.crypto_hal.start_clients'),
 )
 PATCH_MARKERS = (b'Neo8: not restarting Wi-Fi after the partition operation',
-                 b'Wi-Fi was turned off for this operation')
+                 b'Wi-Fi was turned off for this operation',
+                 # Patch 0013: Format Data after a ZIP that rewrote Super.
+                 b'is no longer mapped; nothing to remove')
 
 
 def script_files():
@@ -184,6 +186,6 @@ def validate_reboot_safety_image(entries):
     recovery = entry('system/bin/recovery')['data']
     for marker in PATCH_MARKERS:
         if marker not in recovery:
-            raise ValueError('Recovery lacks patch 0012: ' + marker.decode())
+            raise ValueError('Recovery lacks patch 0012/0013: ' + marker.decode())
     return {'before_reboot_hook': BEFORE_REBOOT, 'crypto_order': CRYPTO_RC,
             'wifi_restart_after_install': 'disabled'}

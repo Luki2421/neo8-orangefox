@@ -122,6 +122,7 @@ def main():
                              ('0010-neo8-ota-vendor-unmount.patch', recovery),
                              ('0011-neo8-stop-leftover-flash-users.patch', recovery),
                              ('0012-neo8-reboot-safety.patch', recovery),
+                             ('0013-neo8-unmap-after-super-rewrite.patch', recovery),
                              ('0005-fastboot-manifest-owner.patch', root / 'hardware/interfaces'),
                              ('0006-fastboot-recovery-domain.patch', root / 'hardware/interfaces')]:
         run('git', 'apply', '--check', str(HERE / 'patches' / patch), cwd=directory)
