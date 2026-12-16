@@ -662,6 +662,35 @@ class Franken(
         val readKb = inputs.sumOf { it.second.size } / 1024
         log(tr("SELinux: pliki polityki: ${inputs.size} ($readKb KB) - $readT", "SELinux: policy files: ${inputs.size} ($readKb KB) - $readT", "SELinux: файлы политики: ${inputs.size} ($readKb КБ) - $readT"))
 
+        // genfscon: ta sama sciezka z roznymi etykietami w dawcy i bazie -> init przerywa kompilacje polityki ("Problems
+        // processing genfscon rules") i telefon restartuje sie na ekranie ostrzezenia. Zostaje etykieta vendora/odm bazy
+        // (albo platformy), wpisy dawcy z inna etykieta wylaczone - w danych do secilc tutaj, w obrazach dawcy po kompilacji
+        val genfs = CilGenfs.resolve(inputs.flatMap { (n, d) -> CilGenfs.parse(n, String(d)) }) { n ->
+            when { n.startsWith("vendor_") || n.startsWith("odm_") || n == PUB_CIL -> 3; n.startsWith("plat_") -> 2; else -> 1 }
+        }
+        val genfsOrig = HashMap<String, ByteArray>()
+        val genfsPatches = LinkedHashMap<String, List<Pair<Int, ByteArray>>>()
+        for ((name, lines) in genfs.lines) {
+            val i = inputs.indexOfFirst { it.first == name }
+            if (i < 0) continue
+            val (nd, patches) = CilGenfs.blank(inputs[i].second, lines)
+            genfsOrig[name] = inputs[i].second
+            genfsPatches[name] = patches
+            inputs[i] = name to nd
+        }
+        if (genfs.conflicts.isNotEmpty()) {
+            val n = genfs.conflicts.size
+            fun desc(w: String) = genfs.conflicts.take(6).joinToString("; ") { c ->
+                "${c.fs} ${c.path}: ${c.kept.type} (${c.kept.file.removeSuffix(".cil")}) $w ${c.dropped.joinToString { "${it.type} (${it.file.removeSuffix(".cil")})" }}"
+            } + if (n > 6) " ... (+${n - 6})" else ""
+            log(tr("SELinux: genfscon - $n sciezek z roznymi etykietami w dawcy i bazie (init przerwalby kompilacje polityki - restart na ekranie ostrzezenia): ${desc("zamiast")} - zostaja etykiety bazy, wpisy dawcy wylaczone",
+                "SELinux: genfscon - $n paths with different labels in donor and base (init would abort compiling the policy - reboot at the warning screen): ${desc("instead of")} - base labels kept, donor entries disabled",
+                "SELinux: genfscon - путей с разными метками у донора и базы: $n (init прервал бы компиляцию политики - перезагрузка на экране предупреждения): ${desc("вместо")} - метки базы оставлены, записи донора отключены"))
+        }
+        if (genfs.unresolved.isNotEmpty()) log(tr("SELinux: genfscon - rozne etykiety w samej bazie, nie poprawiam: ${genfs.unresolved.take(6).joinToString { "${it.first} ${it.second}" }}",
+            "SELinux: genfscon - different labels within the base itself, not fixed: ${genfs.unresolved.take(6).joinToString { "${it.first} ${it.second}" }}",
+            "SELinux: genfscon - разные метки внутри самой базы, не исправляю: ${genfs.unresolved.take(6).joinToString { "${it.first} ${it.second}" }}"))
+
         val suffix = "_" + ver.replace('.', '_')
         // bez komentarzy CIL (';' do konca linii)
         val texts = inputs.associate { (n, d) -> n to String(d).lineSequence().joinToString("\n") { it.substringBefore(';') } }
@@ -842,6 +871,31 @@ class Franken(
             false
         } finally { dir.deleteRecursively() }
 
+        // wylaczone wpisy genfscon dawcy - do obrazow (niezaleznie od wyniku secilc: konflikt i tak zatrzymalby init)
+        if (genfsPatches.isNotEmpty()) {
+            phase(tr("SELinux: genfscon - zapis do obrazow dawcy", "SELinux: genfscon - writing donor images", "SELinux: genfscon - запись в образы донора"))
+            fun has(n: String, p: String) = chosen[n]?.let { img -> try { imgCat(img, p) != null } catch (_: Exception) { false } } == true
+            fun sysLoc(p: String) = when { has("system", "system/$p") -> "system" to "system/$p"; has("system", p) -> "system" to p; else -> null }
+            val done = ArrayList<String>()
+            for ((name, patches) in genfsPatches) {
+                val loc = when {
+                    name == "plat_sepolicy.cil" || name.startsWith("plat_sepolicy_genfs_") -> sysLoc("etc/selinux/$name")
+                    name == "system_ext_sepolicy.cil" || name == "product_sepolicy.cil" -> {
+                        val part = name.removeSuffix("_sepolicy.cil")
+                        if (has(part, "etc/selinux/$name")) part to "etc/selinux/$name" else sysLoc("$part/etc/selinux/$name")
+                    }
+                    else -> null
+                } ?: throw IOException(tr("SELinux: genfscon - nie wiem, gdzie lezy $name w obrazach dawcy. Przerywam (bez poprawki system by nie wstal).",
+                    "SELinux: genfscon - $name not found in the donor images. Stopping (the system would not boot without the fix).",
+                    "SELinux: genfscon - не найдено, где лежит $name в образах донора. Останавливаюсь (без исправления система не загрузится)."))
+                patchSameSize(chosen, outSys, loc.first, loc.second, genfsOrig.getValue(name), patches)
+                done += "${loc.first}/${loc.second.removePrefix("system/")} (${patches.size})"
+            }
+            log(tr("SELinux: genfscon - wylaczone wpisy dawcy zapisane: ${done.joinToString()}",
+                "SELinux: genfscon - disabled donor entries written: ${done.joinToString()}",
+                "SELinux: genfscon - отключённые записи донора записаны: ${done.joinToString()}"))
+        }
+
         // puste atrybuty dla nazw z systemu ColorOS bazy (server_202504, sh_202504...) sa bezpieczne - init kompiluje z -m,
         // a miksy AOSP na tym samym vendorze wstaja z nimi (RMX8899 GT 8 Pro EX01 na bazie CN01, 2026-12-06: tylko przez nie
         // Wydajnosc byla pomijana); zmieniamy vendor tylko wtedy, gdy cala polityka z nimi sie skompilowala
@@ -855,7 +909,8 @@ class Franken(
             "SELinux: same types in donor and vendor (${dup.size}): ${short(dup.sorted())} - allowed (init compiles with -m)",
             "SELinux: одинаковые типы у донора и в vendor (${dup.size}): ${short(dup.sorted())} - допустимо (init компилирует с -m)"))
         verdict?.let { v ->
-            val fatal = v.contains("Failed to resolve") || v.contains("Re-declaration")
+            // "Problems processing <genfscon|portcon|...> rules": sprzeczne konteksty - ta sama kontrola w libsepol init (od 3.4)
+            val fatal = v.contains("Failed to resolve") || v.contains("Re-declaration") || v.contains("Problems processing")
             if (fatal) throw IOException(tr("SELinux: polityka sie nie skompiluje przy starcie: $v - system by nie wstal. Przerywam.",
                 "SELinux: the policy will not compile at boot: $v - the system would not boot. Stopping.",
                 "SELinux: политика не скомпилируется при загрузке: $v - система не загрузится. Останавливаюсь."))
@@ -1820,6 +1875,49 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
     }
 
     /**
+     * Zmiana bajtow pliku [path] w obrazie partycji [n] bez zmiany jego rozmiaru: ext4 w miejscu (kawalkami w obrebie
+     * 1 KiB - kolejne bloki pliku nie musza lezec obok siebie), EROFS przez [ErofsPatcher]. [orig] - dane, do ktorych
+     * odnosza sie zmiany (plik w obrazie musi byc identyczny). Kopia obrazu w [outSys], na koniec sprawdzenie odczytem.
+     */
+    private fun patchSameSize(chosen: MutableMap<String, File>, outSys: File, n: String, path: String, orig: ByteArray, patches: List<Pair<Int, ByteArray>>) {
+        val img = chosen.getValue(n)
+        val data = imgCat(img, path)
+        if (data == null || !data.contentEquals(orig)) throw IOException(tr("$n/$path - plik w obrazie inny niz sprawdzany, nie poprawiam",
+            "$n/$path - the file in the image differs from the checked one, not patching", "$n/$path - файл в образе отличается от проверенного, не исправляю"))
+        val nd = data.copyOf()
+        for ((o, b) in patches) System.arraycopy(b, 0, nd, o, b.size)
+        val out = File(outSys, "$n.img")
+        when (fsType(img)) {
+            "ext4" -> {
+                if (img.canonicalPath != out.canonicalPath) copyImage(img, out)
+                val chunks = ArrayList<Pair<Long, ByteArray>>()
+                Ext4Reader(out).use { r ->
+                    for ((o, b) in patches) {
+                        var p = 0
+                        while (p < b.size) {
+                            val fo = o + p
+                            val len = minOf(b.size - p, 1024 - fo % 1024)
+                            val ph = r.physicalOffset(path, fo.toLong()) ?: throw IOException(tr("$n/$path - nie znaleziono danych w obrazie ext4",
+                                "$n/$path - data not found in the ext4 image", "$n/$path - данные не найдены в образе ext4"))
+                            chunks += ph to b.copyOfRange(p, p + len)
+                            p += len
+                        }
+                    }
+                }
+                java.io.RandomAccessFile(out, "rw").use { raf -> for ((o, b) in chunks) { raf.seek(o); raf.write(b) } }
+            }
+            "erofs" -> {
+                if (img.canonicalPath != out.canonicalPath) copyImage(img, out)
+                ErofsPatcher(out).use { p -> p.putFile(path, nd); p.commit() }
+                checkImage(out)
+            }
+            else -> throw IOException(tr("$n/$path - obraz ${fsType(img)}, nie ext4 ani EROFS", "$n/$path - the image is ${fsType(img)}, not ext4 or EROFS", "$n/$path - образ ${fsType(img)}, не ext4 и не EROFS"))
+        }
+        if (imgCat(out, path)?.contentEquals(nd) != true) throw IOException(tr("$n/$path - poprawka sie nie zapisala", "$n/$path - the patch was not written", "$n/$path - исправление не записано"))
+        chosen[n] = out
+    }
+
+    /**
      * Nakladki (RRO) z vendor/overlay i odm/overlay dawcy AOSP: drzewa LineageOS instaluja tam konfiguracje, ktorej
      * system dawcy potrzebuje, a vendor/odm ColorOS jej nie maja:
      *  - vendor: hardware/oplus TelephonyResCommon (config_ims_mmtel_package=org.codeaurora.ims) - bez niej
@@ -2268,18 +2366,31 @@ ${auto ?: ""}${dozeXml(map) ?: ""}</displayConfiguration>
         step(tr("product: ext4 -> EROFS", "product: ext4 -> EROFS", "product: ext4 -> EROFS"))
         val out = File(outSys, "product.img")
         val t0 = System.currentTimeMillis()
+        // product poprawiony juz w miejscu (ext4, np. wylaczone wpisy genfscon) lezy pod nazwa wyniku - zrodlo na bok
+        val inPlace = src.canonicalPath == out.canonicalPath
+        val from = if (!inPlace) src else File(outSys, "product.ext4.tmp").also { tmp ->
+            tmp.delete()
+            if (!src.renameTo(tmp)) {
+                log(tr("product: ext4 -> EROFS - nie da sie odlozyc poprawionego ext4 - zostaje ext4", "product: ext4 -> EROFS - cannot move the patched ext4 aside - kept as ext4",
+                    "product: ext4 -> EROFS - не удаётся отложить исправленный ext4 - остаётся ext4"))
+                return null
+            }
+        }
+        val srcLen = from.length()
         return try {
-            val s = Ext4ToErofs.convert(src, out, tools.mkfs)
+            val s = Ext4ToErofs.convert(from, out, tools.mkfs)
             checkImage(out)
-            log(tr("product: ext4 -> EROFS (${s.entries} wpisow, ${s.bytes / (1 shl 20)} MB danych; obraz ${src.length() / (1 shl 20)} -> ${out.length() / (1 shl 20)} MB; " +
+            if (inPlace) from.delete()
+            log(tr("product: ext4 -> EROFS (${s.entries} wpisow, ${s.bytes / (1 shl 20)} MB danych; obraz ${srcLen / (1 shl 20)} -> ${out.length() / (1 shl 20)} MB; " +
                     "${(System.currentTimeMillis() - t0) / 1000} s) - kazdy wpis zgodny ze zrodlem (tryb, wlasciciel, etykieta SELinux, dane CRC32); fstab bazy montuje /product jako ${types.joinToString()}",
-                "product: ext4 -> EROFS (${s.entries} entries, ${s.bytes / (1 shl 20)} MB of data; image ${src.length() / (1 shl 20)} -> ${out.length() / (1 shl 20)} MB; " +
+                "product: ext4 -> EROFS (${s.entries} entries, ${s.bytes / (1 shl 20)} MB of data; image ${srcLen / (1 shl 20)} -> ${out.length() / (1 shl 20)} MB; " +
                     "${(System.currentTimeMillis() - t0) / 1000} s) - every entry matches the source (mode, owner, SELinux label, data CRC32); the base fstab mounts /product as ${types.joinToString()}",
-                "product: ext4 -> EROFS (${s.entries} записей, ${s.bytes / (1 shl 20)} МБ данных; образ ${src.length() / (1 shl 20)} -> ${out.length() / (1 shl 20)} МБ; " +
+                "product: ext4 -> EROFS (${s.entries} записей, ${s.bytes / (1 shl 20)} МБ данных; образ ${srcLen / (1 shl 20)} -> ${out.length() / (1 shl 20)} МБ; " +
                     "${(System.currentTimeMillis() - t0) / 1000} с) - каждая запись совпадает с исходной (режим, владелец, метка SELinux, CRC32 данных); fstab базы монтирует /product как ${types.joinToString()}"))
             out
         } catch (e: Exception) {
             out.delete()
+            if (inPlace) from.renameTo(out)   // poprawiony ext4 wraca pod nazwe product.img
             log(tr("product: ext4 -> EROFS nie wyszlo (${e.message}) - zostaje ext4 dawcy", "product: ext4 -> EROFS failed (${e.message}) - donor ext4 kept", "product: ошибка ext4 -> EROFS (${e.message}) - оставлен ext4 донора"))
             null
         }
