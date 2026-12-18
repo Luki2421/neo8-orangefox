@@ -9,7 +9,7 @@ open class FastbootException(msg: String) : Exception(msg)
 
 // Only failures from the transport are eligible for a USB reconnect.
 class TransportFailure(msg: String) : FastbootException(msg)
-class RemoteFailure(val reason: String, cmd: String) : FastbootException("$cmd: FAILED ($reason)")
+class RemoteFailure(val reason: String, val cmd: String) : FastbootException("$cmd: FAILED ($reason)")
 
 interface ImageSource {
     val name: String
@@ -126,11 +126,8 @@ class Fastboot(private val t: UsbFastbootTransport, private val log: (String) ->
         if (input.read() != -1) throw java.io.IOException("Image grew during transfer")
     }
 
-    fun logicalSize(src: ImageSource) = Sparse.imageSize(src)
 
-    fun hasSlot(part: String): Boolean = try { getVar("has-slot:$part").trim() == "yes" } catch (_: Exception) { false }
     fun isLogical(part: String): Boolean = try { getVar("is-logical:$part").trim() == "yes" } catch (_: RemoteFailure) { false }
-    fun partitionExists(part: String): Boolean = try { getVar("partition-size:$part").isNotBlank() } catch (_: Exception) { false }
 
     /**
      * Wysyla kawalek obrazu raw jako sparse: bloki zerowe jako FILL(0) - telefon sam zapisuje zera,
@@ -228,6 +225,7 @@ class Fastboot(private val t: UsbFastbootTransport, private val log: (String) ->
                     zeroTotal += sendSparsePiece(p, pieceBuf)
                     done += len; progress(done, total)
                     command("flash:$partition", 15 * 60_000)
+                    log("OK: $partition [${i + 1}/${pieces.size}]")
                 }
             }
             if (zeroTotal > 0) log(tr("  ${src.name}: ${zeroTotal / (1 shl 20)} MB zer wyslanych jako FILL (bez transferu)", "  ${src.name}: ${zeroTotal / (1 shl 20)} MB of zeros sent as FILL (no transfer)", "  ${src.name}: ${zeroTotal / (1 shl 20)} МБ нулей отправлено как FILL (без передачи)"))
@@ -245,6 +243,7 @@ class Fastboot(private val t: UsbFastbootTransport, private val log: (String) ->
                     sink.flush()
                     finishDownload()
                     command("flash:$partition", 15 * 60_000)
+                    log("OK: $partition [${i + 1}/${plan.pieces.size}]")
                 }
             }
         }

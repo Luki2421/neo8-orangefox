@@ -1,8 +1,10 @@
 package pl.luki.frankenflasher.firmware
 
 import pl.luki.frankenflasher.tr
+import pl.luki.frankenflasher.franken.LpMetadata
 import pl.luki.frankenflasher.fastboot.RemoteFailure
 import pl.luki.frankenflasher.fastboot.Sparse
+import pl.luki.frankenflasher.fastboot.SparseResplitter
 import pl.luki.frankenflasher.fastboot.TransportFailure
 import pl.luki.frankenflasher.fastboot.Fastboot
 import pl.luki.frankenflasher.fastboot.FastbootException
@@ -96,7 +98,9 @@ class FirmwareFlasher(
         for (file in plan.images) {
             step(tr("Sprawdzanie: ${file.name}", "Checking: ${file.name}"))
             val expected = fw.hashes[file.base]
-            Sparse.verify(file, expected, max, progress)
+            val sparse = Sparse.verify(file, expected, max, progress)
+            if (file === plan.superFile)
+                verifySuperImage(file, sparse, if (plan.hasSlots) "system_${plan.slot}" else "system")
             log("${file.name}: ${file.size} B, SHA-256 " + (if (expected != null) "OK" else "—"))
             if (plan.disableVbmeta && file.base.startsWith("vbmeta") && plan.physical.any { it.file === file })
                 patched[file] = patchVbmeta(file)
@@ -120,7 +124,7 @@ class FirmwareFlasher(
                 val image = patched[write.file] ?: write.file
                 try { transfer(write.target, image) }
                 catch (e: RemoteFailure) {
-                    if (!e.reason.contains("not permitted", true)) throw e
+                    if (e.cmd != "flash:${write.target}" || !e.reason.contains("not permitted", true)) throw e
                     deferred += write.target to image
                     log("${write.target} → bootloader")
                 }
@@ -187,4 +191,13 @@ class FirmwareFlasher(
         log(tr("${img.name}: weryfikacja wylaczona (flagi AVB = 3)", "${img.name}: verification disabled (AVB flags = 3)", "${img.name}: проверка отключена (флаги AVB = 3)"))
         return BytesImage(img.name, data)
     }
+}
+
+internal fun verifySuperImage(file: ImageSource, sparse: SparseResplitter?, target: String?) {
+    val prefix = file.open().use { input ->
+        sparse?.readPrefix(input, 1 shl 20) ?: ByteArray(minOf(file.size, 1L shl 20).toInt()).also {
+            java.io.DataInputStream(input).readFully(it)
+        }
+    }
+    LpMetadata.validateSuper(prefix, sparse?.rawSize ?: file.size, target)
 }

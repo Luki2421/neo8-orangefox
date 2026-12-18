@@ -11,7 +11,6 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
-import java.security.MessageDigest
 
 /**
  * Pakiet QFIL (Qualcomm "flat build": rawprogram*.xml + obrazy; np. vivo/iQOO "..._Split_QFIL") jako DAWCA.
@@ -23,13 +22,6 @@ import java.security.MessageDigest
 class QfilPackage(private val log: (String) -> Unit, private val progress: (Long, Long) -> Unit) {
 
     class Chunk(val path: String, val start: Long, val sector: Int, val fileSectorOffset: Long)
-
-    /** Partycja logiczna: odcinki [poczatek w super (B), dlugosc (B), typ 0 = LINEAR, 1 = ZERO]. */
-    class LpPart(val name: String, val group: String, val extents: List<LongArray>) {
-        val size: Long get() = extents.sumOf { it[1] }
-    }
-
-    class Lp(val parts: List<LpPart>, val groups: List<Pair<String, Long>>, val superSize: Long, val version: String)
 
     private interface Sink {
         fun data(off: Long, b: ByteArray, o: Int, n: Int)
@@ -68,8 +60,6 @@ class QfilPackage(private val log: (String) -> Unit, private val progress: (Long
     }
 
     companion object {
-        private const val GEOMETRY_MAGIC = 0x616c4467
-        private const val HEADER_MAGIC = 0x414C5030
         private const val SPARSE_MAGIC = 0xED26FF3A.toInt()
         private const val RAW = 0xCAC1
         private const val FILL = 0xCAC2
@@ -122,64 +112,8 @@ class QfilPackage(private val log: (String) -> Unit, private val progress: (Long
             return null
         }
 
-        /** Metadane LP (slot 0) z poczatku super; sprawdza sumy SHA-256 geometrii, naglowka i tabel. */
-        fun parseLp(b: ByteArray): Lp {
-            val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
-            fun u32(o: Int) = bb.getInt(o).toLong() and 0xffffffffL
-            fun name(o: Int): String { var e = o; while (e < o + 36 && b[e].toInt() != 0) e++; return String(b, o, e - o, Charsets.US_ASCII) }
-            fun sha(o: Int, n: Int, zeroAt: Int = -1): ByteArray {
-                val c = b.copyOfRange(o, o + n)
-                if (zeroAt >= 0) java.util.Arrays.fill(c, zeroAt - o, zeroAt - o + 32, 0)
-                return MessageDigest.getInstance("SHA-256").digest(c)
-            }
-            val g = 4096
-            if (b.size < g + 52 || bb.getInt(g) != GEOMETRY_MAGIC) throw IOException(tr(
-                "super: brak geometrii LP na poczatku (offset 4096) - pierwszy kawalek nie zaczyna partycji super albo to nie super z partycjami logicznymi",
-                "super: no LP geometry at the start (offset 4096) - the first chunk does not start the super partition or it is not a super with logical partitions",
-                "super: нет геометрии LP в начале (смещение 4096) - первый кусок не начинает раздел super или это не super с логическими разделами"))
-            val gs = u32(g + 4).toInt()
-            if (gs !in 52..4096 || !sha(g, gs, g + 8).contentEquals(b.copyOfRange(g + 8, g + 40)))
-                throw IOException(tr("super: geometria LP ma zla sume SHA-256", "super: LP geometry has a bad SHA-256", "super: у геометрии LP неверная сумма SHA-256"))
-            val h = g + 2 * 4096
-            if (bb.getInt(h) != HEADER_MAGIC) throw IOException(tr("super: brak naglowka metadanych LP (offset 12288)", "super: no LP metadata header (offset 12288)", "super: нет заголовка метаданных LP (смещение 12288)"))
-            val major = bb.getShort(h + 4).toInt() and 0xffff
-            val minor = bb.getShort(h + 6).toInt() and 0xffff
-            val hs = u32(h + 8).toInt(); val ts = u32(h + 44).toInt()
-            if (hs < 128 || hs > 4096 || ts < 0 || h.toLong() + hs + ts > b.size) throw IOException("super: metadane LP - zle rozmiary (naglowek $hs, tabele $ts)")
-            if (!sha(h, hs, h + 12).contentEquals(b.copyOfRange(h + 12, h + 44)))
-                throw IOException(tr("super: naglowek LP ma zla sume SHA-256 - kawalki super zle odczytane?", "super: LP header has a bad SHA-256 - super chunks read wrong?", "super: у заголовка LP неверная SHA-256 - куски super прочитаны неверно?"))
-            val t0 = h + hs
-            if (!sha(t0, ts).contentEquals(b.copyOfRange(h + 48, h + 80)))
-                throw IOException(tr("super: tabele LP maja zla sume SHA-256", "super: LP tables have a bad SHA-256", "super: у таблиц LP неверная сумма SHA-256"))
-            fun table(o: Int): IntArray {
-                val t = intArrayOf(u32(h + o).toInt(), u32(h + o + 4).toInt(), u32(h + o + 8).toInt())
-                if (t[1] < 0 || t[2] <= 0 || t[0].toLong() + t[1].toLong() * t[2] > ts) throw IOException("super: tabela LP poza obszarem tabel")
-                return t
-            }
-            val pt = table(80); val et = table(92); val gt = table(104); val dt = table(116)
-            val groups = (0 until gt[1]).map { i -> val o = t0 + gt[0] + i * gt[2]; name(o) to bb.getLong(o + 40) }
-            val ext = (0 until et[1]).map { i ->
-                val o = t0 + et[0] + i * et[2]
-                longArrayOf(bb.getLong(o), u32(o + 8), bb.getLong(o + 12), u32(o + 20))
-            }
-            val superSize = if (dt[1] > 0) bb.getLong(t0 + dt[0] + 16) else 0L
-            val parts = (0 until pt[1]).map { i ->
-                val o = t0 + pt[0] + i * pt[2]
-                val n = name(o)
-                val first = u32(o + 40).toInt(); val num = u32(o + 44).toInt(); val gi = u32(o + 48).toInt()
-                if (first < 0 || num < 0 || first + num > ext.size) throw IOException("super: $n - odcinki poza tabela")
-                LpPart(n, groups.getOrNull(gi)?.first ?: "", (first until first + num).map { e ->
-                    val x = ext[e]
-                    if (x[1] == 0L && x[3] != 0L) throw IOException(tr("super: $n lezy na innym urzadzeniu blokowym (${x[3]}) - nieobslugiwane",
-                        "super: $n is on another block device (${x[3]}) - unsupported", "super: $n на другом блочном устройстве (${x[3]}) - не поддерживается"))
-                    longArrayOf(x[2] * 512, x[0] * 512, x[1])
-                })
-            }
-            return Lp(parts, groups, superSize, "$major.$minor")
-        }
-
         /** Partycje jednego slotu (A/B: _a, a gdy _a puste - _b), nazwy bez przyrostka; puste i *-cow pominiete. */
-        fun pickSlot(lp: Lp): List<Pair<String, LpPart>> {
+        fun pickSlot(lp: LpMetadata.Lp): List<Pair<String, LpMetadata.LpPart>> {
             val full = lp.parts.filter { it.extents.isNotEmpty() && !it.name.endsWith("-cow") }
             val sfx = when {
                 full.any { it.name.endsWith("_a") } -> "_a"
@@ -288,7 +222,7 @@ class QfilPackage(private val log: (String) -> Unit, private val progress: (Long
                 while (p < minOf(off + len, head.size.toLong())) { head[p.toInt()] = v[((p - off) and 3).toInt()]; p++ }
             }
         }, head.size.toLong())
-        val lp = parseLp(head)
+        val lp = LpMetadata.parseLp(head)
         val picked = pickSlot(lp)
         if (picked.isEmpty()) throw IOException(tr("super: metadane LP bez partycji z danymi", "super: LP metadata without partitions with data", "super: метаданные LP без разделов с данными"))
         log(tr("  metadane LP ${lp.version}: super ${lp.superSize shr 20} MB, grupy: ${lp.groups.filter { it.first != "default" }.joinToString { "${it.first} (${it.second shr 20} MB)" }}",

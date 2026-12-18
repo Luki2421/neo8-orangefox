@@ -113,15 +113,15 @@ abstract class FrankenOverlayTask : DefaultTask() {
 }
 
 androidComponents {
-    val jar = sdkComponents.bootClasspath.map { jars -> jars.first { it.asFile.name == "android.jar" } }
-    val version = android.buildToolsVersion
-    val toolsPath = sdkComponents.sdkDirectory.map { sdk ->
-        val dir = sdk.asFile.resolve("build-tools")
-        (dir.resolve(version).takeIf { it.resolve("aapt2").isFile }
-            ?: dir.listFiles()?.filter { it.resolve("aapt2").isFile }?.maxByOrNull { it.name })?.path
-            ?: error("brak build-tools z aapt2 w $dir")
-    }
     onVariants { variant ->
+        val jar = sdkComponents.bootClasspath.map { jars -> jars.first { it.asFile.name == "android.jar" } }
+        val version = android.buildToolsVersion
+        val toolsPath = sdkComponents.sdkDirectory.map { sdk ->
+            val dir = sdk.asFile.resolve("build-tools")
+            (dir.resolve(version).takeIf { it.resolve("aapt2").isFile }
+                ?: dir.listFiles()?.filter { it.resolve("aapt2").isFile }?.maxByOrNull { it.name })?.path
+                ?: error("brak build-tools z aapt2 w $dir")
+        }
         val release = variant.buildType == "release"
         val signing = android.signingConfigs.findByName(if (release) "externalRelease" else "debug")
         val overlay = tasks.register<FrankenOverlayTask>("frankenOverlay" + variant.name.replaceFirstChar { it.uppercase() }) {

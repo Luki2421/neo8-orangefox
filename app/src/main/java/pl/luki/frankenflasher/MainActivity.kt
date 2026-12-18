@@ -31,7 +31,7 @@ import pl.luki.frankenflasher.firmware.FirmwareFlasher
 import pl.luki.frankenflasher.firmware.FirmwareFolder
 import pl.luki.frankenflasher.firmware.FlashOptions
 import pl.luki.frankenflasher.firmware.FlashPlan
-import pl.luki.frankenflasher.fastboot.Sparse
+import pl.luki.frankenflasher.firmware.SingleImagePlan
 import pl.luki.frankenflasher.ota.OtaExtractor
 import pl.luki.frankenflasher.fastboot.ImageSource
 import pl.luki.frankenflasher.usb.UsbFastbootTransport
@@ -2993,33 +2993,31 @@ class MainActivity : Activity() {
         if (part.isEmpty()) { log(tr("Wybierz partycje z listy albo wpisz nazwe", "Pick a partition from the list or type its name", "Выберите раздел из списка или введите его имя")); return }
         if (fb == null) { log(tr("Najpierw nacisnij Polacz", "Tap Connect first", "Сначала нажмите «Подключить»")); return }
         val src = uriSource(uri) ?: run { log(tr("Nie mozna odczytac pliku", "Cannot read file", "Не удаётся прочитать файл")); return }
-        AlertDialog.Builder(this)
-            .setTitle("Flash")
-            .setMessage(tr("Wgrac ${src.name} (${src.size / (1 shl 20)} MB) na partycje \"$part\"?", "Flash ${src.name} (${src.size / (1 shl 20)} MB) to partition \"$part\"?", "Прошить ${src.name} (${src.size / (1 shl 20)} МБ) в раздел \"$part\"?"))
-            .setPositiveButton("Flash") { _, _ ->
-                withFb { f ->
-                    // bez sufiksu slotu (np. "vendor") -> biezacy slot, jak fastboot na PC
-                    val target = if (!Regex("_[ab]$").containsMatchIn(part) && f.hasSlot(part))
-                        part + "_" + f.getVar("current-slot").trim().removePrefix("_") else part
-                    setStep("$target <- ${src.name}")
-                    Sparse.verify(src, null, minOf(f.maxDownloadSize(), Fastboot.PIECE_LIMIT), ::setProgress)
-                    // Partycja logiczna (fastbootd): najpierw rozmiar obrazu, jak "fastboot flash" na PC.
-                    // Bez tego obraz wiekszy od partycji (np. vendor po poprawkach Frankena) konczy sie
-                    // bledem zapisu ostatniej czesci: "FAILED (Operation not permitted)".
-                    if (f.isLogical(target)) {
-                        val size = f.logicalSize(src)
-                        log(tr("$target: partycja logiczna - rozmiar ${size / (1 shl 20)} MB (resize-logical-partition)",
-                            "$target: logical partition - size ${size / (1 shl 20)} MB (resize-logical-partition)",
-                            "$target: логический раздел - размер ${size / (1 shl 20)} МБ (resize-logical-partition)"))
-                        f.command("resize-logical-partition:$target:$size", 180_000)
+        withFb { connected ->
+            val plan = SingleImagePlan.read(connected, part, src)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                AlertDialog.Builder(this)
+                    .setTitle("Flash")
+                    .setMessage(plan.describe())
+                    .setPositiveButton("Flash") { _, _ ->
+                        withFb { current ->
+                            if (connected !== current) throw FastbootException(tr("Zmieniono połączenie.", "Connection changed."))
+                            try {
+                                setStep("${plan.target} <- ${src.name}")
+                                plan.run(current, ::setProgress)
+                                setStep(tr("Gotowe: ${plan.target}", "Done: ${plan.target}", "Готово: ${plan.target}"))
+                            } catch (e: Exception) {
+                                setStep(tr("BŁĄD: ${e.message}", "ERROR: ${e.message}"))
+                                closeDevice()
+                                throw e
+                            } finally { setProgress(0, 0) }
+                        }
                     }
-                    f.flash(target, src, ::setProgress)
-                    setProgress(0, 0)
-                    setStep(tr("Gotowe: $target", "Done: $target", "Готово: $target"))
-                }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
             }
-            .setNegativeButton(tr("Anuluj", "Cancel", "Отмена"), null)
-            .show()
+        }
     }
 
     private fun uriSource(uri: Uri): ImageSource? {

@@ -331,6 +331,43 @@ fun main() {
         val s = Scenario(normal, v = vars().apply { this["partition-size:system_a"] = "999999999999999999999" }).run()
         checkCase("F16 przepełnienie rozmiaru slotu", s.plan.blocker != null && s.ops.isEmpty(), s.trace())
     }
+    run {
+        val data = raw.open().use { it.readBytes() }
+        data[4096 + 8] = (data[4096 + 8].toInt() xor 1).toByte()
+        val s = Scenario(folder("SUPER" to image("super", data), "BOOTLOADER" to image("boot")), v = superVars()).run()
+        checkCase("F17 raw super ze złą sumą geometrii LP", s.exception is java.io.IOException && s.ops.isEmpty(), s.trace())
+    }
+    run {
+        val data = compact.open().use { it.readBytes() }
+        data[28 + 12 + 12288 + 12] = (data[28 + 12 + 12288 + 12].toInt() xor 1).toByte()
+        val s = Scenario(folder("SUPER" to image("super", data)), v = superVars()).run()
+        checkCase("F18 sparse super ze złą sumą nagłówka LP", s.exception is java.io.IOException && s.ops.isEmpty(), s.trace())
+    }
+    run {
+        val s = Scenario(normal)
+        val p = SingleImagePlan.read(s.fb, "boot", image("boot"))
+        p.run(s.fb) { _, _ -> }
+        checkCase("G01 pojedynczy obraz na ustalony aktywny slot", p.target == "boot_a" && s.ops == listOf("flash:boot_a"), s.trace())
+    }
+    run {
+        val s = Scenario(normal)
+        val p = SingleImagePlan.read(s.fb, "boot", image("boot"))
+        s.v["current-slot"] = "b"
+        val error = runCatching { p.run(s.fb) { _, _ -> } }.exceptionOrNull()
+        checkCase("G02 zmiana slotu po potwierdzeniu", error is FastbootException && s.ops.isEmpty(), s.trace())
+    }
+    run {
+        val s = Scenario(normal)
+        val p = SingleImagePlan.read(s.fb, "system_a", image("system"))
+        s.v["serialno"] = "sim-2"
+        val error = runCatching { p.run(s.fb) { _, _ -> } }.exceptionOrNull()
+        checkCase("G03 zmiana telefonu przed resize", error is FastbootException && s.ops.isEmpty(), s.trace())
+    }
+    run {
+        val s = Scenario(normal)
+        val error = runCatching { SingleImagePlan.read(s.fb, "boot_b", image("boot", ByteArray(16384))) }.exceptionOrNull()
+        checkCase("G04 za duży pojedynczy obraz", error is FastbootException && s.ops.isEmpty(), s.trace())
+    }
     println("Razem $count | OK ${count - fails} | FAIL $fails")
     if (fails != 0) exitProcess(1)
 }

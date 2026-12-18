@@ -88,7 +88,7 @@ class FlashPlan private constructor(
         private val slotSuffix = Regex("_[ab]$")
         private val validName = Regex("[A-Za-z0-9_][A-Za-z0-9_.-]*")
         private fun normalize(value: String?) = value?.trim()?.removePrefix("_")?.lowercase()?.takeIf { it == "a" || it == "b" }
-        private fun validId(value: String) = value.isNotBlank() && value.lowercase() !in setOf("unknown", "none", "null", "-") && value.any { it != '0' }
+        internal fun validId(value: String) = value.isNotBlank() && value.lowercase() !in setOf("unknown", "none", "null", "-") && value.any { it != '0' }
 
         fun vars(lines: List<String>) = lines.mapNotNull { line ->
             val i = line.lastIndexOf(':')

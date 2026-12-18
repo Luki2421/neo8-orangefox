@@ -29,7 +29,7 @@ object Sparse {
     }
 
     /** Read the entire source before changing any partition, including when a provider reports a stale length. */
-    fun verify(src: ImageSource, expectedHash: String?, max: Long, progress: (Long, Long) -> Unit) {
+    fun verify(src: ImageSource, expectedHash: String?, max: Long, progress: (Long, Long) -> Unit): SparseResplitter? {
         if (src.size <= 0 || max <= 0) throw java.io.IOException("${src.name}: invalid size")
         val hash = expectedHash?.let { java.security.MessageDigest.getInstance("SHA-256") }
         val buf = ByteArray(1 shl 20)
@@ -50,8 +50,9 @@ object Sparse {
         if (hash != null && !hash.digest().joinToString("") { "%02x".format(it) }.equals(expectedHash, true))
             throw java.io.IOException("${src.name}: SHA-256 mismatch")
         if (src.open().use { isSparse(it) })
-            src.open().use { SparseResplitter.plan(it, max, src.size) }
-        else if (src.size > max && max < BLK + 64) throw java.io.IOException("max-download-size: $max")
+            return src.open().use { SparseResplitter.plan(it, max, src.size) }
+        if (src.size > max && max < BLK + 64) throw java.io.IOException("max-download-size: $max")
+        return null
     }
 
     fun isSparse(input: InputStream): Boolean {
@@ -124,6 +125,29 @@ class SparseResplitter private constructor(
     }
 
     val rawSize get() = totalBlocks * blkSize
+
+    /** Decode only the metadata prefix, without expanding an entire super partition. */
+    fun readPrefix(input: InputStream, limit: Int): ByteArray {
+        val out = ByteArray(minOf(limit.toLong(), rawSize).toInt())
+        var pos = 0
+        var offset = 0L
+        val stream = java.io.DataInputStream(input)
+        for (piece in pieces) for (seg in piece.segs) {
+            if (pos == out.size) return out
+            val n = minOf((out.size - pos).toLong(), seg.blocks * blkSize).toInt()
+            when (seg.type) {
+                RAW -> {
+                    skipFully(stream, seg.srcOffset - offset)
+                    stream.readFully(out, pos, n)
+                    offset = seg.srcOffset + n
+                }
+                FILL -> for (i in 0 until n) out[pos + i] = seg.fill!![i % 4]
+                DONT_CARE -> Unit
+            }
+            pos += n
+        }
+        return out
+    }
 
     companion object {
         private const val RAW: Short = 0xCAC1.toShort()

@@ -18,7 +18,7 @@ Pracuj na urządzeniu testowym z kopią danych i możliwością powrotu do fabry
 ## Pełny flash przez OTG
 
 1. Wybierz folder zawierający grupy obrazów, np. BOOTLOADER, SYSTEM, MODEM lub SUPER. Potrzebny jest pełny super.img albo co najmniej SYSTEM/system.img wraz z wymaganymi partycjami. Przy pakietach bez manifestu kompletność można sprawdzić tylko częściowo.
-2. Podłącz jeden telefon w fastbootd. Użyj **Sprawdź bez zapisu**. Kontrola odczytuje całe wybrane pliki. Brak danych urządzenia, niepełny manifest lub błąd sumy blokuje zapis. W trybie bootloadera przejście do fastbootd wymaga osobnego potwierdzenia w ścieżce flashowania.
+2. Podłącz jeden telefon w fastbootd. Użyj **Sprawdź bez zapisu**. Kontrola odczytuje całe wybrane pliki. Dla pełnego super.img sprawdza też rozmiar, sumy metadanych LP i obecność docelowej partycji system. Brak danych urządzenia, niepełny manifest lub błąd sumy blokuje zapis. W trybie bootloadera przejście do fastbootd wymaga osobnego potwierdzenia w ścieżce flashowania.
 3. Sprawdź nazwę produktu, końcówkę numeru seryjnego, slot, wszystkie cele i usunięcia. Przy aktywnej OTA aplikacja może zaproponować oddzielne anulowanie aktualizacji. Po nim otwórz nowy plan.
 4. Po potwierdzeniu trzymaj aplikację na ekranie i zachowaj zasilanie oraz połączenie. Czyszczenie metadata i userdata jest domyślnie wyłączone. Czyszczenie, aktywacja i restart wymagają powodzenia wcześniejszych kroków.
 5. Po przerwaniu sprawdź w logu ostatnie potwierdzone operacje i stan urządzenia. Przed następną próbą odczytaj nowy plan. Sesja USB pozostaje powiązana z ekranem aplikacji.
@@ -29,7 +29,7 @@ Rozpakowanie OTA tworzy plik `franken-sha256.txt`. Wiersze zawierają nazwę par
 
 Do testów JVM potrzebujesz JDK 17 i dystrybucji Kotlin 2.0.21 z poleceniami `kotlinc` i `kotlin` w PATH. Z katalogu projektu uruchom `sh tests/jvm/check.sh`. Testy używają symulatora USB i obrazów syntetycznych. Zestaw nie zastępuje prób na sprzęcie.
 
-Do budowy użyj Linuksa, JDK 17, Android SDK 35 z Build Tools 35, NDK z kompilatorem LLVM dla arm64-v8a, CMake, autoconf, automake, libtool, pkg-config i flex. Ustaw ANDROID_HOME oraz ANDROID_NDK_HOME. W CI używany jest NDK z obrazu ubuntu-latest, a jego dokładna wersja trafia do logu. Gradle Wrapper pobiera Gradle 8.11.1 i sprawdza SHA-256 archiwum.
+Do budowy użyj Linuksa, JDK 17, Android SDK 35 z Build Tools 35, NDK z kompilatorem LLVM dla arm64-v8a, CMake, autoconf, automake, libtool, pkg-config i flex. Ustaw ANDROID_HOME oraz ANDROID_NDK_HOME. Skrypty zbudowano z NDK 30.0.16248370. W CI używany jest NDK z obrazu ubuntu-latest, a jego dokładna wersja trafia do logu. Gradle Wrapper pobiera Gradle 8.11.1 i sprawdza SHA-256 archiwum.
 
 ```sh
 bash .github/scripts/build-erofs.sh
