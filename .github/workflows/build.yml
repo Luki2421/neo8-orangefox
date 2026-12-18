@@ -69,7 +69,7 @@ jobs:
           "$BT/apksigner" verify --verbose --print-certs /tmp/apk/assets/franken_overlay.apk | tee "$RUNNER_TEMP/rro.signers"
           # Build Tools versions label signers differently. Compare the SHA-256 values only.
           signer_digest() {
-            sed -nE 's/^Signer.*certificate SHA-256 digest:[[:space:]]*([[:xdigit:]]{64})[[:space:]]*$/\1/p' "$1" | sort -u
+            sed -nE 's/^(V[0-9.]+[[:space:]]+)?Signer.*certificate SHA-256 digest:[[:space:]]*([[:xdigit:]]{64})[[:space:]]*$/\2/p' "$1" | sort -u
           }
           apk_cert=$(signer_digest "$RUNNER_TEMP/app.signers")
           rro_cert=$(signer_digest "$RUNNER_TEMP/rro.signers")
