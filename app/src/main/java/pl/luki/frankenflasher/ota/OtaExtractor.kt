@@ -196,8 +196,7 @@ class OtaExtractor(
                     throw IllegalArgumentException(tr("${p.name}: operacja typu ${o.type} - to OTA przyrostowe, potrzebne pelne OTA", "${p.name}: operation type ${o.type} - incremental OTA, a full OTA is required", "${p.name}: тип операции ${o.type} - инкрементальная OTA, нужна полная OTA"))
             }
             // Leave an explicit block on incomplete folders, even after process death or a checksum error.
-            outDir.write(FirmwareFolder.MANIFEST, "PARTIAL
-".toByteArray())
+            outDir.write(FirmwareFolder.MANIFEST, "PARTIAL\n".toByteArray())
             val groupDirs = HashMap<String, Out>()
             for (g in parts.map { Classifier.folder(it.name, info.dynamic) }.distinct()) groupDirs[g] = outDir.sub(g)
 
