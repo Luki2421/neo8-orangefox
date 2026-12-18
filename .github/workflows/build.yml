@@ -34,22 +34,26 @@ jobs:
           PATH="$RUNNER_TEMP/kotlin/kotlinc/bin:$PATH" sh tests/jvm/check.sh
       - name: Wersja NDK (z obrazu runnera)
         run: grep -h "Pkg.Revision" "${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}/source.properties"
+      - name: Native build dependencies
+        timeout-minutes: 5
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=30 install -y -qq autoconf automake libtool pkg-config flex
       - name: Zbuduj erofs-utils (arm64, NDK)
-        run: |
-          sudo apt-get install -y -qq autoconf automake libtool pkg-config >/dev/null
-          bash .github/scripts/build-erofs.sh
+        timeout-minutes: 8
+        run: bash .github/scripts/build-erofs.sh
       - name: secilc (libsepol, arm64, NDK) - kompilacja polityki SELinux jak init
-        run: |
-          sudo apt-get install -y -qq flex >/dev/null
-          bash .github/scripts/build-secilc.sh
+        timeout-minutes: 8
+        run: bash .github/scripts/build-secilc.sh
       - name: Natywny dekoder XZ (liblzma, arm64, NDK)
+        timeout-minutes: 8
         run: bash .github/scripts/build-xzjni.sh
       - name: Build debug APK
         run: |
-          ./gradlew :app:assembleDebug --stacktrace || {
-            echo "Ponawiam za 90 s (np. HTTP 429 Too Many Requests z Maven Central)"; sleep 90
+          set -euo pipefail
+          if ! ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"; then
+            grep -Eiq 'HTTP (429|50[0234])|status code (429|50[0234])|timed out|connection reset|temporary failure in name resolution' "$RUNNER_TEMP/gradle-build.log" || exit 1
+            sleep 45
             ./gradlew :app:assembleDebug --stacktrace
-          }
+          fi
       - name: Android lint
         run: ./gradlew :app:lintDebug --stacktrace
       - name: Uprawnienia w APK (privapp)

@@ -32,6 +32,7 @@ Do testów JVM potrzebujesz JDK 17 i dystrybucji Kotlin 2.0.21 z poleceniami `ko
 Do budowy użyj Linuksa, JDK 17, Android SDK 35 z Build Tools 35, NDK z kompilatorem LLVM dla arm64-v8a, CMake, autoconf, automake, libtool, pkg-config i flex. Ustaw ANDROID_HOME oraz ANDROID_NDK_HOME. Skrypty zbudowano z NDK 30.0.16248370. W CI używany jest NDK z obrazu ubuntu-latest, a jego dokładna wersja trafia do logu. Gradle Wrapper pobiera Gradle 8.11.1 i sprawdza SHA-256 archiwum.
 
 ```sh
+export GITHUB_WORKSPACE="$PWD"
 bash .github/scripts/build-erofs.sh
 bash .github/scripts/build-secilc.sh
 bash .github/scripts/build-xzjni.sh
