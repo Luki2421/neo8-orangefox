@@ -61,6 +61,10 @@ class SuperFlasher(private val log: (String) -> Unit, private val progress: (Lon
             return "%FB% getvar partition-size:super 2>&1 | findstr /i /r /c:\"partition-size:super: *0x0*$hex[^0-9a-f]\" /c:\"partition-size:super: *0x0*$hex\$\" >nul || goto badsize\r\n"
         }
 
+        // A PC installer never cancels an OTA. Check before the first write and after rebooting.
+        const val PC_OTA_BAT = "%FB% getvar snapshot-update-status 2>&1 | findstr /i /r /c:\"snapshot-update-status: *none *\$\" >nul || goto err\r\n"
+        const val PC_OTA_SH = "\$FB getvar snapshot-update-status 2>&1 | grep -qiE 'snapshot-update-status: *none[[:space:]]*\$' || { echo 'OTA active or unknown'; exit 1; }\n"
+
         const val PC_BADSIZE_BAT = ":badsize\r\necho BLAD: rozmiar super w telefonie inny niz w paczce - inny model? Nic nie zapisano.\r\n" +
             "echo ERROR: phone super size differs from the package - wrong model? Nothing was written.\r\npause\r\nexit /b 1\r\n"
     }
@@ -106,6 +110,9 @@ class SuperFlasher(private val log: (String) -> Unit, private val progress: (Lon
         val images = imagesOverride ?: sys.listFiles { f -> f.isFile && f.name.endsWith(".img") && f.length() > 0 }.orEmpty()
             .associateBy { it.name.removeSuffix(".img") }
         if (images.isEmpty()) throw IOException(tr("Brak obrazow w ${sys.path}", "No images in ${sys.path}", "Нет образов в ${sys.path}"))
+        if ("system" !in images) throw IOException("Missing SYSTEM/system.img")
+        val missing = pl.luki.frankenflasher.firmware.FirmwareFolder.fromDirectory(folder).missing
+        if (missing.isNotEmpty()) throw IOException("Incomplete package: ${missing.joinToString()}")
         // obrazy musza byc surowe (RAW) - sparse zapisany wprost do super zepsulby system
         images.forEach { (n, f) ->
             val magic = f.inputStream().use { i -> ByteArray(4).also { i.read(it) } }
@@ -150,27 +157,31 @@ class SuperFlasher(private val log: (String) -> Unit, private val progress: (Lon
         val imgs = groups.flatMap { g -> File(folder, g).listFiles { f -> f.name.endsWith(".img") && f.length() > 0 }.orEmpty().sortedBy { it.name }.map { g to it.name } }
             .filter { (_, n) -> !skipRecovery(n.removeSuffix(".img"), keepRecovery) }
             .sortedBy { (g, n) -> if (g == "BOOTLOADER" && n.startsWith("vbmeta")) 1 else 0 }
+        val parts = imgs.map { it.second.removeSuffix(".img") } + folder.resolve("SYSTEM").listFiles().orEmpty()
+            .filter { it.name.endsWith(".img") }.map { it.name.removeSuffix(".img") }
+        if (parts.any { !Regex("[A-Za-z0-9_][A-Za-z0-9_.-]*").matches(it) } || parts.distinct().size != parts.size)
+            throw IOException("Invalid or duplicate partition name")
         if (keepRecovery && groups.any { File(File(folder, it), "recovery.img").isFile }) log(tr("flash_all: recovery.img pominiety - zostaje obecne recovery",
             "flash_all: recovery.img skipped - current recovery stays", "flash_all: recovery.img пропущен - текущий recovery остаётся"))
         val bat = StringBuilder()
         bat.append("@echo off\r\ncd /d \"%~dp0\"\r\nset FB=fastboot\r\nif exist platform-tools\\fastboot.exe set FB=platform-tools\\fastboot.exe\r\n")
-        bat.append("echo Super flasher - telefon w trybie BOOTLOADER (fastboot), nie fastbootd\r\n%FB% devices\r\npause\r\n")
+        bat.append("echo Super flasher - telefon w trybie BOOTLOADER (fastboot), nie fastbootd\r\n%FB% devices || goto err\r\npause\r\n")
         bat.append(pcSuperCheckBat(superSize))
-        bat.append("%FB% snapshot-update cancel\r\n")
+        bat.append(PC_OTA_BAT)
         for ((g, n) in imgs) bat.append("%FB% ${vf(n)}flash --slot=all ${n.removeSuffix(".img")} \"$g\\$n\" || goto err\r\n")
-        bat.append("echo Ostatni etap w fastbootd / last stage in fastbootd\r\n%FB% reboot fastboot\r\n%FB% snapshot-update cancel\r\n")
-        bat.append("%FB% flash super \"SUPER\\super.img\" || goto err\r\n%FB% --set-active=a\r\n")
-        bat.append("set /p W=Wyczyscic dane / wipe data? (t/n): \r\nif /i \"%W%\"==\"t\" %FB% -w\r\nif /i \"%W%\"==\"y\" %FB% -w\r\n")
-        bat.append("%FB% reboot\r\necho OK\r\npause\r\nexit /b 0\r\n:err\r\necho BLAD / ERROR\r\npause\r\nexit /b 1\r\n")
+        bat.append("echo Ostatni etap w fastbootd / last stage in fastbootd\r\n%FB% reboot fastboot || goto err\r\n").append(PC_OTA_BAT)
+        bat.append("%FB% flash super \"SUPER\\super.img\" || goto err\r\n")
+        bat.append("set \"W=\"\r\nset /p W=Wyczyscic dane / wipe data? (t/n): \r\nif /i \"%W%\"==\"t\" (%FB% -w || goto err)\r\nif /i \"%W%\"==\"y\" (%FB% -w || goto err)\r\n")
+        bat.append("%FB% --set-active=a || goto err\r\n%FB% reboot || goto err\r\necho OK\r\npause\r\nexit /b 0\r\n:err\r\necho BLAD / ERROR - check partitions and active slot\r\npause\r\nexit /b 1\r\n")
         bat.append(PC_BADSIZE_BAT)
         File(folder, "flash_all.bat").writeText(bat.toString())
         val sh = StringBuilder("#!/bin/sh\nset -e\ncd \"$(dirname \"$0\")\"\nFB=fastboot\n[ -x platform-tools/fastboot ] && FB=platform-tools/fastboot\n")
         sh.append("echo 'Super flasher - telefon w trybie BOOTLOADER (fastboot), nie fastbootd'\n\$FB devices\n")
         sh.append(pcSuperCheckSh(superSize))
-        sh.append("\$FB snapshot-update cancel || true\n")
+        sh.append(PC_OTA_SH)
         for ((g, n) in imgs) sh.append("\$FB ${vf(n)}flash --slot=all ${n.removeSuffix(".img")} \"$g/$n\"\n")
-        sh.append("echo 'Ostatni etap w fastbootd / last stage in fastbootd'\n\$FB reboot fastboot\n\$FB snapshot-update cancel || true\n")
-        sh.append("\$FB flash super SUPER/super.img\n\$FB --set-active=a\nprintf 'Wipe data? (y/n): '; read W\n[ \"\$W\" = y ] || [ \"\$W\" = t ] && \$FB -w\n\$FB reboot\necho OK\n")
+        sh.append("echo 'Ostatni etap w fastbootd / last stage in fastbootd'\n\$FB reboot fastboot\n").append(PC_OTA_SH)
+        sh.append("\$FB flash super SUPER/super.img\nprintf 'Wipe data? (y/n): '; read W\ncase \"\$W\" in y|Y|t|T) \$FB -w ;; esac\n\$FB --set-active=a\n\$FB reboot\necho OK\n")
         File(folder, "flash_all.sh").apply { writeText(sh.toString()); setExecutable(true) }
     }
 }

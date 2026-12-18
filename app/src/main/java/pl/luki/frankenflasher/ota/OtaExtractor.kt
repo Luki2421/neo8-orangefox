@@ -1,6 +1,7 @@
 package pl.luki.frankenflasher.ota
 
 import pl.luki.frankenflasher.tr
+import pl.luki.frankenflasher.firmware.FirmwareFolder
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -127,7 +128,11 @@ class OtaExtractor(
             return cr.openFileDescriptor(d, "rw") ?: throw java.io.IOException(tr("Zapis $name niemozliwy", "Cannot write $name", "Не удаётся записать $name"))
         }
         override fun input(name: String) = cr.openInputStream(files.getValue(name)) ?: throw java.io.IOException("odczyt $name")
-        override fun write(name: String, b: ByteArray) { create(name).use { FileOutputStream(it.fileDescriptor).write(b) } }
+        override fun write(name: String, b: ByteArray) {
+            val file = files[name]
+            if (file == null) create(name).use { FileOutputStream(it.fileDescriptor).write(b) }
+            else (cr.openOutputStream(file, "wt") ?: throw java.io.IOException("Cannot replace $name")).use { it.write(b) }
+        }
     }
 
     private class FileOut(val dir: java.io.File) : Out {
@@ -190,6 +195,9 @@ class OtaExtractor(
                 if (o.type !in setOf(OpType.REPLACE, OpType.REPLACE_BZ, OpType.REPLACE_XZ, OpType.ZSTD, OpType.ZERO, OpType.DISCARD))
                     throw IllegalArgumentException(tr("${p.name}: operacja typu ${o.type} - to OTA przyrostowe, potrzebne pelne OTA", "${p.name}: operation type ${o.type} - incremental OTA, a full OTA is required", "${p.name}: тип операции ${o.type} - инкрементальная OTA, нужна полная OTA"))
             }
+            // Leave an explicit block on incomplete folders, even after process death or a checksum error.
+            outDir.write(FirmwareFolder.MANIFEST, "PARTIAL
+".toByteArray())
             val groupDirs = HashMap<String, Out>()
             for (g in parts.map { Classifier.folder(it.name, info.dynamic) }.distinct()) groupDirs[g] = outDir.sub(g)
 
@@ -235,11 +243,17 @@ class OtaExtractor(
                 val txt = info.groups.joinToString("\n") { g -> "${g.name} ${g.size} ${g.partitions.joinToString(",")}" } + "\n"
                 outDir.write("super_groups.txt", txt.toByteArray())
             } catch (_: Exception) {}
-            if (full) try { outDir.write("extract_ok.txt", "$inputName\n".toByteArray()) } catch (_: Exception) {}
-            if (full) log(tr("Rozpakowano do: $outName - wszystkie sumy SHA-256 zgodne", "Extracted to: $outName - all SHA-256 checksums match", "Распаковано в: $outName - все контрольные суммы SHA-256 совпадают"))
-            else log(tr("Pobrano wybrane partycje (${parts.size} z ${info.parts.size}) do: $outName - ich sumy SHA-256 zgodne. To nie pelny firmware (bez super_def.json, super_groups.txt i extract_ok.txt) - nie nadaje sie na baze miksu ani do budowy super",
-                "Downloaded selected partitions (${parts.size} of ${info.parts.size}) to: $outName - their SHA-256 checksums match. Not a full firmware (no super_def.json, super_groups.txt or extract_ok.txt) - not usable as a mix base or for building super",
-                "Скачаны выбранные разделы (${parts.size} из ${info.parts.size}) в: $outName - их контрольные суммы SHA-256 совпадают. Это не полная прошивка (без super_def.json, super_groups.txt и extract_ok.txt) - не подходит как база сборки или для создания super"))
+            val manifest = info.parts.joinToString("\n") { p ->
+                val digest = p.hash?.joinToString("") { b -> "%02x".format(b) } ?: "-"
+                "${p.name} $digest"
+            }
+            outDir.write(FirmwareFolder.MANIFEST, ("$manifest\n" + if (full) "COMPLETE\n" else "PARTIAL\n").toByteArray())
+            if (full) outDir.write("extract_ok.txt", "$inputName\n".toByteArray())
+            val noHash = parts.filter { it.hash == null }.map { it.name }
+            log(tr("Rozpakowano ${parts.size}/${info.parts.size} do $outName. SHA-256 zgodne: ${parts.size - noHash.size}. Niesprawdzone: ${noHash.size}",
+                "Extracted ${parts.size}/${info.parts.size} to $outName. SHA-256 verified: ${parts.size - noHash.size}. Unverified: ${noHash.size}"))
+            if (noHash.isNotEmpty()) log(noHash.joinToString())
+            if (!full) log(tr("To nie jest pełny firmware.", "This firmware is incomplete."))
         }
     }
 

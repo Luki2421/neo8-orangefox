@@ -1,170 +1,231 @@
 package pl.luki.frankenflasher.firmware
 
-import pl.luki.frankenflasher.fastboot.ImageSource
+import pl.luki.frankenflasher.fastboot.Fastboot
+import pl.luki.frankenflasher.fastboot.FastbootException
+import pl.luki.frankenflasher.fastboot.RemoteFailure
 import pl.luki.frankenflasher.fastboot.Sparse
 import pl.luki.frankenflasher.tr
 
-/**
- * Plan flashu - jedno zrodlo prawdy: okno potwierdzenia pokazuje dokladnie to, co potem wykonuje
- * [FirmwareFlasher.run] (tryb, sloty, co zostanie USUNIETE, AVB, dane, restart). Flasher liczy plan jeszcze raz
- * z telefonu i przerywa, gdy cos sie zmienilo od potwierdzenia (inny slot, inny tryb).
- */
+/** All choices, targets and removals are resolved before showing the dialog. */
 class FlashPlan private constructor(
-    val superImage: Boolean,
-    /** Telefon A/B (ma sloty). */
-    val hasSlots: Boolean,
-    /** Aktywny slot "a"/"b"; null - telefon bez slotow albo slotu nie da sie odczytac. */
-    val current: String?,
-    val switching: Boolean,
-    /** Slot docelowy partycji logicznych (i fizycznych, gdy nie oba). */
+    private val source: FirmwareFolder,
+    private val options: FlashOptions,
+    private val device: Device,
     val slot: String,
-    val physBoth: Boolean,
-    val counts: Map<String, Int>,
-    val logicalNeed: Long,
-    val superSize: Long,
-    /** Zajetosc super przez partycje logiczne starego slotu; -1 = nieznana (bootloader ich nie widzi). */
-    val oldSlotUse: Long,
-    /** Liczba partycji logicznych starego slotu (zapas na wyrownanie). */
-    val oldSlotParts: Int,
-    val superEmptyWipe: Boolean,
-    val vbmetaOff: Boolean,
-    private val opt: FlashOptions,
+    val fitsBeside: Boolean,
+    val physical: List<Write>,
+    val logical: List<Write>,
+    val superFile: DocImage?,
+    val emptyFile: DocImage?,
+    val delete: List<String>,
+    val cancelSnapshot: Boolean,
+    val blocker: String?,
 ) {
-    /** Powod, dla ktorego flash jest zablokowany (null = mozna). */
-    val blocker: String? = if (hasSlots && current == null) tr(
-        "Nie moge odczytac aktywnego slotu (current-slot) z telefonu A/B - nie zgaduje slotu. Polacz ponownie i sprawdz Info.",
-        "Cannot read the active slot (current-slot) from an A/B phone - not guessing the slot. Reconnect and check Info.",
-        "Не удаётся прочитать активный слот (current-slot) телефона A/B - слот не угадываю. Переподключите и проверьте Info.") else null
+    data class Write(val file: DocImage, val target: String, val size: Long, val capacity: Long = 0)
+    private data class Device(
+        val product: String, val serial: String, val current: String?, val ab: Boolean,
+        val superSize: Long, val logicalSizes: Map<String, Long>, val snapshot: String,
+    )
+    val current get() = device.current
+    val hasSlots get() = device.ab
+    val wipeData get() = options.wipeData
+    val rebootAtEnd get() = options.rebootAtEnd
+    val disableVbmeta get() = options.disableVbmeta
+    val images get() = (physical.map { it.file } + logical.map { it.file } + listOfNotNull(superFile, emptyFile)).distinct()
 
-    /** Nowy system miesci sie w super obok starego slotu (zapas: RESERVE + 1 MB wyrownania na kazda partycje). */
-    val fitsBeside: Boolean get() = !superImage && switching && superSize > 0 && oldSlotUse >= 0 &&
-        logicalNeed + oldSlotUse + RESERVE + MB * ((counts["SYSTEM"] ?: 0) + oldSlotParts) <= superSize
-    /** Stary system usuwany na starcie - tylko gdy nowy sie obok NIE miesci (albo nie wiadomo); bez powrotu, jesli flash sie nie uda. */
-    val deleteOldNow get() = !superImage && switching && opt.freeOldSlotFirst && !fitsBeside
-    /** Stary slot zostaje i jest aktywny do konca zapisu; usuwany tylko, gdy telefon zglosi brak miejsca. */
-    val deleteOldIfNoSpace get() = !superImage && switching && !deleteOldNow
-    /** Bez przelaczania: partycje logiczne drugiego slotu usuwane (opcja). */
-    val deleteOtherSlot get() = !superImage && !switching && hasSlots && opt.deleteOtherSlot && !superEmptyWipe
+    fun sameAs(other: FlashPlan) =
+        source === other.source && options == other.options && device == other.device &&
+        slot == other.slot && physical == other.physical && logical == other.logical &&
+        superFile === other.superFile && emptyFile === other.emptyFile && delete == other.delete &&
+        cancelSnapshot == other.cancelSnapshot && blocker == other.blocker
 
-    fun sameAs(o: FlashPlan) = superImage == o.superImage && hasSlots == o.hasSlots && current == o.current && slot == o.slot
+    fun requireConnection(fb: Fastboot, userspace: Boolean) {
+        val mode = if (userspace) "yes" else "no"
+        if (fb.getVar("serialno").trim() != device.serial || fb.getVar("product").trim() != device.product ||
+            fb.getVar("is-userspace").trim() != mode ||
+            (hasSlots && normalize(fb.getVar("current-slot")) != current))
+            throw DeviceHungException(tr("Zmieniono telefon, slot lub tryb. Przerwano.", "Device, slot or mode changed. Stopped."))
+    }
 
-    private fun mb(b: Long) = "%,d MB".format(b shr 20).replace(',', ' ')
-    private fun up(s: String?) = s?.uppercase() ?: "-"
-
-    fun describe(): String = buildString {
-        val other = if (current == "a") "b" else "a"
-        append(tr("PLAN:", "PLAN:", "ПЛАН:"))
+    fun describe() = buildString {
+        appendLine("${device.product} • …${device.serial.takeLast(4)} • fastbootd")
         if (blocker != null) {
-            append("\n• ").append(tr("Telefon A/B, aktywny slot: nieznany", "A/B phone, active slot: unknown", "Телефон A/B, активный слот: неизвестен"))
-            append("\n\n").append(blocker)
+            append(blocker)
             return@buildString
         }
-        append("\n• ").append(if (!hasSlots) tr("Telefon bez slotow A/B", "Phone without A/B slots", "Телефон без слотов A/B")
-            else tr("Telefon A/B, aktywny slot: ${up(current)}", "A/B phone, active slot: ${up(current)}", "Телефон A/B, активный слот: ${up(current)}"))
-        val phys = listOf("CRITICAL", "EXTRA", "MODEM", "BOOTLOADER").filter { (counts[it] ?: 0) > 0 && (it == "BOOTLOADER" || when (it) {
-            "CRITICAL" -> opt.flashCritical; "EXTRA" -> opt.flashExtra; else -> opt.flashModem }) }.joinToString { "$it ${counts[it]}" }
-        val physTo = if (!hasSlots) "" else if (physBoth) tr(" -> OBA sloty (A i B)", " -> BOTH slots (A and B)", " -> ОБА слота (A и B)") else " -> slot ${up(slot)}"
-        if (superImage) {
-            append("\n• ").append(tr("Tryb: super flasher (SUPER/super.img)", "Mode: super flasher (SUPER/super.img)", "Режим: super flasher (SUPER/super.img)"))
-            if (phys.isNotEmpty()) append("\n• ").append(tr("Fizyczne ($phys)$physTo", "Physical ($phys)$physTo", "Физические ($phys)$physTo"))
-            append("\n• ").append(tr("super.img NADPISUJE CALY super - partycje logiczne OBU slotow (obecny system znika)",
-                "super.img OVERWRITES THE WHOLE super - logical partitions of BOTH slots (the current system is gone)",
-                "super.img ПЕРЕЗАПИСЫВАЕТ ВЕСЬ super - логические разделы ОБОИХ слотов (текущая система исчезнет)"))
-            if (hasSlots) append("\n• ").append(tr("Aktywny slot po flashu: A", "Active slot after flash: A", "Активный слот после прошивки: A"))
-        } else {
-            if (switching) append("\n• ").append(tr("Tryb: przelaczenie slotu ${up(current)} -> ${up(slot)}", "Mode: slot switch ${up(current)} -> ${up(slot)}", "Режим: переключение слота ${up(current)} -> ${up(slot)}"))
-            else if (hasSlots) append("\n• ").append(tr("Tryb: bez przelaczania, logiczne na slot ${up(slot)}", "Mode: no switch, logical to slot ${up(slot)}", "Режим: без переключения, логические в слот ${up(slot)}"))
-            if (phys.isNotEmpty()) append("\n• ").append(tr("Fizyczne ($phys)$physTo", "Physical ($phys)$physTo", "Физические ($phys)$physTo"))
-            val n = counts["SYSTEM"] ?: 0
-            if (n > 0) {
-                append("\n• ").append(tr("Logiczne (SYSTEM $n, ${mb(logicalNeed)})", "Logical (SYSTEM $n, ${mb(logicalNeed)})", "Логические (SYSTEM $n, ${mb(logicalNeed)})"))
-                if (hasSlots) append(" -> slot ${up(slot)}")
-                if (superSize > 0) append(tr("; super ${mb(superSize)}", "; super ${mb(superSize)}", "; super ${mb(superSize)}"))
-                if (superSize > 0 && logicalNeed > superSize - RESERVE) append("\n• ").append(tr("NIE ZMIESCI SIE w super - flash przerwie sie przed zapisem",
-                    "WILL NOT FIT in super - the flash stops before writing", "НЕ ПОМЕСТИТСЯ в super - прошивка остановится до записи"))
-            }
-            if (superEmptyWipe) append("\n• ").append(tr("super_empty.img: CALY uklad super wyczyszczony - partycje logiczne OBU slotow USUNIETE",
-                "super_empty.img: the WHOLE super layout wiped - logical partitions of BOTH slots DELETED",
-                "super_empty.img: ВСЯ разметка super стёрта - логические разделы ОБОИХ слотов УДАЛЕНЫ"))
-            if (deleteOldNow) {
-                append("\n• ").append(tr("USUWANE NA STARCIE: partycje logiczne slotu ${up(current)} (obecny system${if (oldSlotUse > 0) ", ${mb(oldSlotUse)}" else ""}) - jesli flash sie nie uda, nie ma do czego wrocic",
-                    "DELETED AT START: logical partitions of slot ${up(current)} (the current system${if (oldSlotUse > 0) ", ${mb(oldSlotUse)}" else ""}) - if the flash fails there is nothing to go back to",
-                    "УДАЛЯЮТСЯ В НАЧАЛЕ: логические разделы слота ${up(current)} (текущая система${if (oldSlotUse > 0) ", ${mb(oldSlotUse)}" else ""}) - если прошивка не удастся, возвращаться некуда"))
-                if (oldSlotUse < 0 || superSize <= 0) append(tr(". Zajetosc super widac dopiero w fastbootd - jesli nowy system zmiesci sie obok, stary ZOSTANIE",
-                    ". Super usage is visible only in fastbootd - if the new system fits beside it, the old one STAYS",
-                    ". Занятость super видна только в fastbootd - если новая система поместится рядом, старая ОСТАНЕТСЯ"))
-                else append(" (${mb(logicalNeed)} + ${mb(oldSlotUse)} > super ${mb(superSize)})")
-            }
-            if (deleteOldIfNoSpace) {
-                append("\n• ").append(when {
-                    fitsBeside -> tr("Slot ${up(current)} (obecny system) ZOSTAJE - nowy miesci sie obok; przelaczenie slotu dopiero po udanym zapisie, przy bledzie telefon uruchomi stary system",
-                        "Slot ${up(current)} (current system) STAYS - the new one fits beside it; the slot is switched only after a successful write, on an error the phone boots the old system",
-                        "Слот ${up(current)} (текущая система) ОСТАЁТСЯ - новая помещается рядом; слот переключается только после успешной записи, при ошибке телефон загрузит старую систему")
-                    oldSlotUse >= 0 && superSize > 0 -> tr("Slot ${up(current)} (obecny system, ${mb(oldSlotUse)}) ZOSTANIE USUNIETY - nowy sie obok nie zmiesci",
-                        "Slot ${up(current)} (current system, ${mb(oldSlotUse)}) WILL BE DELETED - the new one does not fit beside it",
-                        "Слот ${up(current)} (текущая система, ${mb(oldSlotUse)}) БУДЕТ УДАЛЁН - новая рядом не поместится")
-                    else -> tr("Slot ${up(current)} (obecny system) zostaje, chyba ze zabraknie miejsca w super - wtedy zostanie USUNIETY",
-                        "Slot ${up(current)} (current system) stays unless super runs out of space - then it is DELETED",
-                        "Слот ${up(current)} (текущая система) остаётся, если хватит места в super - иначе будет УДАЛЁН")
-                })
-            }
-            if (deleteOtherSlot) append("\n• ").append(tr("USUWANE: partycje logiczne slotu ${up(other)}", "DELETED: logical partitions of slot ${up(other)}", "УДАЛЯЮТСЯ: логические разделы слота ${up(other)}"))
-            if (!switching && hasSlots && physBoth && slot == "a" && current == "b") append("\n• ").append(tr("Aktywny slot po flashu: A", "Active slot after flash: A", "Активный слот после прошивки: A"))
+        if (cancelSnapshot) {
+            appendLine(tr("Wykryto aktualizację OTA. Ten krok wyłącznie anuluje OTA. Następnie ponownie otwórz plan.",
+                "Pending OTA. This step only cancels it. Reopen the plan before flashing."))
+            return@buildString
         }
-        if (vbmetaOff) append("\n• ").append(tr("vbmeta: weryfikacja AVB wylaczona (flagi 3) - potrzebne dla miksow Franken", "vbmeta: AVB verification disabled (flags 3) - needed for Franken mixes", "vbmeta: проверка AVB отключена (флаги 3) - нужно для миксов Franken"))
-        append("\n• ").append(if (opt.wipeData) tr("DANE: WSZYSTKIE DANE na telefonie (zdjecia, aplikacje, konta) zostana USUNIETE", "DATA: ALL DATA on the phone (photos, apps, accounts) will be ERASED", "ДАННЫЕ: ВСЕ ДАННЫЕ на телефоне (фото, приложения, аккаунты) будут СТЁРТЫ")
-            else tr("Dane uzytkownika: zostaja", "User data: kept", "Данные пользователя: сохраняются"))
-        append("\n• ").append(if (opt.rebootAtEnd) tr("Na koniec restart do systemu - tylko gdy WSZYSTKO sie wgra; przy bledzie telefon zostaje w fastboot",
-            "Reboot to system at the end - only if EVERYTHING is flashed; on an error the phone stays in fastboot",
-            "В конце перезагрузка в систему - только если прошито ВСЁ; при ошибке телефон остаётся в fastboot")
-            else tr("Bez restartu na koniec", "No reboot at the end", "Без перезагрузки в конце"))
+        if (hasSlots) appendLine(tr("Slot aktywny: $current → docelowy: $slot", "Active slot: $current → target: $slot"))
+        if (superFile != null || emptyFile != null) appendLine(tr(
+            "Nadpisanie układu super. Obecny system zostanie usunięty.",
+            "Replace the super layout. The current OS will be deleted.",
+            "Замена разметки super. Текущая система будет удалена."))
+        if (delete.isNotEmpty()) appendLine(tr("USUWANE: ", "DELETE: ", "УДАЛЕНИЕ: ") + delete.joinToString())
+        if (hasSlots && delete.any { it.endsWith("_$current") })
+            appendLine(tr("Usunięcie obejmuje aktywny slot. Powrót może być niemożliwy.",
+                "Includes the active slot. Rollback may be impossible."))
+        if (fitsBeside) appendLine(tr("Zachowaj partycje logiczne slotu $current. Przy braku miejsca przerwij.",
+            "Keep logical partitions on $current. Stop if space runs out."))
+        if (disableVbmeta && physical.any { it.file.base.startsWith("vbmeta") })
+            appendLine(tr("Wyłączenie weryfikacji AVB", "Disable AVB verification", "Отключить проверку AVB"))
+        appendLine(if (wipeData) tr("KASOWANIE WSZYSTKICH DANYCH (metadata + userdata)", "ERASE ALL DATA (metadata + userdata)", "УДАЛИТЬ ВСЕ ДАННЫЕ (metadata + userdata)")
+            else tr("Dane użytkownika: bez czyszczenia", "User data: no wipe", "Данные пользователя: без очистки"))
+        appendLine(if (rebootAtEnd) tr("Restart po sukcesie", "Reboot after success", "Перезагрузка после успеха")
+            else tr("Bez restartu", "No reboot", "Без перезагрузки"))
+        appendLine(tr("Źródła z sumą SHA-256: ", "Sources with SHA-256: ") + "${images.count { it.base in source.hashes }}/${images.size}")
+        appendLine(tr("Zapis:", "Write:", "Запись:"))
+        physical.forEach { appendLine("${it.file.name} → ${it.target}") }
+        superFile?.let { appendLine("${it.name} → super") }
+        emptyFile?.let { appendLine("${it.name} → super (wipe)") }
+        logical.forEach { appendLine("${it.file.name} → ${it.target}") }
     }
 
     companion object {
-        /** Zapas w super na metadane i wyrownanie. */
         const val RESERVE = 8L shl 20
-        private const val MB = 1L shl 20
+        private val slotSuffix = Regex("_[ab]$")
+        private val validName = Regex("[A-Za-z0-9_][A-Za-z0-9_.-]*")
+        private fun normalize(value: String?) = value?.trim()?.removePrefix("_")?.lowercase()?.takeIf { it == "a" || it == "b" }
+        private fun validId(value: String) = value.isNotBlank() && value.lowercase() !in setOf("unknown", "none", "null", "-") && value.any { it != '0' }
 
-        /** Linie "getvar all" ("partition-size:boot_a: 0x6000000") -> mapa. */
-        fun vars(lines: List<String>): Map<String, String> = lines.mapNotNull { l ->
-            val i = l.lastIndexOf(':')
-            if (i <= 0) null else l.substring(0, i).trim() to l.substring(i + 1).trim()
+        fun vars(lines: List<String>) = lines.mapNotNull { line ->
+            val i = line.lastIndexOf(':')
+            if (i <= 0) null else line.substring(0, i).trim() to line.substring(i + 1).trim()
         }.toMap()
+        fun hex(v: String?) = v?.trim()?.let { if (it.startsWith("0x", true)) it.drop(2).toLongOrNull(16) else it.toLongOrNull() } ?: 0L
 
-        fun hex(v: String?): Long = v?.trim()?.let { t -> if (t.startsWith("0x", true)) t.substring(2).toLongOrNull(16) else t.toLongOrNull() } ?: 0L
+        private fun selected(fw: FirmwareFolder, opt: FlashOptions) = buildList {
+            if (opt.flashCritical) addAll(fw["CRITICAL"])
+            if (opt.flashExtra) addAll(fw["EXTRA"])
+            if (opt.flashModem) addAll(fw["MODEM"])
+            addAll(fw["BOOTLOADER"].sortedBy { it.base.startsWith("vbmeta") })
+        }
 
-        /** Rozmiar po rozwinieciu (sparse -> calkowity rozmiar obrazu). */
-        fun imageSize(src: ImageSource): Long = try {
-            src.open().use { i ->
-                val h = ByteArray(28); var n = 0
-                while (n < 28) { val r = i.read(h, n, 28 - n); if (r < 0) break; n += r }
-                val bb = java.nio.ByteBuffer.wrap(h).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                if (n == 28 && bb.getInt(0) == Sparse.MAGIC) (bb.getInt(16).toLong() and 0xFFFFFFFFL) * bb.getInt(12) else src.size
+        /** Both the dialog and executor use the same read-only inventory. */
+        fun read(fb: Fastboot, fw: FirmwareFolder, opt: FlashOptions): FlashPlan {
+            val v = vars(fb.getVarAll()).toMutableMap()
+            fun query(k: String) {
+                if (v[k].isNullOrBlank()) try { v[k] = fb.getVar(k).trim() } catch (_: RemoteFailure) { /* unavailable */ }
             }
-        } catch (_: Exception) { src.size }
+            listOf("serialno", "product", "current-slot", "has-slot:boot", "slot-count", "is-userspace",
+                "partition-size:super", "snapshot-update-status").forEach(::query)
+            val ab = normalize(v["current-slot"]) != null
+            for (file in selected(fw, opt)) {
+                val b = file.base
+                if (!validName.matches(b)) throw FastbootException("Invalid partition: $b")
+                if (ab && !slotSuffix.containsMatchIn(b)) query("has-slot:$b")
+                if (ab && v["has-slot:$b"] == "yes") {
+                    query("partition-size:${b}_a")
+                    query("partition-size:${b}_b")
+                } else query("partition-size:$b")
+            }
+            v.filter { it.key.startsWith("is-logical:") && it.value == "yes" }.keys.forEach {
+                query("partition-size:" + it.substringAfter(':'))
+            }
+            return make(fw, opt, v)
+        }
 
         fun make(fw: FirmwareFolder, opt: FlashOptions, v: Map<String, String>): FlashPlan {
-            val cur = v["current-slot"]?.trim()?.removePrefix("_")?.lowercase()?.takeIf { it == "a" || it == "b" }
-            val hasSlots = cur != null || v["has-slot:boot"]?.trim() == "yes" || (v["slot-count"]?.trim()?.toIntOrNull() ?: 0) >= 2
-            val superImage = opt.useSuperImage && fw["SUPER"].any { it.name.equals("super.img", true) }
-            val switching = !superImage && hasSlots && opt.switchSlot && cur != null
+            val o = opt.copy()
+            val cur = normalize(v["current-slot"])
+            val ab = cur != null || v["has-slot:boot"] == "yes" || (v["slot-count"]?.toIntOrNull() ?: 0) >= 2
+            val superFile = fw["SUPER"].firstOrNull { o.useSuperImage && it.name.equals("super.img", true) }
+            val switching = superFile == null && ab && o.switchSlot && cur != null
             val slot = when {
-                superImage -> "a"
+                superFile != null -> "a"
                 switching -> if (cur == "a") "b" else "a"
-                hasSlots && opt.bothSlots -> "a"
+                ab && o.bothSlots -> "a"
                 else -> cur ?: "a"
             }
-            val physBoth = hasSlots && opt.bothSlots && !switching
-            val counts = listOf("CRITICAL", "EXTRA", "MODEM", "BOOTLOADER", "SYSTEM").associateWith { fw[it].size }
-            val need = if (superImage) 0L else fw["SYSTEM"].sumOf { imageSize(it) }
-            val superSize = hex(v["partition-size:super"])
-            val logical = v.filter { (k, x) -> k.startsWith("is-logical:") && x == "yes" }.keys.map { it.removePrefix("is-logical:") }
-            val oldUse = if (cur == null || logical.isEmpty()) -1L
-                else logical.filter { it.endsWith("_$cur") }.sumOf { hex(v["partition-size:$it"]) }
-            val oldParts = if (cur == null) 0 else logical.count { it.endsWith("_$cur") }
-            val superEmpty = !superImage && !switching && opt.useSuperEmpty && fw["SUPER"].any { it.name.equals("super_empty.img", true) }
-            val vbmetaOff = opt.disableVbmeta && fw["BOOTLOADER"].any { it.base.startsWith("vbmeta") }
-            return FlashPlan(superImage, hasSlots, cur, switching, slot, physBoth, counts, need, superSize, oldUse, oldParts, superEmpty, vbmetaOff, opt)
+            val other = if (slot == "a") "b" else "a"
+            val both = ab && o.bothSlots && !switching
+            val empty = fw["SUPER"].firstOrNull { superFile == null && !switching && o.useSuperEmpty && it.name.equals("super_empty.img", true) }
+            val live = v.filter { it.key.startsWith("is-logical:") && it.value == "yes" }.keys
+                .map { it.substringAfter(':') }.filterNot { it.endsWith("-cow") }
+                .associateWith { v["partition-size:$it"]?.let { n ->
+                    if (n.startsWith("0x", true)) n.drop(2).toLongOrNull(16) else n.toLongOrNull()
+                } ?: -1L }
+            val d = Device(v["product"].orEmpty().trim(), v["serialno"].orEmpty().trim(), cur, ab,
+                hex(v["partition-size:super"]), live, v["snapshot-update-status"].orEmpty().lowercase())
+            val physical = mutableListOf<Write>()
+            val logical = mutableListOf<Write>()
+            var problem: String? = null
+            fun reject(reason: String) { if (problem == null) problem = reason }
+            if (fw.missing.isNotEmpty()) reject(tr("Niepełny pakiet: ", "Incomplete package: ") + fw.missing.joinToString())
+            if (!validId(d.product) || !validId(d.serial)) reject(tr("Nie można rozpoznać telefonu.", "Cannot identify device."))
+            if (v["is-userspace"] != "yes") reject(tr("Wymagany fastbootd", "fastbootd required"))
+            if (ab && cur == null || !ab && v["has-slot:boot"] != "no" && v["slot-count"] != "0")
+                reject(tr("Nieznany układ slotów lub aktywny slot.", "Unknown slot layout or active slot."))
+            if (d.superSize <= 0L) reject(tr("Nieznany rozmiar super.", "Unknown super size."))
+            if (ab && d.snapshot !in setOf("none", "merging", "snapshotted"))
+                reject(tr("Nieznany stan aktualizacji OTA.", "Unknown snapshot update status."))
+            if (fw["SUPER"].groupBy { it.name.lowercase() }.any { it.value.size > 1 }) reject("Duplicate SUPER image")
+            val targets = mutableSetOf<String>()
+            fun checkName(b: String) {
+                val plain = b.replace(slotSuffix, "")
+                if (!validName.matches(b) || plain.lowercase() in setOf("userdata", "metadata", "super", "super_empty"))
+                    reject("Invalid firmware target: $b")
+                if (slotSuffix.containsMatchIn(b) && (!ab || !b.endsWith("_$slot")))
+                    reject(tr("Sufiks nie pasuje do slotu: $b", "Conflicting slot suffix: $b"))
+            }
+            for (img in selected(fw, o)) {
+                val b = img.base
+                checkName(b)
+                val names = when {
+                    !ab || slotSuffix.containsMatchIn(b) || v["has-slot:$b"] == "no" -> listOf(b)
+                    v["has-slot:$b"] == "yes" -> if (both) listOf("${b}_a", "${b}_b") else listOf("${b}_$slot")
+                    else -> { reject("Unknown has-slot:$b"); emptyList() }
+                }
+                val bytes = Sparse.imageSize(img)
+                for (name in names) {
+                    if (!targets.add(name) || name in live) reject("Ambiguous target: $name")
+                    val capacity = hex(v["partition-size:$name"])
+                    if (capacity <= 0 || bytes > capacity) reject("$name: $bytes B / $capacity B")
+                    physical += Write(img, name, bytes, capacity)
+                }
+            }
+            if (superFile != null) {
+                val bytes = Sparse.imageSize(superFile)
+                if (bytes != d.superSize) reject("super.img: $bytes B ≠ ${d.superSize} B")
+            } else {
+                for (img in fw["SYSTEM"]) {
+                    val b = img.base
+                    checkName(b)
+                    val target = if (!ab || slotSuffix.containsMatchIn(b)) b else "${b}_$slot"
+                    if (!targets.add(target)) reject("Duplicate target: $target")
+                    logical += Write(img, target, Sparse.imageSize(img))
+                }
+                val baseNames = logical.map { it.target.replace(slotSuffix, "") }.toSet()
+                if ("system" !in baseNames) reject(tr("Brak system.img lub super.img. Użyj trybu pojedynczego obrazu.",
+                    "Missing system.img or super.img. Use single-image mode."))
+                val required = live.filter { (name, size) -> size != 0L && (!ab || name.endsWith("_$cur")) }
+                    .keys.map { it.replace(slotSuffix, "") }.filter { it in setOf("system", "system_ext", "vendor", "product", "odm", "vendor_dlkm", "odm_dlkm", "system_dlkm") }
+                if (!baseNames.containsAll(required)) reject("Missing SYSTEM: ${(required - baseNames).joinToString()}")
+            }
+            if (superFile == null && live.values.any { it < 0L })
+                reject(tr("Nieznany rozmiar partycji logicznej.", "Unknown logical partition size."))
+            val old = live.filterKeys { it.endsWith("_$cur") }
+            val known = old.isNotEmpty() && old.values.all { it >= 0L }
+            fun sum(sizes: Collection<Long>) = sizes.fold(0L) { total, n -> Math.addExact(total, n) }
+            val need = sum(logical.map { it.size })
+            if (superFile == null && need > d.superSize - RESERVE) reject("SYSTEM: $need B / super: ${d.superSize} B")
+            val room = d.superSize - RESERVE - (logical.size + old.size) * (1L shl 20)
+            val fits = switching && known && need <= room - sum(old.values)
+            val clearOld = switching && known && !fits && o.freeOldSlotFirst
+            if (switching && !known) reject(tr("Brak pełnego odczytu starego slotu.", "Cannot measure the current slot."))
+            if (switching && known && !fits && !clearOld) reject(tr(
+                "Za mało miejsca na oba systemy. Sprawdź opcję usunięcia starego slotu.",
+                "Not enough space for both systems. Review the old slot removal option."))
+            val clearOther = !switching && ab && o.deleteOtherSlot
+            val delete = if (superFile != null || empty != null) emptyList() else live.keys.filter { name ->
+                logical.any { it.target == name } ||
+                    ((clearOld || clearOther) && name.endsWith("_$other"))
+            }.sorted()
+            if (delete.any { !validName.matches(it) }) reject("Invalid logical partition name")
+            return FlashPlan(fw, o, d, slot, fits, physical.toList(), logical.toList(), superFile, empty, delete,
+                d.snapshot == "merging" || d.snapshot == "snapshotted", problem)
         }
     }
 }

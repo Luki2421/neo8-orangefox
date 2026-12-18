@@ -30,6 +30,8 @@ import pl.luki.frankenflasher.fastboot.FastbootException
 import pl.luki.frankenflasher.firmware.FirmwareFlasher
 import pl.luki.frankenflasher.firmware.FirmwareFolder
 import pl.luki.frankenflasher.firmware.FlashOptions
+import pl.luki.frankenflasher.firmware.FlashPlan
+import pl.luki.frankenflasher.fastboot.Sparse
 import pl.luki.frankenflasher.ota.OtaExtractor
 import pl.luki.frankenflasher.fastboot.ImageSource
 import pl.luki.frankenflasher.usb.UsbFastbootTransport
@@ -68,8 +70,8 @@ class MainActivity : Activity() {
 
     private val usb by lazy { getSystemService(Context.USB_SERVICE) as UsbManager }
     private val exec = Executors.newSingleThreadExecutor()
-    private var transport: UsbFastbootTransport? = null
-    private var fb: Fastboot? = null
+    @Volatile private var transport: UsbFastbootTransport? = null
+    @Volatile private var fb: Fastboot? = null
 
     private lateinit var logView: TextView
     private lateinit var scroll: ScrollView
@@ -80,12 +82,16 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var stepView: TextView
     private lateinit var fwSummary: TextView
-    private var firmware: FirmwareFolder? = null
+    @Volatile private var firmware: FirmwareFolder? = null
     private var otaUri: Uri? = null
     private var otaName: String = ""
     private var otaOut: Uri? = null
     private lateinit var otaView: TextView
     private val opt = FlashOptions()
+    private val flashSwitches = mutableListOf<android.view.View>()
+    private fun lockOptions(locked: Boolean) = runOnUiThread {
+        flashSwitches.forEach { it.isEnabled = !locked }
+    }
     @Volatile private var permLatch: CountDownLatch? = null
     @Volatile private var busy = false
     @Volatile private var dlCancel = false
@@ -187,10 +193,19 @@ class MainActivity : Activity() {
         i.usbDevice()?.let { requestOrOpen(it) }
     }
 
+    @Deprecated("Framework back callback")
+    override fun onBackPressed() {
+        if (busy) {
+            log(tr("Poczekaj na zakończenie operacji.", "Wait for the operation to finish."))
+            return
+        }
+        super.onBackPressed()
+    }
+
     override fun onDestroy() {
         unregisterReceiver(receiver)
-        closeDevice()
         exec.shutdownNow()
+        closeDevice()
         super.onDestroy()
     }
 
@@ -396,15 +411,19 @@ class MainActivity : Activity() {
         ui.row(cFw, ui.button(tr("Wybierz folder", "Pick folder", "Выбрать папку"), G, ::pickFirmware))
         val cOpt = ui.card(p3, tr("Opcje", "Options", "Параметры"))
         ui.toggle(cOpt, tr("przelacz na drugi slot i wgraj na niego (jak FFF)", "switch to the other slot and flash it (like FFF)", "переключиться на другой слот и прошить его (как FFF)"), { opt.switchSlot }, { opt.switchSlot = it })
-        ui.toggle(cOpt, tr("od razu usun system starego slotu (szybciej)", "delete old slot system right away (faster)", "сразу удалить систему старого слота (быстрее)"), { opt.freeOldSlotFirst }, { opt.freeOldSlotFirst = it })
+        ui.toggle(cOpt, tr("zezwól na usunięcie starego systemu przy braku miejsca", "allow planned old slot deletion if space is insufficient", "разрешить удаление старой системы при нехватке места"), { opt.freeOldSlotFirst }, { opt.freeOldSlotFirst = it }, danger = true)
         ui.toggle(cOpt, tr("bez przelaczania: oba sloty (fizyczne a+b, logiczne a)", "no switching: both slots (physical a+b, logical a)", "без переключения: оба слота (физические a+b, логические a)"), { opt.bothSlots }, { opt.bothSlots = it })
         ui.toggle(cOpt, tr("vbmeta off (wylacz weryfikacje)", "vbmeta off (disable verification)", "vbmeta выкл. (отключить проверку)"), { opt.disableVbmeta }, { opt.disableVbmeta = it })
         ui.toggle(cOpt, "CRITICAL + EXTRA", { opt.flashCritical }, { opt.flashCritical = it; opt.flashExtra = it })
         ui.toggle(cOpt, "MODEM", { opt.flashModem }, { opt.flashModem = it })
-        ui.toggle(cOpt, tr("super_empty.img (jesli jest)", "super_empty.img (if present)", "super_empty.img (если есть)"), { opt.useSuperEmpty }, { opt.useSuperEmpty = it })
-        ui.toggle(cOpt, tr("usun partycje 2. slotu z super", "delete other-slot partitions from super", "удалить разделы другого слота из super"), { opt.deleteOtherSlot }, { opt.deleteOtherSlot = it })
+        ui.toggle(cOpt, tr("super_empty.img (jesli jest)", "super_empty.img (if present)", "super_empty.img (если есть)"), { opt.useSuperEmpty }, { opt.useSuperEmpty = it }, danger = true)
+        ui.toggle(cOpt, tr("bez przełączania: usuń slot przeciwny do docelowego", "delete other-slot partitions from super", "удалить разделы другого слота из super"), { opt.deleteOtherSlot }, { opt.deleteOtherSlot = it }, danger = true)
         ui.toggle(cOpt, tr("restart do systemu na koniec", "reboot to system at the end", "в конце перезагрузить в систему"), { opt.rebootAtEnd }, { opt.rebootAtEnd = it })
         ui.toggle(cOpt, tr("wyczysc dane (userdata + metadata)", "wipe data (userdata + metadata)", "стереть данные (userdata + metadata)"), { opt.wipeData }, { opt.wipeData = it }, danger = true)
+        ui.row(p3, ui.button(tr("Sprawdź bez zapisu", "Dry run", "Проверить без записи"), G) {
+            firmware?.let { flashFolder(it, "Dry run", dryRun = true) }
+                ?: log(tr("Wybierz folder firmware", "Choose a firmware folder"))
+        })
         ui.row(p3, ui.button(tr("Flashuj firmware", "Flash firmware", "Прошить прошивку"), B, ::flashFirmware))
 
         val cSup = ui.card(p3, "Super flasher")
@@ -419,6 +438,11 @@ class MainActivity : Activity() {
         ui.row(cSup, ui.button(tr("Zbuduj hybrid ZIP (recovery + PC)", "Build hybrid ZIP (recovery + PC)", "Собрать гибридный ZIP (recovery + ПК)"), G) { buildSuperFlasher(true) })
         ui.toggle(cSup, tr("flashuj przez super.img, jesli jest w folderze", "flash via super.img if present in the folder", "прошивать через super.img, если он есть в папке"), { opt.useSuperImage }, { opt.useSuperImage = it })
         ui.toggle(cSup, tr("hybrid ZIP / flash_all: zachowaj obecne recovery (bez recovery.img)", "hybrid ZIP / flash_all: keep current recovery (no recovery.img)", "hybrid ZIP / flash_all: сохранить текущий recovery (без recovery.img)"), { opt.keepRecovery }, { opt.keepRecovery = it })
+
+        for (box in listOf(cOpt, cSup)) for (i in 0 until box.childCount) {
+            val child = box.getChildAt(i)
+            if (child is android.widget.Switch) flashSwitches += child
+        }
 
         // Strona 4: Franken
         val p4 = pages[3]
@@ -674,8 +698,11 @@ class MainActivity : Activity() {
     // ---------------- USB ----------------
 
     private fun connect() {
+        if (busy) return
         if (fb != null) { log(tr("Juz polaczono: ${transport?.device?.productName}", "Already connected: ${transport?.device?.productName}", "Уже подключено: ${transport?.device?.productName}")); return }
-        val dev = usb.deviceList.values.firstOrNull { UsbFastbootTransport.findInterface(it) != null }
+        val candidates = usb.deviceList.values.filter { UsbFastbootTransport.findInterface(it) != null }
+        if (candidates.size > 1) { log(tr("Podłącz tylko jeden telefon fastboot.", "Connect only one fastboot device.")); return }
+        val dev = candidates.singleOrNull()
         if (dev == null) { log(tr("Nie znaleziono urzadzenia fastboot. Sprawdz kabel OTG i tryb fastboot.", "No fastboot device found. Check the OTG cable and fastboot mode.", "Устройство fastboot не найдено. Проверьте кабель OTG и режим fastboot.")); return }
         requestOrOpen(dev)
     }
@@ -711,12 +738,18 @@ class MainActivity : Activity() {
 
     /** Operacja na drugim telefonie: odrzucona (nie kolejkowana), gdy trwa inna - zeby np. czyszczenie stukniete w trakcie
      *  flasha nie wykonalo sie po nim bez ponownego pytania. busy ustawiane przed kolejka (dwa szybkie stukniecia = jedno). */
-    private fun withFb(block: (Fastboot) -> Unit) {
+    private fun withFb(afterSuccess: (() -> Unit)? = null, block: (Fastboot) -> Unit) {
         val f = fb ?: run { log(tr("Najpierw nacisnij Polacz", "Tap Connect first", "Сначала нажмите «Подключить»")); return }
         if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
         busy = true
         exec.execute {
-            try { block(f) } catch (e: Exception) { log("BLAD: ${e.message}") } finally { busy = false }
+            try { block(f) } catch (e: Exception) {
+                log("BLAD: ${e.message}")
+                return@execute
+            } finally { busy = false }
+            if (afterSuccess != null) runOnUiThread {
+                if (!isFinishing && !isDestroyed) afterSuccess()
+            }
         }
     }
 
@@ -727,14 +760,18 @@ class MainActivity : Activity() {
         Thread.sleep(4000)
         val end = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < end) {
-            val dev = usb.deviceList.values.firstOrNull { UsbFastbootTransport.findInterface(it) != null }
+            val candidates = usb.deviceList.values.filter { UsbFastbootTransport.findInterface(it) != null }
+            if (candidates.size > 1) throw FastbootException(tr("Podłącz tylko jeden telefon fastboot.", "Connect only one fastboot device."))
+            val dev = candidates.singleOrNull()
             if (dev != null) {
                 if (!usb.hasPermission(dev)) {
                     val l = CountDownLatch(1)
                     permLatch = l
                     runOnUiThread { requestOrOpen(dev) }
-                    l.await(90, TimeUnit.SECONDS)
-                    permLatch = null
+                    try {
+                        if (!l.await(90, TimeUnit.SECONDS) || !usb.hasPermission(dev))
+                            throw FastbootException(tr("Brak dostępu USB.", "USB permission unavailable."))
+                    } finally { permLatch = null }
                 }
                 if (usb.hasPermission(dev)) {
                     openDevice(dev, false)
@@ -794,12 +831,13 @@ class MainActivity : Activity() {
     }
 
     private fun loadFirmware(tree: Uri, save: Boolean = true) {
+        firmware = null
         if (save) { prefs.edit().putString("fwTree", tree.toString()).apply(); superFolder = null }
         try { contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
         exec.execute {
             try {
                 val fw = FirmwareFolder.scan(this, tree)
-                firmware = fw
+                firmware = fw.takeIf { f -> f.groups.values.any { it.isNotEmpty() } }
                 runOnUiThread { fwSummary.text = fw.summary() }
                 log(tr("Folder firmware:\n", "Firmware folder:\n", "Папка прошивки:\n") + fw.summary())
                 if (fw.groups.isEmpty()) log(tr("Brak podfolderow BOOTLOADER/CRITICAL/SYSTEM... - wybierz glowny folder firmware", "No BOOTLOADER/CRITICAL/SYSTEM... subfolders - pick the main firmware folder", "Нет подпапок BOOTLOADER/CRITICAL/SYSTEM... - выберите основную папку прошивки"))
@@ -863,7 +901,7 @@ class MainActivity : Activity() {
                 val t0 = System.currentTimeMillis()
                 val r = OtaExtractor(this, ::log, ::setProgress).extract(inUri, otaName, out)
                 val fw = FirmwareFolder.scan(this, r.tree, r.folderDocId)
-                firmware = fw
+                firmware = fw.takeIf { f -> f.groups.values.any { it.isNotEmpty() } }
                 runOnUiThread { fwSummary.text = fw.summary() }
                 log(tr("Gotowe w ${(System.currentTimeMillis() - t0) / 1000} s. Folder ustawiony do flashowania:\n", "Done in ${(System.currentTimeMillis() - t0) / 1000} s. Folder set for flashing:\n", "Готово за ${(System.currentTimeMillis() - t0) / 1000} с. Папка задана для прошивки:\n") + fw.summary())
                 setStep(tr("Rozpakowano - mozna flashowac", "Extracted - ready to flash", "Распаковано - готово к прошивке"))
@@ -880,10 +918,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun dirFirmware(dir: File) = FirmwareFolder(FirmwareFolder.GROUPS.associateWith { g ->
-        File(dir, g).listFiles { f -> f.isFile && f.name.endsWith(".img") && f.length() > 0 }.orEmpty().sortedBy { it.name }
-            .map { pl.luki.frankenflasher.firmware.DocImage(it) }
-    }.filterValues { it.isNotEmpty() })
+    private fun dirFirmware(dir: File) = FirmwareFolder.fromDirectory(dir)
 
     /** Rozpakowanie OTA do FrankenFlasher/Baza|Dawca/<wersja> (dostep do wszystkich plikow, bez wyboru folderu). */
     private fun extractRole(base: Boolean) {
@@ -939,7 +974,7 @@ class MainActivity : Activity() {
                 }
                 dir = d
                 val fw = dirFirmware(d)
-                firmware = fw
+                firmware = fw.takeIf { f -> f.groups.values.any { it.isNotEmpty() } }
                 runOnUiThread { fwSummary.text = fw.summary() }
                 prefs.edit().putString("lastExtract", d.path).putString("lastExtractOta", otaName).apply()
                 superFolder = d
@@ -1168,7 +1203,7 @@ class MainActivity : Activity() {
                     log(tr("Gotowe w ${(System.currentTimeMillis() - t0) / 1000} s", "Done in ${(System.currentTimeMillis() - t0) / 1000} s", "Готово за ${(System.currentTimeMillis() - t0) / 1000} с"))
                 }
                 val fw = dirFirmware(d)
-                firmware = fw
+                firmware = fw.takeIf { f -> f.groups.values.any { it.isNotEmpty() } }
                 runOnUiThread { fwSummary.text = fw.summary() }
                 prefs.edit().putString("lastExtract", d.path).putString("lastExtractOta", name).apply()
                 superFolder = d
@@ -1749,31 +1784,80 @@ class MainActivity : Activity() {
      * Okno potwierdzenia pokazuje PLAN wyliczony z telefonu (tryb, sloty, co zostanie usuniete, AVB, dane, restart) -
      * ten sam, ktory potem wykonuje FirmwareFlasher; inny stan telefonu przy flashu = przerwanie przed zapisem.
      */
-    private fun flashFolder(fw: FirmwareFolder, title: String) {
-        if (fb == null) { log(tr("Najpierw nacisnij Polacz", "Tap Connect first", "Сначала нажмите «Подключить»")); return }
+    private fun flashFolder(fw: FirmwareFolder, title: String, dryRun: Boolean = false, settings: FlashOptions = opt.copy()) {
+        val options = settings.copy()
         withFb { f ->
-            setStep(tr("Plan flashu - odczyt telefonu...", "Flash plan - reading the phone...", "План прошивки - чтение телефона..."))
-            val v = pl.luki.frankenflasher.firmware.FlashPlan.vars(try { f.getVarAll() } catch (_: Exception) { emptyList() }).toMutableMap()
-            if (v["current-slot"].isNullOrBlank()) try { v["current-slot"] = f.getVar("current-slot").trim() } catch (_: Exception) {}
-            if (v["has-slot:boot"].isNullOrBlank()) try { v["has-slot:boot"] = f.getVar("has-slot:boot").trim() } catch (_: Exception) {}
-            val plan = pl.luki.frankenflasher.firmware.FlashPlan.make(fw, opt, v)
-            setStep(tr("Sprawdz plan i potwierdz", "Check the plan and confirm", "Проверьте план и подтвердите"))
-            runOnUiThread {
-                val d = AlertDialog.Builder(this)
-                    .setTitle(title)
-                    .setMessage(fw.summary() + "\n\n" + plan.describe() + "\n\n" + tr("Nie odlaczaj kabla do konca.", "Do not unplug the cable until done.", "Не отключайте кабель до окончания."))
-                    .setNegativeButton(tr("Anuluj", "Cancel", "Отмена"), null)
-                if (plan.blocker == null) d.setPositiveButton("Flash") { _, _ ->
-                    withFb { f2 ->
-                        try {
-                            FirmwareFlasher(fw, opt, ::log, ::setStep, ::setProgress, ::reconnectBlocking).run(f2, plan)
-                        } catch (e: Exception) {
-                            setStep(tr("BLAD: ${e.message}", "ERROR: ${e.message}", "ОШИБКА: ${e.message}"))
-                            throw e
-                        } finally { setProgress(0, 0) }
+            try {
+                setStep(tr("Plan flashu – odczyt telefonu…", "Reading device…"))
+                if (f.getVar("is-userspace").trim() != "yes") {
+                    setStep(tr("Plan wymaga fastbootd.", "Planning requires fastbootd."))
+                    if (!dryRun) runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        AlertDialog.Builder(this).setTitle("fastbootd")
+                            .setMessage(tr("Uruchomić fastbootd i odczytać plan? Zapis wymaga osobnego potwierdzenia.",
+                                "Reboot to fastbootd and read the plan? Writing requires a separate confirmation."))
+                            .setNegativeButton(android.R.string.cancel, null)
+                            .setPositiveButton("fastbootd") { _, _ ->
+                                withFb(afterSuccess = { flashFolder(fw, title, settings = options) }) { old ->
+                                    if (old !== f) throw FastbootException(tr("Zmieniono połączenie.", "Connection changed."))
+                                    val serial = old.getVar("serialno").trim()
+                                    if (serial.isBlank()) throw FastbootException("Missing serialno")
+                                    old.command("reboot-fastboot", 30_000)
+                                    val next = reconnectBlocking(180_000)
+                                    if (next.getVar("serialno").trim() != serial || next.getVar("is-userspace").trim() != "yes") {
+                                        closeDevice()
+                                        throw FastbootException(tr("Inny telefon lub tryb.", "Device or mode changed."))
+                                    }
+                                }
+                            }.show()
                     }
+                    return@withFb
                 }
-                d.show()
+                val plan = FlashPlan.read(f, fw, options)
+                val details = plan.describe()
+                if (dryRun && plan.blocker == null) {
+                    try {
+                        FirmwareFlasher(fw, options, ::log, ::setStep, ::setProgress, ::reconnectBlocking)
+                            .run(f, plan, dryRun = true)
+                    } finally { setProgress(0, 0) }
+                }
+                val label = when {
+                    plan.blocker != null -> tr("Zablokowano", "Blocked")
+                    dryRun -> tr("Kontrola zakończona bez zapisu", "Dry run complete")
+                    else -> tr("Sprawdź plan i potwierdź", "Review the plan")
+                }
+                setStep(label)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    val dialog = AlertDialog.Builder(this).setTitle("$title • $label").setMessage(details)
+                        .setNegativeButton(android.R.string.cancel, null)
+                    if (!dryRun && plan.blocker == null) {
+                        val action = when {
+                            plan.cancelSnapshot -> tr("Anuluj OTA", "Cancel OTA")
+                            plan.wipeData -> tr("Flash i usuń dane", "Flash and erase data")
+                            else -> "Flash"
+                        }
+                        dialog.setPositiveButton(action) { _, _ ->
+                            withFb { connected ->
+                                lockOptions(true)
+                                try {
+                                    if (connected !== f) throw FastbootException(tr("Zmieniono połączenie.", "Connection changed."))
+                                    FirmwareFlasher(fw, options, ::log, ::setStep, ::setProgress, ::reconnectBlocking)
+                                        .run(connected, plan)
+                                    if (plan.rebootAtEnd && !plan.cancelSnapshot) closeDevice()
+                                } catch (e: Exception) {
+                                    setStep(tr("BŁĄD: ${e.message}", "ERROR: ${e.message}"))
+                                    closeDevice()
+                                    throw e
+                                } finally { lockOptions(false); setProgress(0, 0) }
+                            }
+                        }
+                    }
+                    dialog.show()
+                }
+            } catch (e: Exception) {
+                setStep(tr("Błąd kontroli: ${e.message}", "Check failed: ${e.message}"))
+                throw e
             }
         }
     }
@@ -1797,6 +1881,7 @@ class MainActivity : Activity() {
 
     /** Restart telefonu, na ktorym dziala aplikacja - wymaga roota (Magisk/KernelSU/APatch). */
     private fun selfReboot(mode: String) {
+        if (busy) { log(tr("Trwa inna operacja.", "Another operation is running.")); return }
         val label = mode.ifEmpty { "system" }
         AlertDialog.Builder(this)
             .setTitle(tr("Restart tego telefonu", "Reboot this phone", "Перезагрузить этот телефон"))
@@ -1846,7 +1931,7 @@ class MainActivity : Activity() {
                     for (p in listOf("metadata", "userdata")) {
                         log("> erase:$p")
                         try { f.command("erase:$p", 10 * 60_000); log(tr("wyczyszczono $p", "wiped $p", "стёрт $p")) }
-                        catch (e: Exception) { log(tr("BLAD erase:$p - ${e.message}", "ERROR erase:$p - ${e.message}", "ОШИБКА erase:$p - ${e.message}")) }
+                        catch (e: Exception) { log(tr("BLAD erase:$p - ${e.message}", "ERROR erase:$p - ${e.message}", "ОШИБКА erase:$p - ${e.message}")); throw e }
                     }
                     log(tr("Gotowe. Pierwsze uruchomienie systemu potrwa dluzej (formatowanie).", "Done. First boot will take longer (formatting).", "Готово. Первая загрузка займёт больше времени (форматирование)."))
                 }
@@ -2060,6 +2145,11 @@ class MainActivity : Activity() {
                 log(tr("Super flasher gotowy w ${(System.currentTimeMillis() - t0) / 1000} s: ${folder.path}", "Super flasher ready in ${(System.currentTimeMillis() - t0) / 1000} s: ${folder.path}", "Super flasher готов за ${(System.currentTimeMillis() - t0) / 1000} с: ${folder.path}"))
                 setStep(tr("Super flasher gotowy", "Super flasher ready", "Super flasher готов"))
                 if (superFolder == null) u?.let { loadFirmware(it, save = false) }
+                else if (!hybrid) {
+                    val refreshed = dirFirmware(folder)
+                    firmware = refreshed
+                    runOnUiThread { fwSummary.text = refreshed.summary() }
+                }
             } catch (e: Exception) {
                 log(tr("BLAD super: $e", "super ERROR: $e", "ОШИБКА super: $e")); setStep(tr("BLAD super", "super ERROR", "ОШИБКА super"))
             } finally { debloatWork().deleteRecursively(); busy = false; setProgress(0, 0) }
@@ -2419,8 +2509,7 @@ class MainActivity : Activity() {
 
     private fun flashFranken() {
         val fw = frResult ?: run { log(tr("Najpierw nacisnij Zbuduj Franken", "Tap Build Franken first", "Сначала нажмите «Собрать Franken»")); return }
-        if (!opt.disableVbmeta) { opt.disableVbmeta = vbmetaOff(true) }
-        flashFolder(fw, "Flash Franken")
+        flashFolder(fw, "Flash Franken", settings = opt.copy(disableVbmeta = vbmetaOff(true)))
     }
 
     private fun erofsExtractTest(uri: Uri) {
@@ -2913,6 +3002,7 @@ class MainActivity : Activity() {
                     val target = if (!Regex("_[ab]$").containsMatchIn(part) && f.hasSlot(part))
                         part + "_" + f.getVar("current-slot").trim().removePrefix("_") else part
                     setStep("$target <- ${src.name}")
+                    Sparse.verify(src, null, minOf(f.maxDownloadSize(), Fastboot.PIECE_LIMIT), ::setProgress)
                     // Partycja logiczna (fastbootd): najpierw rozmiar obrazu, jak "fastboot flash" na PC.
                     // Bez tego obraz wiekszy od partycji (np. vendor po poprawkach Frankena) konczy sie
                     // bledem zapisu ostatniej czesci: "FAILED (Operation not permitted)".

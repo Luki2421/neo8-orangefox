@@ -5,7 +5,11 @@ import pl.luki.frankenflasher.usb.UsbFastbootTransport
 import java.io.InputStream
 import java.util.Locale
 
-class FastbootException(msg: String) : Exception(msg)
+open class FastbootException(msg: String) : Exception(msg)
+
+// Only failures from the transport are eligible for a USB reconnect.
+class TransportFailure(msg: String) : FastbootException(msg)
+class RemoteFailure(val reason: String, cmd: String) : FastbootException("$cmd: FAILED ($reason)")
 
 interface ImageSource {
     val name: String
@@ -20,17 +24,24 @@ class Fastboot(private val t: UsbFastbootTransport, private val log: (String) ->
 
     private val rbuf = ByteArray(256)
 
+    private inline fun <T> usb(operation: () -> T): T = try {
+        if (Thread.currentThread().isInterrupted) throw InterruptedException()
+        operation()
+    } catch (e: java.io.IOException) { throw TransportFailure(e.message ?: "USB I/O") }
+
+    private fun sendBytes(b: ByteArray, off: Int, len: Int, timeout: Int) = usb { t.write(b, off, len, timeout) }
+
     private fun send(cmd: String) {
         val b = cmd.toByteArray(Charsets.US_ASCII)
-        t.write(b, 0, b.size, 5_000)
+        sendBytes(b, 0, b.size, 5_000)
     }
 
     private fun readResponse(timeoutMs: Long, onInfo: (String) -> Unit = { log("  (bootloader) $it") }): Pair<String, String> {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (true) {
             val left = deadline - System.currentTimeMillis()
-            if (left <= 0) throw FastbootException(tr("Brak odpowiedzi (timeout)", "No response (timeout)", "Нет ответа (тайм-аут)"))
-            val n = t.read(rbuf, minOf(left, 5_000L).toInt())
+            if (left <= 0) throw TransportFailure(tr("Brak odpowiedzi (timeout)", "No response (timeout)", "Нет ответа (тайм-аут)"))
+            val n = usb { t.read(rbuf, minOf(left, 5_000L).toInt()) }
             if (n < 4) continue
             val s = String(rbuf, 0, n, Charsets.US_ASCII)
             val code = s.substring(0, 4)
@@ -46,7 +57,7 @@ class Fastboot(private val t: UsbFastbootTransport, private val log: (String) ->
     fun command(cmd: String, timeoutMs: Long = 15_000): String {
         send(cmd)
         val (c, p) = readResponse(timeoutMs)
-        if (c == "FAIL") throw FastbootException("$cmd: FAILED ($p)")
+        if (c == "FAIL") throw RemoteFailure(p, cmd)
         if (c != "OKAY") throw FastbootException(tr("$cmd: nieoczekiwana odpowiedz $c$p", "$cmd: unexpected response $c$p", "$cmd: неожиданный ответ $c$p"))
         return p
     }
@@ -57,7 +68,7 @@ class Fastboot(private val t: UsbFastbootTransport, private val log: (String) ->
         val lines = ArrayList<String>()
         send("getvar:all")
         val (c, p) = readResponse(30_000) { lines += it }
-        if (c == "FAIL") throw FastbootException("getvar:all: FAILED ($p)")
+        if (c != "OKAY") throw FastbootException("getvar:all: $c $p")
         return lines
     }
 
@@ -73,6 +84,7 @@ class Fastboot(private val t: UsbFastbootTransport, private val log: (String) ->
         send(String.format(Locale.ROOT, "download:%08x", size))
         val (c, p) = readResponse(15_000)
         if (c == "FAIL") throw FastbootException("download: FAILED ($p)")
+        if (c == "DATA" && p.trim().toLongOrNull(16) != size) throw FastbootException("DATA: $p != $size")
         if (c != "DATA") throw FastbootException(tr("download: nieoczekiwana odpowiedz $c$p", "download: unexpected response $c$p", "download: неожиданный ответ $c$p"))
     }
 
@@ -95,57 +107,29 @@ class Fastboot(private val t: UsbFastbootTransport, private val log: (String) ->
                 val k = minOf(l, b.size - n)
                 System.arraycopy(src, o, b, n, k)
                 n += k; o += k; l -= k
-                if (n == b.size) { t.write(b, 0, n, 60_000); n = 0 }
+                if (n == b.size) { sendBytes(b, 0, n, 60_000); n = 0 }
             }
         }
-        fun flush() { if (n > 0) { t.write(b, 0, n, 60_000); n = 0 } }
-    }
-
-    private fun copyTo(sink: Sink, input: InputStream, count: Long, buf: ByteArray, onBytes: (Int) -> Unit) {
-        var left = count
-        while (left > 0) {
-            val want = minOf(left, buf.size.toLong()).toInt()
-            var got = 0
-            while (got < want) {
-                val r = input.read(buf, got, want - got)
-                if (r < 0) break
-                got += r
-            }
-            if (got < want) java.util.Arrays.fill(buf, got, want, 0)
-            sink.write(buf, 0, want)
-            left -= want
-            onBytes(want)
-        }
+        fun flush() { if (n > 0) { sendBytes(b, 0, n, 60_000); n = 0 } }
     }
 
     private fun copy(input: InputStream, count: Long, buf: ByteArray, onBytes: (Int) -> Unit) {
+        val stream = java.io.DataInputStream(input)
         var left = count
         while (left > 0) {
             val want = minOf(left, buf.size.toLong()).toInt()
-            var got = 0
-            while (got < want) {
-                val r = input.read(buf, got, want - got)
-                if (r < 0) break
-                got += r
-            }
-            if (got < want) java.util.Arrays.fill(buf, got, want, 0) // dopelnienie ostatniego bloku zerami
-            t.write(buf, 0, want, 60_000)
+            stream.readFully(buf, 0, want)
+            sendBytes(buf, 0, want, 60_000)
             left -= want
             onBytes(want)
         }
+        if (input.read() != -1) throw java.io.IOException("Image grew during transfer")
     }
 
-    /** Rozmiar obrazu po rozpakowaniu (dla sparse: total_blks * blk_sz). */
-    fun logicalSize(src: ImageSource): Long = src.open().use { i ->
-        val h = ByteArray(28)
-        var n = 0
-        while (n < 28) { val r = i.read(h, n, 28 - n); if (r < 0) break; n += r }
-        val bb = java.nio.ByteBuffer.wrap(h).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        if (n == 28 && bb.getInt(0) == Sparse.MAGIC) (bb.getInt(16).toLong() and 0xFFFFFFFFL) * bb.getInt(12) else src.size
-    }
+    fun logicalSize(src: ImageSource) = Sparse.imageSize(src)
 
     fun hasSlot(part: String): Boolean = try { getVar("has-slot:$part").trim() == "yes" } catch (_: Exception) { false }
-    fun isLogical(part: String): Boolean = try { getVar("is-logical:$part").trim() == "yes" } catch (_: Exception) { false }
+    fun isLogical(part: String): Boolean = try { getVar("is-logical:$part").trim() == "yes" } catch (_: RemoteFailure) { false }
     fun partitionExists(part: String): Boolean = try { getVar("partition-size:$part").isNotBlank() } catch (_: Exception) { false }
 
     /**
@@ -205,8 +189,10 @@ class Fastboot(private val t: UsbFastbootTransport, private val log: (String) ->
     fun downloadThen(src: ImageSource, then: String, timeoutMs: Long, progress: (Long, Long) -> Unit): String {
         val buf = ByteArray(1 shl 20)
         var done = 0L
-        startDownload(src.size)
-        src.open().use { copy(it, src.size, buf) { n -> done += n; progress(done, src.size) } }
+        src.open().use {
+            startDownload(src.size)
+            copy(it, src.size, buf) { n -> done += n; progress(done, src.size) }
+        }
         finishDownload()
         return command(then, timeoutMs)
     }
@@ -214,8 +200,10 @@ class Fastboot(private val t: UsbFastbootTransport, private val log: (String) ->
     /** Wgrywa obraz na partycje. Duze obrazy (raw i sparse) sa dzielone na czesci. */
     fun flash(partition: String, src: ImageSource, progress: (Long, Long) -> Unit) {
         // Mniejsze czesci = mniej danych do powtorzenia po bledzie i mniejsze obciazenie RAM w fastbootd.
-        val devMax = try { maxDownloadSize() } catch (e: Exception) { 256L shl 20 }
+        val devMax = maxDownloadSize()
+        if (devMax <= 0 || src.size <= 0) throw FastbootException("Invalid image or download size")
         val max = minOf(devMax, PIECE_LIMIT)
+        if (src.size > max && max < Sparse.BLK + 64) throw FastbootException("max-download-size: $max")
         val sparse = src.open().use { Sparse.isSparse(it) }
         val buf = ByteArray(1 shl 20)
         var done = 0L
@@ -228,13 +216,15 @@ class Fastboot(private val t: UsbFastbootTransport, private val log: (String) ->
             log(tr("${src.name}: ${src.size / (1 shl 20)} MB -> ${pieces.size} czesci sparse -> $partition", "${src.name}: ${src.size / (1 shl 20)} MB -> ${pieces.size} sparse pieces -> $partition", "${src.name}: ${src.size / (1 shl 20)} МБ -> ${pieces.size} частей sparse -> $partition"))
             val pieceBuf = ByteArray((pieces.maxOf { it.numBlk } * Sparse.BLK).toInt())
             var zeroTotal = 0L
-            src.open().use { input ->
+            java.io.DataInputStream(src.open()).use { input ->
                 pieces.forEachIndexed { i, p ->
                     log(tr("  czesc ${i + 1}/${pieces.size}", "  piece ${i + 1}/${pieces.size}", "  часть ${i + 1}/${pieces.size}"))
                     val len = (p.numBlk * Sparse.BLK).toInt()
-                    var got = 0
-                    while (got < len) { val r = input.read(pieceBuf, got, len - got); if (r < 0) break; got += r }
-                    if (got < len) java.util.Arrays.fill(pieceBuf, got, len, 0)
+                    // Pad only the last, partial block, never missing source bytes.
+                    val expected = minOf(src.size - p.startBlk * Sparse.BLK, len.toLong()).toInt()
+                    input.readFully(pieceBuf, 0, expected)
+                    if (expected < len) java.util.Arrays.fill(pieceBuf, expected, len, 0)
+                    if (i == pieces.lastIndex && input.read() != -1) throw java.io.IOException("Image grew during transfer")
                     zeroTotal += sendSparsePiece(p, pieceBuf)
                     done += len; progress(done, total)
                     command("flash:$partition", 15 * 60_000)
@@ -242,7 +232,7 @@ class Fastboot(private val t: UsbFastbootTransport, private val log: (String) ->
             }
             if (zeroTotal > 0) log(tr("  ${src.name}: ${zeroTotal / (1 shl 20)} MB zer wyslanych jako FILL (bez transferu)", "  ${src.name}: ${zeroTotal / (1 shl 20)} MB of zeros sent as FILL (no transfer)", "  ${src.name}: ${zeroTotal / (1 shl 20)} МБ нулей отправлено как FILL (без передачи)"))
         } else {
-            val plan = src.open().use { SparseResplitter.plan(it, max) }
+            val plan = src.open().use { SparseResplitter.plan(it, max, src.size) }
             val total = src.size
             log(tr("${src.name}: sparse ${src.size / (1 shl 20)} MB -> ${plan.pieces.size} czesci -> $partition", "${src.name}: sparse ${src.size / (1 shl 20)} MB -> ${plan.pieces.size} pieces -> $partition", "${src.name}: sparse ${src.size / (1 shl 20)} МБ -> ${plan.pieces.size} частей -> $partition"))
             src.open().use { input ->

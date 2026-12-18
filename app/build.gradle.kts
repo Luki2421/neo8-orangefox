@@ -7,6 +7,16 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// CI builds debug only. No fallback from a release to a development certificate.
+val releaseStore = providers.environmentVariable("FRANKEN_KEYSTORE").orNull?.takeIf { it.isNotBlank() }?.let { File(it) }
+val releaseAlias = providers.environmentVariable("FRANKEN_KEY_ALIAS").orNull
+val storeSecret = providers.environmentVariable("FRANKEN_STORE_PASSWORD").orNull
+val keySecret = providers.environmentVariable("FRANKEN_KEY_PASSWORD").orNull
+val canSignRelease = releaseStore?.let { store ->
+    store.isAbsolute && store.isFile && !store.canonicalFile.toPath().startsWith(rootProject.projectDir.canonicalFile.toPath())
+} == true &&
+    listOf(releaseAlias, storeSecret, keySecret).none { it.isNullOrBlank() }
+
 android {
     namespace = "pl.luki.frankenflasher"
     compileSdk = 35
@@ -15,25 +25,25 @@ android {
         applicationId = "pl.luki.frankenflasher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 173
-        versionName = "2.9.54"
+        versionCode = 174
+        versionName = "2.9.55"
     }
-    // Staly klucz podpisu - dzieki temu nowe wersje instaluja sie jako aktualizacja
     signingConfigs {
-        create("franken") {
-            storeFile = file("franken.p12")
+        if (canSignRelease) create("externalRelease") {
+            storeFile = releaseStore
             storeType = "pkcs12"
-            storePassword = "frankenflasher"
-            keyAlias = "franken"
-            keyPassword = "frankenflasher"
+            storePassword = storeSecret
+            keyAlias = releaseAlias
+            keyPassword = keySecret
         }
     }
     buildTypes {
-        debug { signingConfig = signingConfigs.getByName("franken") }
-        // Release (nie debuggable): ART kompiluje kod w pelni - dekompresja XZ w Javie wielokrotnie szybsza niz w debug.
-        release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("franken") }
+        release {
+            isMinifyEnabled = false
+            if (canSignRelease) signingConfig = signingConfigs.getByName("externalRelease")
+        }
     }
-    lint { checkReleaseBuilds = false; abortOnError = false }
+    lint { checkReleaseBuilds = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -61,25 +71,28 @@ dependencies {
 base { archivesName.set("FrankenFlasher-" + android.defaultConfig.versionName) }
 
 /**
- * Nakladka frameworka (RRO) dla miksu Franken z systemem AOSP: aapt2 + zipalign + apksigner z SDK, klucz franken.p12.
+ * Nakladka frameworka (RRO) dla miksu Franken z systemem AOSP: aapt2 + zipalign + apksigner z SDK, podpis tego samego wariantu co APK.
  * Gotowy plik trafia do assets aplikacji (franken_overlay.apk) - Franken dopisuje go do product/overlay.
  */
 abstract class FrankenOverlayTask : DefaultTask() {
     @get:InputDirectory abstract val sources: DirectoryProperty
-    @get:InputFile abstract val keystore: RegularFileProperty
+    @get:org.gradle.api.tasks.Optional @get:InputFile abstract val keystore: RegularFileProperty
+    @get:Input abstract val releaseVariant: Property<Boolean>
+    @get:Input abstract val aliasName: Property<String>
     @get:InputFile abstract val androidJar: RegularFileProperty
     @get:Input abstract val buildTools: Property<String>
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     @TaskAction
     fun build() {
+        check(keystore.isPresent) { "Release requires an external PKCS12 keystore and FRANKEN_* signing variables. See README." }
         val bt = File(buildTools.get())
         val src = sources.get().asFile
         val tmp = temporaryDir.apply { deleteRecursively(); mkdirs() }
         fun run(vararg cmd: Any) {
             val p = ProcessBuilder(cmd.map { it.toString() }).redirectErrorStream(true).start()
             val out = p.inputStream.bufferedReader().readText()
-            check(p.waitFor() == 0) { cmd.joinToString(" ") + "\n" + out }
+            check(p.waitFor() == 0) { "${cmd.first()} failed\n$out" }
         }
         val res = File(tmp, "res.zip")
         val unsigned = File(tmp, "unsigned.apk")
@@ -90,25 +103,36 @@ abstract class FrankenOverlayTask : DefaultTask() {
         run(File(bt, "zipalign"), "-f", "-p", "4", unsigned, aligned)
         val dst = outputDir.get().file("franken_overlay.apk").asFile
         dst.parentFile.mkdirs()
-        run(File(bt, "apksigner"), "sign", "--ks", keystore.get().asFile, "--ks-type", "pkcs12",
-            "--ks-pass", "pass:frankenflasher", "--ks-key-alias", "franken", "--key-pass", "pass:frankenflasher",
+        val release = releaseVariant.get()
+        run(File(bt, "apksigner"), "sign", "--ks", keystore.get().asFile,
+            "--ks-pass", if (release) "env:FRANKEN_STORE_PASSWORD" else "pass:android",
+            "--ks-key-alias", aliasName.get(),
+            "--key-pass", if (release) "env:FRANKEN_KEY_PASSWORD" else "pass:android",
             "--out", dst, aligned)
     }
 }
 
-val frankenOverlay = tasks.register<FrankenOverlayTask>("frankenOverlay") {
-    sources.set(layout.projectDirectory.dir("src/frankenOverlay"))
-    keystore.set(layout.projectDirectory.file("franken.p12"))
-    androidJar.set(androidComponents.sdkComponents.bootClasspath.map { l -> l.first { it.asFile.name == "android.jar" } })
-    val btVersion = android.buildToolsVersion
-    buildTools.set(androidComponents.sdkComponents.sdkDirectory.map { sdk ->
+androidComponents {
+    val jar = sdkComponents.bootClasspath.map { jars -> jars.first { it.asFile.name == "android.jar" } }
+    val version = android.buildToolsVersion
+    val toolsPath = sdkComponents.sdkDirectory.map { sdk ->
         val dir = sdk.asFile.resolve("build-tools")
-        (dir.resolve(btVersion).takeIf { it.resolve("aapt2").isFile }
+        (dir.resolve(version).takeIf { it.resolve("aapt2").isFile }
             ?: dir.listFiles()?.filter { it.resolve("aapt2").isFile }?.maxByOrNull { it.name })?.path
             ?: error("brak build-tools z aapt2 w $dir")
-    })
-}
-
-androidComponents {
-    onVariants { v -> v.sources.assets?.addGeneratedSourceDirectory(frankenOverlay, FrankenOverlayTask::outputDir) }
+    }
+    onVariants { variant ->
+        val release = variant.buildType == "release"
+        val signing = android.signingConfigs.findByName(if (release) "externalRelease" else "debug")
+        val overlay = tasks.register<FrankenOverlayTask>("frankenOverlay" + variant.name.replaceFirstChar { it.uppercase() }) {
+            if (!release) dependsOn("validateSigningDebug")
+            sources.set(layout.projectDirectory.dir("src/frankenOverlay"))
+            releaseVariant.set(release)
+            signing?.storeFile?.let { keystore.set(it) }
+            aliasName.set(signing?.keyAlias ?: "")
+            androidJar.set(jar)
+            buildTools.set(toolsPath)
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(overlay, FrankenOverlayTask::outputDir)
+    }
 }

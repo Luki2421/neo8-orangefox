@@ -13,6 +13,47 @@ object Sparse {
     private const val RAW: Short = 0xCAC1.toShort()
     private const val DONT_CARE: Short = 0xCAC3.toShort()
 
+    /** Size of raw data or expanded sparse data. Never guess after a read error. */
+    fun imageSize(src: ImageSource): Long = src.open().use { input ->
+        if (src.size <= 0) throw java.io.IOException("${src.name}: empty image")
+        val h = ByteArray(28)
+        java.io.DataInputStream(input).readFully(h, 0, minOf(src.size, 28L).toInt())
+        val b = ByteBuffer.wrap(h).order(ByteOrder.LITTLE_ENDIAN)
+        if (b.getInt(0) != MAGIC) return@use src.size
+        val block = b.getInt(12)
+        val count = b.getInt(16).toLong() and 0xffffffffL
+        if (src.size < 28 || b.getShort(4).toInt() != 1 || (b.getShort(8).toInt() and 65535) < 28 ||
+            (b.getShort(10).toInt() and 65535) < 12 || block <= 0 || block % 4 != 0 || count == 0L)
+            throw java.io.IOException("${src.name}: invalid sparse header")
+        Math.multiplyExact(count, block.toLong())
+    }
+
+    /** Read the entire source before changing any partition, including when a provider reports a stale length. */
+    fun verify(src: ImageSource, expectedHash: String?, max: Long, progress: (Long, Long) -> Unit) {
+        if (src.size <= 0 || max <= 0) throw java.io.IOException("${src.name}: invalid size")
+        val hash = expectedHash?.let { java.security.MessageDigest.getInstance("SHA-256") }
+        val buf = ByteArray(1 shl 20)
+        java.io.DataInputStream(src.open()).use { input ->
+            var done = 0L
+            while (done < src.size) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                val n = minOf(src.size - done, buf.size.toLong()).toInt()
+                try { input.readFully(buf, 0, n) } catch (_: java.io.EOFException) {
+                    throw java.io.EOFException("${src.name}: unexpected EOF")
+                }
+                hash?.update(buf, 0, n)
+                done += n
+                progress(done, src.size)
+            }
+            if (input.read() != -1) throw java.io.IOException("${src.name}: length changed")
+        }
+        if (hash != null && !hash.digest().joinToString("") { "%02x".format(it) }.equals(expectedHash, true))
+            throw java.io.IOException("${src.name}: SHA-256 mismatch")
+        if (src.open().use { isSparse(it) })
+            src.open().use { SparseResplitter.plan(it, max, src.size) }
+        else if (src.size > max && max < BLK + 64) throw java.io.IOException("max-download-size: $max")
+    }
+
     fun isSparse(input: InputStream): Boolean {
         val b = ByteArray(4)
         var n = 0
@@ -106,7 +147,7 @@ class SparseResplitter private constructor(
             }
         }
 
-        fun plan(input: InputStream, limit: Long): SparseResplitter {
+        fun plan(input: InputStream, limit: Long, size: Long? = null): SparseResplitter {
             val h = ByteArray(28)
             readFully(input, h, 28)
             val bb = ByteBuffer.wrap(h).order(ByteOrder.LITTLE_ENDIAN)
@@ -116,6 +157,9 @@ class SparseResplitter private constructor(
             val blk = bb.getInt(12)
             val totalBlk = bb.getInt(16).toLong() and 0xFFFFFFFFL
             val totalChunks = bb.getInt(20).toLong() and 0xFFFFFFFFL
+            if (bb.getShort(4).toInt() != 1 || fileHdr < 28 || chunkHdr < 12 || blk <= 0 ||
+                blk % 4 != 0 || totalBlk == 0L || totalChunks == 0L || (size != null && size > limit && limit < blk.toLong() + 64))
+                throw java.io.IOException("Invalid sparse header or transfer limit")
             if (fileHdr > 28) skipFully(input, (fileHdr - 28).toLong())
             var pos = fileHdr.toLong()
 
@@ -143,6 +187,10 @@ class SparseResplitter private constructor(
                 val type = cb.getShort(0)
                 val blocks = cb.getInt(4).toLong() and 0xFFFFFFFFL
                 val dataLen = (cb.getInt(8).toLong() and 0xFFFFFFFFL) - chunkHdr
+                if (dataLen < 0 || blocks > totalBlk - blkPos || (type == RAW && dataLen != blocks * blk) ||
+                    (type == FILL && dataLen != 4L) || (type == DONT_CARE && dataLen != 0L) ||
+                    (type == CRC && (dataLen != 4L || blocks != 0L)))
+                    throw java.io.IOException("Invalid sparse chunk #$c")
                 when (type) {
                     RAW -> {
                         var off = pos
@@ -168,6 +216,8 @@ class SparseResplitter private constructor(
                 pos += dataLen
             }
             flush()
+            if (blkPos != totalBlk || (size != null && pos != size) || pieces.isEmpty())
+                throw java.io.IOException("Invalid sparse length")
             return SparseResplitter(blk, totalBlk, pieces)
         }
     }

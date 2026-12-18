@@ -161,7 +161,7 @@ class SuperBuilder(private val log: (String) -> Unit, private val progress: (Lon
         val head = pl.head
         val lay = Layout(head.size / SECTOR, pl.starts)
         // plan chunkow sparse
-        class Chunk(val raw: File?, val bytes: ByteArray?, val blocks: Long, val rawOffset: Long = 0)
+        class Chunk(val raw: File?, val bytes: ByteArray?, val blocks: Long, val rawOffset: Long = 0, val rawLength: Long = 0)
         val chunks = ArrayList<Chunk>()
         chunks += Chunk(null, head, head.size / BLOCK.toLong())
         var cur = head.size.toLong()
@@ -171,7 +171,7 @@ class SuperBuilder(private val log: (String) -> Unit, private val progress: (Lon
             val blocks = alignUp(p.size, BLOCK.toLong()) / BLOCK
             val maxBlocks = (512L shl 20) / BLOCK // chunk RAW <= 512 MB (pole total_sz to u32)
             var b = 0L
-            while (b < blocks) { val n = minOf(maxBlocks, blocks - b); chunks += Chunk(p.image, null, n, b * BLOCK); b += n }
+            while (b < blocks) { val n = minOf(maxBlocks, blocks - b); chunks += Chunk(p.image, null, n, b * BLOCK, p.size); b += n }
             cur = start + blocks * BLOCK
         }
         if (superSize > cur) chunks += Chunk(null, null, (superSize - cur) / BLOCK)
@@ -197,13 +197,19 @@ class SuperBuilder(private val log: (String) -> Unit, private val progress: (Lon
                         o.write(ch.array())
                         var left = c.blocks * BLOCK
                         java.io.RandomAccessFile(c.raw, "r").use { raf ->
+                            if (raf.length() != c.rawLength) throw IOException("${c.raw.name}: length changed")
                             raf.seek(c.rawOffset)
                             val i = java.io.FileInputStream(raf.fd)
                             while (left > 0) {
                                 val want = minOf(left, buf.size.toLong()).toInt()
                                 var got = 0
                                 while (got < want) { val r = i.read(buf, got, want - got); if (r < 0) break; got += r }
-                                if (got < want) java.util.Arrays.fill(buf, got, want, 0)
+                                if (got < want) {
+                                    val position = c.rawOffset + c.blocks * BLOCK - left + got
+                                    if (position != c.rawLength || left - got >= BLOCK)
+                                        throw IOException("${c.raw.name}: unexpected EOF")
+                                    java.util.Arrays.fill(buf, got, want, 0)
+                                }
                                 o.write(buf, 0, want)
                                 left -= want; done += got.toLong()
                                 progress(done, total)
