@@ -829,8 +829,8 @@ class Franken(
                     val badHal = if (halFirst < 0) sortedSetOf<Int>() else lines.map { it - halFirst }.filter { it in halRules.indices }.toSortedSet()
                     val bad = if (appFirst < 0) sortedSetOf<Int>() else lines.map { it - appFirst }.filter { it in appRules.indices }.toSortedSet()
                     if ((bad.isNotEmpty() || badHal.isNotEmpty()) && appDropped + halDropped < 25 && rounds <= 60) {
-                        bad.reversed().forEach { appRules.removeAt(it); appDropped++ }
-                        badHal.reversed().forEach { halRules.removeAt(it); halDropped++ }
+                        bad.sortedDescending().forEach { appRules.removeAt(it); appDropped++ }
+                        badHal.sortedDescending().forEach { halRules.removeAt(it); halDropped++ }
                         continue
                     }
                 }
