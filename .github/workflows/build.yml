@@ -65,9 +65,15 @@ jobs:
           "$BT/aapt2" dump xmltree --file AndroidManifest.xml /tmp/apk/assets/franken_overlay.apk
           "$BT/aapt2" dump resources /tmp/apk/assets/franken_overlay.apk
           set -euo pipefail
-          apk_cert=$("$BT/apksigner" verify --print-certs app/build/outputs/apk/debug/*.apk | grep 'Signer #1 certificate SHA-256 digest:')
-          rro_cert=$("$BT/apksigner" verify --print-certs /tmp/apk/assets/franken_overlay.apk | grep 'Signer #1 certificate SHA-256 digest:')
-          test -n "$apk_cert" && test "$apk_cert" = "$rro_cert"
+          "$BT/apksigner" verify --verbose --print-certs app/build/outputs/apk/debug/*.apk | tee "$RUNNER_TEMP/app.signers"
+          "$BT/apksigner" verify --verbose --print-certs /tmp/apk/assets/franken_overlay.apk | tee "$RUNNER_TEMP/rro.signers"
+          # Build Tools versions label signers differently. Compare the SHA-256 values only.
+          signer_digest() {
+            sed -nE 's/^Signer.*certificate SHA-256 digest:[[:space:]]*([[:xdigit:]]{64})[[:space:]]*$/\1/p' "$1" | sort -u
+          }
+          apk_cert=$(signer_digest "$RUNNER_TEMP/app.signers")
+          rro_cert=$(signer_digest "$RUNNER_TEMP/rro.signers")
+          [[ "$apk_cert" =~ ^[[:xdigit:]]{64}$ && "$apk_cert" == "$rro_cert" ]]
       - name: Android lint
         if: ${{ !cancelled() && steps.apk.outcome == 'success' }}
         run: |

@@ -374,7 +374,11 @@ internal object Perf {
     fun bgAllowed(ctx: Context, pkg: String): Boolean = try {
         val uid = ctx.packageManager.getApplicationInfo(pkg, 0).uid
         val ops = ctx.getSystemService(AppOpsManager::class.java) ?: return true
-        ops.unsafeCheckOpNoThrow("android:run_any_in_background", uid, pkg) != AppOpsManager.MODE_IGNORED
+        val op = "android:run_any_in_background"
+        @Suppress("DEPRECATION")
+        val mode = if (Build.VERSION.SDK_INT >= 29) ops.unsafeCheckOpNoThrow(op, uid, pkg)
+            else ops.checkOpNoThrow(op, uid, pkg)
+        mode != AppOpsManager.MODE_IGNORED
     } catch (_: Exception) { true }
 
     fun setBg(pkg: String, allow: Boolean): Res = run("bg", pkg, if (allow) "allow" else "ignore", 20_000)

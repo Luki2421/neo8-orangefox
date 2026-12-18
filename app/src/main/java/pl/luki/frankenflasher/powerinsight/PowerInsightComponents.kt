@@ -46,7 +46,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -616,24 +617,16 @@ private val appIconCache = LruCache<String, ImageBitmap>(128)
 fun rememberAppIcon(packageName: String?, size: Dp = 44.dp): ImageBitmap? {
     val context = LocalContext.current
     val sizePx = with(LocalDensity.current) { size.roundToPx() }.coerceAtLeast(1)
-    val initial = packageName?.let { appIconCache.get(it) }
-    val state = produceState(initialValue = initial, packageName, sizePx) {
-        val pkg = packageName
-        if (pkg.isNullOrEmpty()) {
-            value = null
-            return@produceState
-        }
-        appIconCache.get(pkg)?.let {
-            value = it
-            return@produceState
-        }
+    val pkg = packageName?.takeIf { it.isNotBlank() } ?: return null
+    val key = "$pkg:$sizePx"
+    val state = remember(key) { mutableStateOf(appIconCache.get(key)) }
+    LaunchedEffect(key) {
+        if (state.value != null) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
-            runCatching {
-                context.packageManager.getApplicationIcon(pkg).toImageBitmap(sizePx)
-            }.getOrNull()
+            runCatching { context.packageManager.getApplicationIcon(pkg).toImageBitmap(sizePx) }.getOrNull()
         }
-        if (loaded != null) appIconCache.put(pkg, loaded)
-        value = loaded
+        if (loaded != null) appIconCache.put(key, loaded)
+        state.value = loaded
     }
     return state.value
 }

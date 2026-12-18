@@ -32,6 +32,7 @@ import pl.luki.frankenflasher.firmware.FirmwareFolder
 import pl.luki.frankenflasher.firmware.FlashOptions
 import pl.luki.frankenflasher.firmware.FlashPlan
 import pl.luki.frankenflasher.firmware.SingleImagePlan
+import androidx.core.content.ContextCompat
 import pl.luki.frankenflasher.ota.OtaExtractor
 import pl.luki.frankenflasher.fastboot.ImageSource
 import pl.luki.frankenflasher.usb.UsbFastbootTransport
@@ -153,8 +154,7 @@ class MainActivity : Activity() {
             addAction(ACTION_PERM)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED)
-        else registerReceiver(receiver, f)
+        ContextCompat.registerReceiver(this, receiver, f, ContextCompat.RECEIVER_NOT_EXPORTED)
         log("Franken Flasher ${BuildConfigCompat.version(this)} - fastboot + firmware + OTA + Franken")
         // PowerInsight (statystyki baterii, z PenguinOS): usluga zbiera dane caly czas, ekran - osobna ikona
         pl.luki.frankenflasher.powerinsight.PowerInsightService.ensure(this, "aplikacja")
