@@ -7,7 +7,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// CI builds debug only. No fallback from a release to a development certificate.
+// Release always needs an external keystore. Test builds supply their own disposable one.
 val releaseStore = providers.environmentVariable("FRANKEN_KEYSTORE").orNull?.takeIf { it.isNotBlank() }?.let { File(it) }
 val releaseAlias = providers.environmentVariable("FRANKEN_KEY_ALIAS").orNull
 val storeSecret = providers.environmentVariable("FRANKEN_STORE_PASSWORD").orNull
@@ -39,6 +39,8 @@ android {
     }
     buildTypes {
         release {
+            isDebuggable = false
+            isJniDebuggable = false
             isMinifyEnabled = false
             if (canSignRelease) signingConfig = signingConfigs.getByName("externalRelease")
         }

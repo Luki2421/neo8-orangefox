@@ -36,10 +36,14 @@ export GITHUB_WORKSPACE="$PWD"
 bash .github/scripts/build-erofs.sh
 bash .github/scripts/build-secilc.sh
 bash .github/scripts/build-xzjni.sh
-./gradlew :app:assembleDebug :app:lintDebug
+bash .github/scripts/build-test-release.sh
 ```
 
-W GitHub Actions kompilacja testowa buduje APK debug, sprawdza podpisy APK i nakładki RRO i porównuje odciski certyfikatów. Certyfikat debug może się różnić między maszynami i uruchomieniami.
+Do testów wydajności używaj wariantu **release**. Skrypt buduje go z wyłączonym debugowaniem i uruchamia Android Lint. Wynik znajdziesz w `app/build/outputs/apk/release/`. GitHub Actions sprawdza flagę debugowania w gotowym APK, obecność natywnego dekodera XZ dla arm64 oraz zgodność podpisów APK i nakładki RRO z certyfikatem testowym.
+
+Każde uruchomienie skryptu tworzy osobny klucz testowy poza repozytorium i usuwa go po zakończeniu. Pakiet `FrankenFlasher-release-test-build…` służy do testów. Instalacja jako aktualizacja wersji podpisanej innym kluczem może się nie powieść. Przed ewentualną deinstalacją zachowaj dane aplikacji.
+
+Aby porównać prędkość rozpakowywania ROM-u, użyj tego samego telefonu, pliku OTA, liczby wątków i miejsca zapisu. Porównaj w logach prędkość w MB/s i wiersz `Pomiar` z informacją o użytym dekoderze XZ.
 
 ## Wydanie
 
