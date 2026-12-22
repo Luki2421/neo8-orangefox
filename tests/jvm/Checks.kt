@@ -2,6 +2,7 @@ import pl.luki.frankenflasher.I18n
 import pl.luki.frankenflasher.firmware.*
 import pl.luki.frankenflasher.fastboot.*
 import pl.luki.frankenflasher.usb.UsbFastbootTransport
+import pl.luki.frankenflasher.franken.BootChain
 import pl.luki.frankenflasher.franken.CilGenfs
 import pl.luki.frankenflasher.franken.HybridZip
 import pl.luki.frankenflasher.franken.SuperBuilder
@@ -48,10 +49,11 @@ private class Scenario(
     val before = plan.describe()
     val ops get() = usb.commands.filterNot { it.startsWith("getvar:") || it.startsWith("download:") }
     val steps = mutableListOf<String>()
+    val logs = mutableListOf<String>()
     var exception: Exception? = null
     fun run(reconnect: (Long) -> Fastboot = { error("Unexpected reconnect") }): Scenario {
         try {
-            FirmwareFlasher(fw, opt, {}, { steps.add(it) }, { _, _ -> }, reconnect).run(fb, plan)
+            FirmwareFlasher(fw, opt, { logs.add(it) }, { steps.add(it) }, { _, _ -> }, reconnect).run(fb, plan)
         } catch (e: FastbootException) { exception = e }
         catch (e: DeviceHungException) { exception = e }
         catch (e: java.io.IOException) { exception = e }
@@ -216,27 +218,17 @@ fun main() {
             java.util.zip.ZipFile(build(keep)).use { zip ->
                 fun text(name: String) = zip.getInputStream(zip.getEntry(name)).bufferedReader().use { it.readText() }
                 val inZip = zip.getEntry("BOOTLOADER/recovery.img") != null
-                val bat = "flash --slot=all recovery " in text("flash_all.bat")
-                val sh = "flash --slot=all recovery " in text("flash_all.sh")
-                val rec = "pw a recovery " in text("META-INF/com/google/android/update-binary")
+                val bat = "call :put %1 recovery " in text("flash_all.bat")
+                val sh = "put \"§1\" recovery ".replace('§', '$') in text("flash_all.sh")
+                val rec = "pw \"§1\" recovery ".replace('§', '$') in text("META-INF/com/google/android/update-binary")
                 val id = if (keep) "E01" else "E02"
                 checkCase("$id Hybrid ZIP, keepRecovery=$keep", listOf(inZip, bat, sh, rec).all { it == !keep } && zip.getEntry("SYSTEM/system.img") != null,
                     "obraz recovery w ZIP=$inZip, BAT=$bat, SH=$sh, recovery=$rec")
             }
         }
-        fun checkScripts(id: String, bat: String, sh: String) {
-            val checks = listOf("reboot fastboot", "--set-active=a", "-w", "reboot")
-            checkCase(id, checks.all { "%FB% $it || goto err" in bat } &&
-                bat.indexOf("%FB% -w") < bat.indexOf("%FB% --set-active=a") &&
-                listOf(bat, sh).all { "snapshot-update cancel" !in it && "getvar snapshot-update-status" in it } &&
-                sh.indexOf("$" + "FB -w") < sh.indexOf("--set-active=a"), "BAT / SH")
-        }
-        java.util.zip.ZipFile(build(true)).use { zip ->
-            fun script(ext: String) = zip.getInputStream(zip.getEntry("flash_all.$ext")).bufferedReader().use { it.readText() }
-            checkScripts("E05 kontrole Hybrid ZIP", script("bat"), script("sh"))
-        }
         SuperFlasher({}).build(folder, 8L shl 20)
-        checkScripts("E06 kontrole Super Flasher", folder.resolve("flash_all.bat").readText(), folder.resolve("flash_all.sh").readText())
+        checkCase("E05 Super Flasher: skrypty bez łańcucha startowego i recovery", listOf("bat", "sh").all { x ->
+            folder.resolve("flash_all.$x").readText().let { "SUPER" in it && "recovery " !in it.substringAfter("slot") && "LANCUCH" !in it } }, "-")
         val dup = input("EXTRA/boot.img")
         val duplicate = runCatching { build(true) }.exceptionOrNull()
         checkCase("E03 powtórzone boot.img w Hybrid ZIP", duplicate is java.io.IOException && duplicate.message.orEmpty().contains("boot.img"), duplicate?.message ?: "-")
@@ -368,6 +360,124 @@ fun main() {
         val error = runCatching { SingleImagePlan.read(s.fb, "boot_b", image("boot", ByteArray(16384))) }.exceptionOrNull()
         checkCase("G04 za duży pojedynczy obraz", error is FastbootException && s.ops.isEmpty(), s.trace())
     }
+    bootChainChecks()
     println("Razem $count | OK ${count - fails} | FAIL $fails")
     if (fails != 0) exitProcess(1)
+}
+
+private val CORE = listOf("xbl", "xbl_config", "tz", "hyp")
+private val both = FlashOptions(switchSlot = false, bothSlots = true)
+
+private fun chainFolder(core: List<String> = CORE, aside: Set<String> = emptySet(), arb: (String) -> Int = { 3 }) = FirmwareFolder(mapOf(
+    "CRITICAL" to core.mapIndexed { i, n -> image(n, signedImage(64, arb(n), i)) } + image("abl", signedImage(32, 3, 9)) + image("dsp"),
+    "EXTRA" to listOf(image("driver")), "MODEM" to listOf(image("modem")),
+    "BOOTLOADER" to listOf(image("vbmeta", ByteArray(4096).also { "AVB0".toByteArray().copyInto(it) }), image("boot")), "SYSTEM" to listOf(image("system"))), aside = aside)
+
+private fun chainVars(slot: String = "a", drop: Set<String> = emptySet()) = vars(slot).apply {
+    for (n in CORE + listOf("abl", "dsp", "vbmeta", "modem", "boot")) {
+        this["has-slot:$n"] = "yes"
+        for (x in listOf("_a", "_b")) if (n + x !in drop) this["partition-size:$n$x"] = "0x10000"
+    }
+}
+
+private fun Scenario.flashed() = ops.filter { it.startsWith("flash:") }.map { it.removePrefix("flash:") }
+
+private fun bootChainChecks() {
+    run {
+        val chain = listOf("xbl_a", "xbl_ramdump", "tz", "tz_qti_config_b", "hyp_ac_config", "tme_config", "abl_b", "uefisecapp", "cpucp_dtb", "engineering_cdt")
+        val rest = listOf("boot_a", "init_boot", "vendor_boot_b", "dtbo", "vbmeta_system", "modem", "dsp", "splash", "vm-bootsys", "recovery")
+        checkCase("H01 podział firmware", chain.all { BootChain.known(it) } && rest.none { BootChain.known(it) || BootChain.contains("EXTRA", it) } &&
+            BootChain.contains("CRITICAL", "nieznana") && BootChain.contains("EXTRA", "oplus_sec") && !BootChain.contains("BOOTLOADER", "nieznana") &&
+            BootChain.ignored("driver.img") && !BootChain.contains("EXTRA", "driver"), "-")
+    }
+    run {
+        val got = listOf(64, 32).flatMap { b -> listOf(true, false).flatMap { t -> listOf(0, 1, 7).map { a -> BootChain.arbIndex(signedImage(b, a, a, typed = t)) == a } } }
+        val img = signedImage(64, 2, 1)
+        checkCase("H02 ARB z obrazów ELF 64- i 32-bitowych", got.all { it } && BootChain.arbIndex(ByteArray(8192)) == null &&
+            BootChain.arbIndex(img.copyOf(4100)) == null && BootChain.arbIndex(signedImage(32, -1, 1)) == null && BootChain.arbIndex(ByteArray(10)) == null, got.toString())
+    }
+    run {
+        val t = "source=x\narb_skipped=xbl,tz,abl\nedl_only=apdp\nincomplete=\narb_recheck=y\narb_restored=xbl\narb_recheck=z\narb_restored=tz\n"
+        checkCase("H03 obrazy odłożone przy rozpakowaniu", BootChain.aside(t) == setOf("abl") && BootChain.aside(null as String?).isEmpty(), BootChain.aside(t).toString())
+    }
+    run {
+        val s = Scenario(chainFolder(), both.copy(), chainVars()).run()
+        checkCase("H04 łańcuch startowy domyślnie zostaje, najpierw slot nieaktywny", s.exception == null &&
+            s.flashed() == listOf("dsp_b", "modem_b", "boot_b", "vbmeta_b", "dsp_a", "modem_a", "boot_a", "vbmeta_a", "system_a") &&
+            s.ops.none { it.startsWith("set_active:") } && "bez zmian" in s.before && "ŁAŃCUCH" !in s.before, s.trace())
+        val b = Scenario(chainFolder(), both.copy(), chainVars("b")).run()
+        checkCase("H05 aktywny slot b: najpierw a", b.exception == null && b.flashed().take(5) == listOf("dsp_a", "modem_a", "boot_a", "vbmeta_a", "dsp_b"), b.trace())
+    }
+    val on = both.copy(flashBootChain = true)
+    run {
+        val s = Scenario(chainFolder(), on.copy(), chainVars()).run()
+        val i = s.ops.indexOf("set_active:b"); val j = s.ops.indexOf("set_active:a")
+        val first = s.ops.take(maxOf(i, 0)).filter { it.startsWith("flash:") }; val second = s.ops.subList(maxOf(i, 0), maxOf(j, 0)).filter { it.startsWith("flash:") }
+        checkCase("H06 łańcuch na życzenie: telefon wskazuje na gotowy slot", s.exception == null && first.size == 9 && second.size == 9 &&
+            first.all { it.endsWith("_b") } && second.all { it.endsWith("_a") } && "flash:xbl_b" in first && "ŁAŃCUCH STARTOWY: 5" in s.before && "ARB 3" in s.before &&
+            s.ops.lastOrNull() == "reboot" && s.ops.count { it.startsWith("set_active:") } == 2, s.trace())
+    }
+    run {
+        val s = Scenario(chainFolder(), on.copy(), chainVars()) { if (it == "flash:tz_a") "FAILwrite error" else null }.run()
+        checkCase("H07 łańcuch, błąd w slocie aktywnym", s.exception != null && s.ops.last { it.startsWith("set_active:") } == "set_active:b" &&
+            "reboot" !in s.ops && s.logs.any { "Slot b kompletny i aktywny" in it }, s.logs.last())
+        val t = Scenario(chainFolder(), on.copy(), chainVars()) { if (it == "flash:tz_b") "FAILwrite error" else null }.run()
+        checkCase("H08 łańcuch, błąd w slocie nieaktywnym", t.exception != null && t.flashed().none { it.endsWith("_a") } &&
+            t.ops.none { it.startsWith("set_active:") } && t.logs.any { "Aktywny slot a i system bez zmian" in it }, t.logs.last())
+        val u = Scenario(chainFolder(), on.copy(), chainVars()) { if (it == "flash:xbl_b") "FAILflash not permitted" else null }.run()
+        checkCase("H09 fastbootd odmawia części łańcucha", u.exception != null && u.ops.none { it.startsWith("reboot") || it.startsWith("set_active:") } &&
+            u.flashed().none { it.endsWith("_a") }, u.trace())
+    }
+    run {
+        val a = Scenario(chainFolder(aside = setOf("uefisecapp")), on.copy(), chainVars()).run()
+        val b = Scenario(chainFolder(core = CORE - "tz"), on.copy(), chainVars()).run()
+        val c = Scenario(chainFolder(arb = { if (it == "hyp") 1000 else 3 }), on.copy(), chainVars()).run()
+        val d = Scenario(chainFolder(), on.copy(flashCritical = false, flashExtra = false), chainVars()).run()
+        checkCase("H10 niekompletny łańcuch zablokowany", listOf(a, b, c).all { it.plan.blocker != null && it.ops.isEmpty() } && "odłożonych" in a.before && "brak: tz" in b.before &&
+            "ARB obrazów: hyp" in c.before && d.exception == null && d.flashed().none { it.startsWith("xbl") }, a.before.lines()[1])
+        val e = Scenario(chainFolder(aside = setOf("uefisecapp")), both.copy(), chainVars()).run()
+        checkCase("H11 odłożone obrazy nie przeszkadzają bez łańcucha", e.exception == null && e.ops.lastOrNull() == "reboot", e.trace())
+    }
+    run {
+        val s = Scenario(chainFolder(), both.copy(), chainVars(drop = setOf("dsp_b"))).run()
+        checkCase("H12 telefon nie ma partycji", s.ops.isEmpty() && "Telefon nie ma partycji dsp_b" in s.plan.blocker.orEmpty(), s.plan.blocker ?: "-")
+    }
+    // fastbootd nie zapisuje modemu aktywnego slotu - reszta idzie w bootloaderze, gdzie "product" to inna nazwa
+    fun deferred(boot: MutableMap<String, String>): Pair<Scenario, UsbFastbootTransport> {
+        val usb = UsbFastbootTransport(boot)
+        val s = Scenario(chainFolder(), both.copy(), chainVars().apply { this["product"] = "RE6402L1" }) { if (it == "flash:modem_a") "FAILCommand not permitted" else null }
+        s.run { Fastboot(usb) {} }
+        return s to usb
+    }
+    run {
+        val (s, usb) = deferred(chainVars().apply { this["product"] = "canoe"; this["is-userspace"] = "no" })
+        val ops = usb.commands.filterNot { it.startsWith("getvar:") || it.startsWith("download:") }
+        checkCase("H13 modem w bootloaderze mimo innej nazwy product", s.exception == null && ops == listOf("flash:modem_a", "reboot"), ops.toString() + " | " + s.trace())
+        val (t, other) = deferred(chainVars().apply { this["product"] = "canoe"; this["is-userspace"] = "no"; this["serialno"] = "sim-2" })
+        checkCase("H14 inny telefon w bootloaderze", t.exception is DeviceHungException && other.commands.all { it.startsWith("getvar:") }, t.trace())
+        val (u, _) = deferred(chainVars("b").apply { this["product"] = "canoe"; this["is-userspace"] = "no" })
+        checkCase("H15 inny aktywny slot w bootloaderze", u.exception is DeviceHungException, u.trace())
+    }
+    run {
+        val s = Scenario(chainFolder(), FlashOptions(flashBootChain = true), chainVars()).run()
+        checkCase("H16 zmiana slotu z łańcuchem", s.exception == null && s.flashed().all { it.endsWith("_b") } && s.ops.takeLast(2) == listOf("set_active:b", "reboot"), s.trace())
+        val x = SingleImagePlan.read(Scenario(chainFolder(), v = chainVars()).fb, "xbl", image("xbl")).describe()
+        checkCase("H17 pojedynczy obraz łańcucha: ostrzeżenie", "9008" in x, x.lines().last())
+    }
+    val dir = Files.createTempDirectory("franken-chain-").toFile()
+    try {
+        fun put(path: String, d: ByteArray) = dir.resolve(path).apply { parentFile.mkdirs(); writeBytes(d) }
+        val sys = put("SYSTEM/system.img", ByteArray(4096) { 1 })
+        put("BOOTLOADER/boot.img", ByteArray(4096) { 2 })
+        CORE.forEachIndexed { i, n -> put("CRITICAL/$n.img", signedImage(64, 1, i)) }
+        put("super_groups.txt", "main 4194304 system,my_product\n".toByteArray())
+        put("franken_service.txt", "arb_skipped=abl\nincomplete=my_product,xbl_ramdump\n".toByteArray())
+        val groups = mapOf("SYSTEM" to listOf(sys), "BOOTLOADER" to listOf(dir.resolve("BOOTLOADER/boot.img")), "CRITICAL" to CORE.map { dir.resolve("CRITICAL/$it.img") })
+        fun zip(chain: Boolean, mix: Boolean) = runCatching { HybridZip({}).build(groups, dir, 8L shl 20, true, dir.resolve("t.zip"), true, "test", chain, null, mix) }.exceptionOrNull()?.message
+        val whole = zip(false, false); val mix = zip(false, true); val chain = zip(true, true)
+        checkCase("H18 miks na niepełnej bazie", whole.orEmpty().contains("my_product") && !whole.orEmpty().contains("xbl_ramdump") && mix == null, "sama baza: $whole | miks: $mix")
+        put("franken_service.txt", "arb_skipped=abl\n".toByteArray())
+        val aside = zip(true, true)
+        checkCase("H19 hybrid ZIP: łańcuch tylko kompletny", chain.orEmpty().contains("xbl_ramdump") && aside.orEmpty().contains("odłożonych (abl)"), "$aside")
+    } finally { dir.deleteRecursively() }
 }

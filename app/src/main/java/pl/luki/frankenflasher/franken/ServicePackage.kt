@@ -7,7 +7,6 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
-import java.io.RandomAccessFile
 import java.security.MessageDigest
 
 /**
@@ -61,8 +60,11 @@ class ServicePackage(
         /** Partycja z danymi egzemplarza / stanem, ktorej nie wolno zapisywac (nazwa bez _a/_b). */
         fun neverFlash(name: String) = matches(NEVER, name.lowercase().removeSuffix("_a").removeSuffix("_b"))
 
-        /** Bez bazy z OTA do porownania: partycje, ktorych pelne OTA OPLUS nie zawiera (konfiguracja NV/regionu - 5G, polityka debugowania). */
-        val EDL_ONLY = setOf("oplusstanvbk", "apdp")
+        /**
+         * Bez bazy z OTA do porownania: partycje, ktorych pelne OTA OPLUS nie zawiera (konfiguracja NV/regionu - 5G, polityka
+         * debugowania, opis plytki i parametry pamieci, plyta ze sterownikami USB).
+         */
+        val EDL_ONLY = setOf("oplusstanvbk", "apdp", "driver", "cdt", "ddr")
         private val RAWPROG = Regex("IMAGES/rawprogram\\d+\\.xml", RegexOption.IGNORE_CASE)
 
         /**
@@ -163,38 +165,8 @@ class ServicePackage(
             return back to kept
         }
 
-        /**
-         * Indeks anti-rollback obrazu Qualcomm (ELF64, secboot z metadanymi): ostatni niepusty segment PT_NULL = HASH,
-         * naglowek {version, common, qti, oem, hash_table, ...} (36 B), metadane OEM: major, minor, anti_rollback.
-         */
-        fun arbIndex(f: File): Int? = try {
-            RandomAccessFile(f, "r").use { r ->
-                val h = ByteArray(64); r.readFully(h)
-                if (h[0] != 0x7F.toByte() || h[1] != 'E'.code.toByte() || h[4] != 2.toByte() || h[5] != 1.toByte()) return null
-                fun u16(b: ByteArray, o: Int) = (b[o].toInt() and 0xff) or ((b[o + 1].toInt() and 0xff) shl 8)
-                fun u32(b: ByteArray, o: Int) = u16(b, o).toLong() or (u16(b, o + 2).toLong() shl 16)
-                fun u64(b: ByteArray, o: Int) = u32(b, o) or (u32(b, o + 4) shl 32)
-                val phOff = u64(h, 0x20); val phSize = u16(h, 0x36); val phNum = u16(h, 0x38)
-                if (phSize < 56 || phNum == 0) return null
-                var segOff = 0L; var segSize = 0L
-                for (i in phNum - 1 downTo 0) {
-                    val ph = ByteArray(56); r.seek(phOff + i.toLong() * phSize); r.readFully(ph)
-                    if (u32(ph, 0) == 0L && u64(ph, 0x20) > 0) { segOff = u64(ph, 0x08); segSize = u64(ph, 0x20); break }
-                }
-                if (segSize <= 0 || segSize > 1 shl 20 || segOff + segSize > r.length()) return null
-                val s = ByteArray(segSize.toInt()); r.seek(segOff); r.readFully(s)
-                var o = 0
-                while (o < 0x1000 && o + 36 <= s.size) {
-                    val ver = u32(s, o); val common = u32(s, o + 4); val qti = u32(s, o + 8); val oem = u32(s, o + 12); val ht = u32(s, o + 16)
-                    if (ver in 1..10 && common <= 0x1000 && oem in 12..0x4000 && ht <= 0x4000 && o + 36 + common + qti + oem <= s.size) {
-                        val m = (o + 36 + common + qti).toInt()
-                        return u32(s, m + 8).toInt()
-                    }
-                    o += 4
-                }
-                null
-            }
-        } catch (_: Exception) { null }
+        /** Indeks anti-rollback podpisanego obrazu Qualcomma (ELF 64- i 32-bitowy) - patrz [BootChain.arbIndex]. */
+        fun arbIndex(f: File): Int? = BootChain.arbIndex(f)
 
         /** Folder wyglada na pakiet serwisowy OPLUS. */
         fun looksLike(root: File) = File(root, "IMAGES").isDirectory && File(root, "META").isDirectory &&
@@ -417,9 +389,15 @@ class ServicePackage(
                 .map { File(b, it) }.firstOrNull { it.isFile } }
             baseXblArb = baseFile("xbl_config")?.let { arbIndex(it) }
             val arbUp = ArrayList<String>()
+            val noArb = ArrayList<String>()
             var arbOk = 0
             for ((n, g) in physGroup) {
-                val a = arbIndex(File(out, "$g/$n.img")) ?: continue      // bez podpisu ELF z metadanymi - bezpiecznik go nie dotyczy
+                val f = File(out, "$g/$n.img")
+                val a = arbIndex(f)
+                if (a == null) {      // bez podpisu ELF z metadanymi - bezpiecznik go nie dotyczy
+                    if (BootChain.known(n) && BootChain.isElf(f)) noArb += n
+                    continue
+                }
                 val b = baseFile(n)?.let { arbIndex(it) } ?: baseXblArb
                 when {
                     b == null -> arbSkip[n] = "ARB $a, " + tr("brak porownania z baza", "no base to compare", "нет сравнения с базой")
@@ -440,6 +418,8 @@ class ServicePackage(
                     (if (arbSkip.isNotEmpty()) "; set aside in _POMINIETE_ARB: ${arbSkip.entries.joinToString { "${it.key} (${it.value})" }}" else ""),
                 "  ARB (подписанные образы): совпадают с базой $arbOk" + (if (arbUp.isNotEmpty()) ", ВЫШЕ базы: ${arbUp.joinToString()}" else "") +
                     (if (arbSkip.isNotEmpty()) "; отложены в _POMINIETE_ARB: ${arbSkip.entries.joinToString { "${it.key} (${it.value})" }}" else "")))
+            if (noArb.isNotEmpty()) log(tr("  ARB nieodczytany (bez sprawdzenia): ${noArb.joinToString()}", "  ARB not readable (not checked): ${noArb.joinToString()}",
+                "  ARB не прочитан (не проверено): ${noArb.joinToString()}"))
             if (base == null) log(if (o.asBase)
                 tr("  UWAGA: brak bazy do porownania ARB - podpisane obrazy (xbl, abl, tz...) odlozone; mix z ta baza ich nie wgra (zostaje firmware z telefonu). Bez ponownego rozpakowania: Narzedzia -> ARB: porownaj odlozone obrazy (folder bazy z firmware, ktore masz w telefonie, albo partycje pobrane z serwera)",
                     "  WARNING: no base to compare ARB - signed images (xbl, abl, tz...) set aside; a mix on this base won't flash them (the phone keeps its firmware). Without extracting again: Tools -> ARB: compare set-aside images (a base folder with the firmware your phone runs, or partitions downloaded from the server)",
@@ -447,9 +427,9 @@ class ServicePackage(
             else tr("  UWAGA: nie wybrano folderu bazy - podpisane obrazy (xbl, abl, tz...) odlozone. Wybierz baze (rozpakowane OTA, ktore masz w telefonie) i powtorz, zeby weszly",
                 "  WARNING: no base folder - signed images (xbl, abl, tz...) set aside. Pick the base (extracted OTA you run) and repeat to include them",
                 "  ВНИМАНИЕ: не выбрана папка базы - подписанные образы (xbl, abl, tz...) отложены. Выберите базу и повторите"))
-            else if (o.asBase && arbSkip.isNotEmpty()) log(tr("  UWAGA: czesc firmware odlozona - mix wgra mieszanke (reszta zostaje z telefonu). Bezpieczniej: baza z tym samym ARB co telefon",
-                "  WARNING: part of the firmware set aside - a mix will flash a blend (the rest stays from the phone). Safer: a base with the same ARB as the phone",
-                "  ВНИМАНИЕ: часть прошивки отложена - микс прошьёт смесь. Надёжнее: база с тем же ARB, что и телефон"))
+            else if (o.asBase && arbSkip.isNotEmpty()) log(tr("  UWAGA: ARB tej bazy nizszy niz odniesienia - jej lancucha startowego nie da sie wgrac. Mix zostawia lancuch z telefonu; pewniejsza jest baza w tej samej wersji co firmware telefonu",
+                "  WARNING: this base has a lower ARB than the reference - its boot chain cannot be flashed. A mix keeps the phone's own; a base of the same version as the phone's firmware is safer",
+                "  ВНИМАНИЕ: ARB этой базы ниже эталона - её цепочку загрузки прошить нельзя. Микс оставляет цепочку телефона; надёжнее база той же версии, что и прошивка телефона"))
         }
         // --- pliki pomocnicze ---
         src.open(defPath).use { i -> File(out, "super_def.json").outputStream().use { i.copyTo(it) } }

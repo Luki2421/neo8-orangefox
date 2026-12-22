@@ -323,6 +323,12 @@ class Franken(
         return Result(groups)
     }
 
+    /** Telefon, dla ktorego jest firmware bazy - instalatory porownuja go z telefonem przed zapisem. */
+    fun phoneId(): PhoneId? {
+        val paths = listOf("build.prop", "etc/build.prop")
+        return PhoneId.of(readProps(File(baseDir, "SYSTEM/my_manifest.img"), paths), readProps(File(baseDir, "SYSTEM/vendor.img"), paths))
+    }
+
     /** Wlasciwosci z pierwszego istniejacego build.prop w obrazie (bez wypakowania). */
     private fun readProps(img: File?, paths: List<String>): Map<String, String> {
         if (img == null || !img.isFile) return emptyMap()

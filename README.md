@@ -1,4 +1,4 @@
-# Franken Flasher 2.9.55
+# Franken Flasher 2.9.56
 
 Aplikacja na Androida do pracy z firmware. Telefon z aplikacją steruje drugim telefonem przez USB OTG. Aplikacja potrafi rozpakować OTA, zbudować miks Franken, przygotować obraz super oraz paczkę Hybrid ZIP.
 
@@ -10,10 +10,36 @@ Pracuj na urządzeniu testowym z kopią danych i możliwością powrotu do fabry
 |---|---|---|
 | Sprawdź bez zapisu | Odczyt zmiennych fastbootd i plików wybranych do pełnego flashowania | Bez transferu obrazu, restartu, zmian OTA, slotów i danych |
 | OTG z przełączeniem slotu | Partycje ze slotami trafiają na slot przeciwny. Wspólne mogą zostać nadpisane | Plan wymienia usuwane partycje. Zwolnienie miejsca kosztem starego systemu wymaga włączonej opcji. OTG obejmuje wybrany obraz recovery |
-| OTG bez przełączenia | Zwykle bieżący slot. Przy opcji obu slotów fizyczne trafiają na A i B, logiczne na A, a po sukcesie aktywowany jest A | Opcja usunięcia drugiego slotu dotyczy slotu przeciwnego do celu. Użycie super_empty.img kasuje układ super |
+| OTG bez przełączenia | Zwykle bieżący slot. Przy opcji obu slotów fizyczne trafiają najpierw na slot nieaktywny, potem na aktywny, logiczne na A, a po sukcesie aktywowany jest A | Opcja usunięcia drugiego slotu dotyczy slotu przeciwnego do celu. Użycie super_empty.img kasuje układ super |
 | OTG z super.img | Pełny obraz zastępuje partycję super. Na A/B docelowy jest A. Opcja obu slotów dotyczy partycji fizycznych | Tracisz stary układ super. Opcja zachowania recovery dotyczy skryptów i ZIP |
-| Hybrid ZIP i flash_all | System na A, partycje fizyczne ze slotami na oba sloty. Wariant PC wymaga fastboot i czytelnego stanu OTA | Nadpisanie super. Opcja zachowania recovery domyślnie pomija recovery.img. Skrypty PC pytają o wyczyszczenie danych |
+| Hybrid ZIP i flash_all | System na A, partycje fizyczne ze slotami na oba sloty, zawsze najpierw nieaktywny. Wariant PC wymaga fastboot i czytelnego stanu OTA | Nadpisanie super. Opcja zachowania recovery domyślnie pomija recovery.img. Skrypty PC pytają o wyczyszczenie danych |
 | Pojedynczy obraz | Jedna wskazana partycja. Nazwa bez sufiksu na urządzeniu ze slotami wskazuje bieżący slot, jeśli partycja obsługuje sloty | Bez automatycznego usuwania innych partycji, zmiany slotu i restartu. Zapis nadpisuje wskazany cel |
+
+## Łańcuch startowy
+
+Łańcuch startowy to firmware, z którego startuje sam bootloader: `xbl`, `tz`, `hyp`, `aop`, `abl` i podobne partycje. Zły obraz albo indeks ARB niższy niż w telefonie kończy się trybem 9008, bez dostępu do fastboot.
+
+Od wersji 2.9.56 żaden instalator nie wgrywa go domyślnie: ani OTG, ani Hybrid ZIP, ani `flash_all`. Zostaje ten z telefonu, dlatego telefon powinien mieć już firmware tej samej wersji co baza. Dotyczy to też zwykłego folderu firmware, nie tylko miksu. Hybrid ZIP porównuje łańcuch telefonu z bazą i wypisuje różnice w recovery.
+
+Opcja w **Firmware → Opcje** włącza jego wgrywanie z tymi ograniczeniami:
+
+- tylko komplet: bez obrazów odłożonych przy rozpakowaniu pakietu EDL i z odczytanym ARB głównych obrazów,
+- Hybrid ZIP sprawdza w recovery ARB każdego podpisanego obrazu i przerywa przed zapisem, gdy telefon ma wyższy albo nie da się go odczytać,
+- OTG i `flash_all` pokazują ARB pakietu i proszą o zgodę, bo fastboot nie podaje ARB telefonu,
+- na czas zapisu aktywnego slotu telefon wskazuje na slot już zapisany,
+- łańcuch MediaTek nie jest obsługiwany, bo aplikacja nie odczytuje jego ARB.
+
+## Co sprawdzają instalatory
+
+| Kontrola przed zapisem | Hybrid ZIP w recovery | flash_all na PC | OTG |
+|---|---|---|---|
+| Model telefonu | tak | tak, przy innej nazwie pyta | nazwa i numer seryjny w planie |
+| Rozmiar super | tak | tak | tak |
+| Każda partycja istnieje i mieści obraz | tak | tak | tak |
+| SHA-256 obrazów | tak | nie | gdy pakiet ma sumy |
+| Odczyt z nośnika po zapisie | tak | nie, fastboot tego nie umie | nie |
+
+Błąd w slocie nieaktywnym zostawia aktywny slot i system bez zmian.
 
 ## Pełny flash przez OTG
 
@@ -27,7 +53,7 @@ Rozpakowanie OTA tworzy plik `franken-sha256.txt`. Wiersze zawierają nazwę par
 
 ## Testy i kompilacja
 
-Do testów JVM potrzebujesz JDK 17 i dystrybucji Kotlin 2.0.21 z poleceniami `kotlinc` i `kotlin` w PATH. Z katalogu projektu uruchom `sh tests/jvm/check.sh`. Testy używają symulatora USB i obrazów syntetycznych. Zestaw nie zastępuje prób na sprzęcie.
+Do testów JVM potrzebujesz JDK 17 i dystrybucji Kotlin 2.0.21 z poleceniami `kotlinc` i `kotlin` w PATH. Z katalogu projektu uruchom `sh tests/jvm/check.sh`. Testy używają symulatora USB i obrazów syntetycznych. Jeśli jest Python 3 i kompilator C, zestaw uruchamia też skrypt recovery i `flash_all` z gotowych paczek na atrapie telefonu (`tests/installers`), w powłokach mksh, busybox i dash. `flash_all.bat` jest sprawdzany, gdy są wine i mingw-w64. Zestaw nie zastępuje prób na sprzęcie.
 
 Do budowy użyj Linuksa, JDK 17, Android SDK 35 z Build Tools 35, NDK z kompilatorem LLVM dla arm64-v8a, CMake, autoconf, automake, libtool, pkg-config i flex. Ustaw ANDROID_HOME oraz ANDROID_NDK_HOME. Skrypty zbudowano z NDK 30.0.16248370. W CI używany jest NDK z obrazu ubuntu-latest, a jego dokładna wersja trafia do logu. Gradle Wrapper pobiera Gradle 8.11.1 i sprawdza SHA-256 archiwum.
 
@@ -36,17 +62,15 @@ export GITHUB_WORKSPACE="$PWD"
 bash .github/scripts/build-erofs.sh
 bash .github/scripts/build-secilc.sh
 bash .github/scripts/build-xzjni.sh
-bash .github/scripts/build-test-release.sh
+bash .github/scripts/build-release.sh
 ```
 
-Do testów wydajności używaj wariantu **release**. Skrypt buduje go z wyłączonym debugowaniem i uruchamia Android Lint. Wynik znajdziesz w `app/build/outputs/apk/release/`. GitHub Actions sprawdza flagę debugowania w gotowym APK, obecność natywnego dekodera XZ dla arm64 oraz zgodność podpisów APK i nakładki RRO z certyfikatem testowym.
-
-Każde uruchomienie skryptu tworzy osobny klucz testowy poza repozytorium i usuwa go po zakończeniu. Pakiet `FrankenFlasher-release-test-build…` służy do testów. Instalacja jako aktualizacja wersji podpisanej innym kluczem może się nie powieść. Przed ewentualną deinstalacją zachowaj dane aplikacji.
+Do testów wydajności używaj wariantu **release**. Skrypt buduje go z wyłączonym debugowaniem i uruchamia Android Lint. Wynik znajdziesz w `app/build/outputs/apk/release/`. GitHub Actions sprawdza flagę debugowania w gotowym APK, obecność natywnego dekodera XZ dla arm64 oraz zgodność podpisów APK i nakładki RRO ze stałym certyfikatem.
 
 Aby porównać prędkość rozpakowywania ROM-u, użyj tego samego telefonu, pliku OTA, liczby wątków i miejsca zapisu. Porównaj w logach prędkość w MB/s i wiersz `Pomiar` z informacją o użytym dekoderze XZ.
 
-## Wydanie
+## Podpis
 
-Poprzedni klucz wydawniczy należy traktować jako ujawniony. Pozostaje w historii Git. Przed dystrybucją trzeba przygotować nowy klucz oraz sprawdzić migrację podpisów aplikacji, nakładki i instalacji w ROM. Zmiana certyfikatu może uniemożliwić aktualizację istniejącej instalacji.
+APK i nakładka RRO są podpisane stałym kluczem `app/franken.p12` z tego repozytorium, więc kolejne wersje instalują się jako aktualizacja, także w ROM-ach z wbudowaną aplikacją. Klucz jest publiczny: podpis potwierdza zgodność aktualizacji, a nie to, kto zbudował APK. Pobieraj je z GitHub Actions tego repozytorium.
 
-Do `./gradlew :app:assembleRelease` wymagany jest zewnętrzny magazyn PKCS12. Przekaż zmienne przez lokalny menedżer sekretów lub chronione środowisko wydawnicze. Użyj `FRANKEN_KEYSTORE` z bezwzględną ścieżką poza repozytorium, `FRANKEN_KEY_ALIAS` z aliasem oraz `FRANKEN_STORE_PASSWORD` i `FRANKEN_KEY_PASSWORD` z hasłami. Bez tej konfiguracji zadanie wydania kończy się błędem. Nie dodawaj magazynu ani haseł do Git.
+Własny klucz podasz przez `FRANKEN_KEYSTORE` (bezwzględna ścieżka do pliku PKCS12), `FRANKEN_KEY_ALIAS`, `FRANKEN_STORE_PASSWORD` i `FRANKEN_KEY_PASSWORD`. Taki APK nie zainstaluje się jako aktualizacja wersji ze stałym kluczem. Workflow sprawdza stały certyfikat, więc przy innym kluczu trzeba zmienić w nim sumę.

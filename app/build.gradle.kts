@@ -7,15 +7,16 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// Release always needs an external keystore. Test builds supply their own disposable one.
-val releaseStore = providers.environmentVariable("FRANKEN_KEYSTORE").orNull?.takeIf { it.isNotBlank() }?.let { File(it) }
-val releaseAlias = providers.environmentVariable("FRANKEN_KEY_ALIAS").orNull
-val storeSecret = providers.environmentVariable("FRANKEN_STORE_PASSWORD").orNull
-val keySecret = providers.environmentVariable("FRANKEN_KEY_PASSWORD").orNull
-val canSignRelease = releaseStore?.let { store ->
-    store.isAbsolute && store.isFile && !store.canonicalFile.toPath().startsWith(rootProject.projectDir.canonicalFile.toPath())
-} == true &&
-    listOf(releaseAlias, storeSecret, keySecret).none { it.isNullOrBlank() }
+// Staly klucz podpisu w repo (swiadoma decyzja wlasciciela): nowe wersje instaluja sie jako aktualizacja, a aplikacja
+// i nakladka w ROM-ie maja ten sam podpis. Inny klucz: zmienne FRANKEN_KEYSTORE, _KEY_ALIAS, _STORE_PASSWORD, _KEY_PASSWORD.
+fun env(name: String) = providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
+val ownStore = env("FRANKEN_KEYSTORE")?.let { File(it) }
+if (ownStore != null) check(ownStore.isAbsolute && ownStore.isFile) { "FRANKEN_KEYSTORE: potrzebna bezwzgledna sciezka do istniejacego pliku PKCS12" }
+fun secret(name: String, builtIn: String) = if (ownStore == null) builtIn else checkNotNull(env(name)) { "FRANKEN_KEYSTORE jest ustawione, brakuje $name" }
+val signStore = ownStore ?: file("franken.p12")
+val signAlias = secret("FRANKEN_KEY_ALIAS", "franken")
+val signStorePass = secret("FRANKEN_STORE_PASSWORD", "frankenflasher")
+val signKeyPass = secret("FRANKEN_KEY_PASSWORD", "frankenflasher")
 
 android {
     namespace = "pl.luki.frankenflasher"
@@ -25,24 +26,25 @@ android {
         applicationId = "pl.luki.frankenflasher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 174
-        versionName = "2.9.55"
+        versionCode = 175
+        versionName = "2.9.56"
     }
     signingConfigs {
-        if (canSignRelease) create("externalRelease") {
-            storeFile = releaseStore
+        create("franken") {
+            storeFile = signStore
             storeType = "pkcs12"
-            storePassword = storeSecret
-            keyAlias = releaseAlias
-            keyPassword = keySecret
+            storePassword = signStorePass
+            keyAlias = signAlias
+            keyPassword = signKeyPass
         }
     }
     buildTypes {
+        debug { signingConfig = signingConfigs.getByName("franken") }
         release {
             isDebuggable = false
             isJniDebuggable = false
             isMinifyEnabled = false
-            if (canSignRelease) signingConfig = signingConfigs.getByName("externalRelease")
+            signingConfig = signingConfigs.getByName("franken")
         }
     }
     lint { checkReleaseBuilds = true }
@@ -74,26 +76,28 @@ dependencies {
 base { archivesName.set("FrankenFlasher-" + android.defaultConfig.versionName) }
 
 /**
- * Nakladka frameworka (RRO) dla miksu Franken z systemem AOSP: aapt2 + zipalign + apksigner z SDK, podpis tego samego wariantu co APK.
+ * Nakladka frameworka (RRO) dla miksu Franken z systemem AOSP: aapt2 + zipalign + apksigner z SDK, ten sam podpis co APK.
  * Gotowy plik trafia do assets aplikacji (franken_overlay.apk) - Franken dopisuje go do product/overlay.
  */
 abstract class FrankenOverlayTask : DefaultTask() {
     @get:InputDirectory abstract val sources: DirectoryProperty
-    @get:org.gradle.api.tasks.Optional @get:InputFile abstract val keystore: RegularFileProperty
-    @get:Input abstract val releaseVariant: Property<Boolean>
+    @get:InputFile abstract val keystore: RegularFileProperty
     @get:Input abstract val aliasName: Property<String>
+    @get:Internal abstract val storeSecret: Property<String>
+    @get:Internal abstract val keySecret: Property<String>
     @get:InputFile abstract val androidJar: RegularFileProperty
     @get:Input abstract val buildTools: Property<String>
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     @TaskAction
     fun build() {
-        check(keystore.isPresent) { "Release requires an external PKCS12 keystore and FRANKEN_* signing variables. See README." }
         val bt = File(buildTools.get())
         val src = sources.get().asFile
         val tmp = temporaryDir.apply { deleteRecursively(); mkdirs() }
         fun run(vararg cmd: Any) {
-            val p = ProcessBuilder(cmd.map { it.toString() }).redirectErrorStream(true).start()
+            // hasla przez srodowisko procesu, nie w argumentach polecenia
+            val p = ProcessBuilder(cmd.map { it.toString() }).redirectErrorStream(true)
+                .apply { environment().putAll(mapOf("FF_STORE" to storeSecret.get(), "FF_KEY" to keySecret.get())) }.start()
             val out = p.inputStream.bufferedReader().readText()
             check(p.waitFor() == 0) { "${cmd.first()} failed\n$out" }
         }
@@ -106,12 +110,8 @@ abstract class FrankenOverlayTask : DefaultTask() {
         run(File(bt, "zipalign"), "-f", "-p", "4", unsigned, aligned)
         val dst = outputDir.get().file("franken_overlay.apk").asFile
         dst.parentFile.mkdirs()
-        val release = releaseVariant.get()
-        run(File(bt, "apksigner"), "sign", "--ks", keystore.get().asFile,
-            "--ks-pass", if (release) "env:FRANKEN_STORE_PASSWORD" else "pass:android",
-            "--ks-key-alias", aliasName.get(),
-            "--key-pass", if (release) "env:FRANKEN_KEY_PASSWORD" else "pass:android",
-            "--out", dst, aligned)
+        run(File(bt, "apksigner"), "sign", "--ks", keystore.get().asFile, "--ks-pass", "env:FF_STORE",
+            "--ks-key-alias", aliasName.get(), "--key-pass", "env:FF_KEY", "--out", dst, aligned)
     }
 }
 
@@ -125,14 +125,12 @@ androidComponents {
                 ?: dir.listFiles()?.filter { it.resolve("aapt2").isFile }?.maxByOrNull { it.name })?.path
                 ?: error("brak build-tools z aapt2 w $dir")
         }
-        val release = variant.buildType == "release"
-        val signing = android.signingConfigs.findByName(if (release) "externalRelease" else "debug")
         val overlay = tasks.register<FrankenOverlayTask>("frankenOverlay" + variant.name.replaceFirstChar { it.uppercase() }) {
-            if (!release) dependsOn("validateSigningDebug")
             sources.set(layout.projectDirectory.dir("src/frankenOverlay"))
-            releaseVariant.set(release)
-            signing?.storeFile?.let { keystore.set(it) }
-            aliasName.set(signing?.keyAlias ?: "")
+            keystore.set(signStore)
+            aliasName.set(signAlias)
+            storeSecret.set(signStorePass)
+            keySecret.set(signKeyPass)
             androidJar.set(jar)
             buildTools.set(toolsPath)
         }

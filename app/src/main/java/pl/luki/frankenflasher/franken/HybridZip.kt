@@ -18,12 +18,11 @@ import java.util.zip.CRC32
  * i partycje logiczne w ich miejsca w super. Bez simg2img i bez 16 GB pliku super.img.
  *
  * Zasady:
- *  - recovery najpierw tylko sprawdza: rozmiar super (musi dac sie odczytac i byc rowny), kazda partycja
- *    istnieje i miesci obraz, naglowki plikow ZIP leza tam, gdzie zapisal je builder, SHA-256 kazdego obrazu;
- *    dopiero potem zapisuje - dokladnie [size] bajtow obrazu (partycje logiczne + zera do konca bloku 4 KB,
- *    jak w super.img), pierwszy blad konczy instalacje, slot A ustawiany dopiero po zapisaniu wszystkiego;
- *  - recovery, flash_all.sh i flash_all.bat wgrywaja te same partycje (recovery.img wg opcji keepRecovery)
- *    i wszystkie sprawdzaja rozmiar super w telefonie przed pierwszym zapisem;
+ *  - lancuch startowy (xbl, tz, abl... - [BootChain]) domyslnie NIE trafia do ZIP-a: zostaje ten z telefonu, recovery
+ *    porownuje go tylko z baza. Na zyczenie wchodzi w komplecie, a recovery sprawdza ARB kazdego podpisanego obrazu;
+ *  - recovery ([RecoveryScript]) i flash_all ([PcScripts]) najpierw tylko sprawdzaja telefon, rozmiar super i wszystkie
+ *    partycje, potem zapisuja slot nieaktywny, a dopiero po nim aktywny; recovery kazdy zapis odczytuje z nosnika;
+ *  - recovery, flash_all.sh i flash_all.bat wgrywaja te same partycje (recovery.img wg opcji keepRecovery);
  *  - builder po zapisaniu czyta ZIP ponownie (wlasny odczyt katalogu centralnego + java.util.zip) i sprawdza
  *    pozycje, dlugosci i SHA-256 obrazow; dopiero wtedy plik dostaje docelowa nazwe.
  */
@@ -39,9 +38,6 @@ class HybridZip(private val log: (String) -> Unit, private val progress: (Long, 
         var sha = ""
         val zip64 get() = size >= 0xFFFFFFFFL
     }
-
-    /** Odcinek kopiowania dd: bloki [bs] B; [skip], [seek], [count] w blokach. */
-    private class Seg(val bs: Long, val skip: Long, val seek: Long, val count: Long)
 
     companion object {
         private const val MB = 1L shl 20
@@ -62,24 +58,29 @@ class HybridZip(private val log: (String) -> Unit, private val progress: (Long, 
     }
 
     fun build(folder: File, superSizeIn: Long?, disableVbmeta: Boolean, out: File,
-              keepRecovery: Boolean = true, sizeFrom: String? = null): File {
+              keepRecovery: Boolean = true, sizeFrom: String? = null, flashChain: Boolean = false, phone: PhoneId? = null): File {
         val groups = (PHYS_GROUPS + "SYSTEM").associateWith { g ->
             File(folder, g).listFiles { f -> f.isFile && f.name.endsWith(".img") && f.length() > 0 }.orEmpty().sortedBy { it.name }
         }
-        return build(groups, folder, superSizeIn, disableVbmeta, out, keepRecovery, sizeFrom)
+        return build(groups, folder, superSizeIn, disableVbmeta, out, keepRecovery, sizeFrom, flashChain, phone)
     }
 
     /** [groups]: CRITICAL/EXTRA/MODEM/BOOTLOADER/SYSTEM -> obrazy (np. wynik Frankena), [layoutFolder]: skad rozmiar super
-     *  (super_def.json / super_groups.txt). [keepRecovery]: recovery.img nie trafia do zadnego instalatora. */
+     *  (super_def.json / super_groups.txt). [keepRecovery]: recovery.img nie trafia do zadnego instalatora.
+     *  [flashChain]: takze lancuch startowy, tylko kompletny; [phone]: telefon, dla ktorego jest firmware;
+     *  [mix]: [groups] to wynik Frankena, [layoutFolder] to folder bazy. */
     fun build(groups: Map<String, List<File>>, layoutFolder: File, superSizeIn: Long?, disableVbmeta: Boolean, out: File,
-              keepRecovery: Boolean = true, sizeFrom: String? = null): File {
+              keepRecovery: Boolean = true, sizeFrom: String? = null, flashChain: Boolean = false, phone: PhoneId? = null, mix: Boolean = false): File {
         val sysImgs = groups["SYSTEM"].orEmpty().filter { it.length() > 0 }.associateBy { it.name.removeSuffix(".img") }
-        val st = SuperFlasher(log).setup(layoutFolder, superSizeIn, sysImgs, sizeFrom)
+        val st = SuperFlasher(log).setup(layoutFolder, superSizeIn, sysImgs, sizeFrom, flashChain, mix)
         val plan = SuperBuilder(log).plan(st.images, st.group, st.groupMax, st.superSize)
         val physAll = PHYS_GROUPS.flatMap { g -> groups[g].orEmpty().filter { it.length() > 0 }.sortedBy { it.name }.map { g to it } }
             .sortedBy { (g, f) -> if (g == "BOOTLOADER" && f.name.startsWith("vbmeta")) 1 else 0 }
         val recImg = physAll.firstOrNull { it.second.name == "recovery.img" }
-        val phys = physAll.filter { !SuperFlasher.skipRecovery(it.second.name.removeSuffix(".img"), keepRecovery) }
+        val split = BootChain.split(physAll, flashChain, layoutFolder)
+        split.problem?.let { throw IOException(it) }
+        split.describe().forEach(log)
+        val phys = split.write.filter { !SuperFlasher.skipRecovery(it.second.name.removeSuffix(".img"), keepRecovery) }
         val recoveryNote = when {
             recImg == null -> tr("recovery: brak recovery.img w paczce - zostaje obecne", "recovery: no recovery.img in the package - current one stays", "recovery: в пакете нет recovery.img - остаётся текущий")
             keepRecovery -> tr("recovery: zachowane obecne (recovery.img pominiety we wszystkich instalatorach)", "recovery: current one kept (recovery.img skipped by all installers)", "recovery: текущий сохранён (recovery.img пропущен всеми установщиками)")
@@ -121,11 +122,22 @@ class HybridZip(private val log: (String) -> Unit, private val progress: (Long, 
         val images = physEntries.map { it.second } + metaEntry + logical.map { it.second }
         val layoutTxt = plan.offsets.entries.sortedBy { it.value }.joinToString("\n") { (n, off) -> "${n}_a $off ${st.images.getValue(n).length()}" } + "\n"
         entries += Entry("SUPER/super_layout.txt", null, layoutTxt.toByteArray(), 0)
-        entries += Entry("flash_all.bat", null, pcScriptBat(phys, st.images.keys.sorted(), st.superSize, recoveryNote).toByteArray(), 0)
-        entries += Entry("flash_all.sh", null, pcScriptSh(phys, st.images.keys.sorted(), st.superSize, recoveryNote).toByteArray(), 0)
+        val layoutNote = "Firmware na oba sloty, system na slot A. Slot B w super zostaje pusty - to NIE jest kopia zapasowa"
+        val pc = PcScripts(phys.map { (g, f) -> PcScripts.Img(f.name.removeSuffix(".img"), "$g/${f.name}", f.length()) }, st.superSize,
+            superMeta = metaEntry.name, logical = st.images.keys.sorted().map { it to "SYSTEM/$it.img" }, chain = split.chainInfo, phone = phone,
+            notes = listOf(layoutNote, recoveryNote))
+        entries += Entry("flash_all.bat", null, pc.bat().toByteArray(), 0)
+        entries += Entry("flash_all.sh", null, pc.sh().toByteArray(), 0)
         entries += Entry("META-INF/com/google/android/updater-script", null, "#FRANKEN-HYBRID\n".toByteArray(), 0)
         val binEntry = Entry("META-INF/com/google/android/update-binary", null, ByteArray(0), 0)
         entries += binEntry
+
+        // lancuch startowy bazy, ktorego nie wgrywamy: recovery porowna go z telefonem
+        val kept = if (split.flash) emptyList() else split.chain.map { (_, f) ->
+            val md = MessageDigest.getInstance("SHA-256")
+            f.inputStream().use { i -> val b = ByteArray(1 shl 20); while (true) { val n = i.read(b); if (n < 0) break; md.update(b, 0, n) } }
+            RecoveryScript.Img(f.name.removeSuffix(".img"), f.name, 0, 0, f.length(), hex(md.digest()))
+        }
 
         // --- zapis: najpierw obrazy (przesuniecia i SHA-256 znane), skrypt recovery na koncu ---
         val tmp = File(out.parentFile, out.name + ".part")
@@ -138,7 +150,12 @@ class HybridZip(private val log: (String) -> Unit, private val progress: (Long, 
             RandomAccessFile(tmp, "rw").use { raf ->
                 val buf = ByteArray(4 shl 20)
                 for (e in entries) {
-                    if (e === binEntry) e.bytes = recoveryScript(physEntries, metaEntry, logical, plan, st.superSize, recoveryNote).toByteArray()
+                    if (e === binEntry) {
+                        fun img(n: String, x: Entry, arb: Int? = null) = RecoveryScript.Img(n, x.name, x.headerOffset, x.dataOffset, x.size, x.sha, arb)
+                        e.bytes = RecoveryScript(physEntries.map { (n, x) -> img(n, x, split.arb[n]) }, img("super", metaEntry),
+                            logical.map { (n, x) -> img(n, x) to plan.offsets.getValue(n) }, st.superSize, kept, split.flash && split.chain.isNotEmpty(),
+                            phone, listOf(layoutNote, recoveryNote)).text().toByteArray()
+                    }
                     writeLocal(raf, e, written)
                     val crc = CRC32()
                     val md = MessageDigest.getInstance("SHA-256")
@@ -354,213 +371,4 @@ class HybridZip(private val log: (String) -> Unit, private val progress: (Long, 
         } catch (e: Exception) { fail("java.util.zip: $e") }
         if (names != written.map { it.name }.toSet()) fail("java.util.zip widzi inne pliki")
     }
-
-    // ------------------------------------------------------------ skrypty
-
-    /** Dokladnie [size] bajtow z ZIP-a (dane @ [src]) do celu od [dst]: bloki 1 MB, potem 4 KB, reszta po 1 B. */
-    private fun segs(src: Long, dst: Long, size: Long): List<Seg> {
-        if (src % MB != 0L || dst % MB != 0L) throw IOException("Wyrownanie: $src $dst $size")
-        val out = ArrayList<Seg>()
-        val mb = size / MB
-        if (mb > 0) out += Seg(MB, src / MB, dst / MB, mb)
-        var done = mb * MB
-        val k4 = (size - done) / 4096
-        if (k4 > 0) out += Seg(4096, (src + done) / 4096, (dst + done) / 4096, k4)
-        done += k4 * 4096
-        if (size > done) out += Seg(1, src + done, dst + done, size - done)
-        return out
-    }
-
-    private fun wrArgs(s: List<Seg>) = s.joinToString(" ") { "${it.bs} ${it.skip} ${it.seek} ${it.count}" }
-    private fun rdArgs(s: List<Seg>) = s.joinToString(" ") { "${it.bs} ${it.skip} ${it.count}" }
-
-    private fun recoveryScript(phys: List<Pair<String, Entry>>, meta: Entry, logical: List<Pair<String, Entry>>,
-                               plan: SuperBuilder.Plan, superSize: Long, recoveryNote: String): String {
-        val images = phys.map { it.second } + meta + logical.map { it.second }
-        val s = StringBuilder(SCRIPT_HEAD.replace('§', '$'))
-        fun line(l: String) { s.append(l).append('\n') }
-        fun q(t: String) = t.replace("\"", "'").replace("$", "").replace("`", "'")
-        line("ui \"- Firmware: ${phys.size} partycji fizycznych na oba sloty; system: ${logical.size} partycji logicznych na slot A\"")
-        line("ui \"- Slot B w super zostaje pusty - to NIE jest kopia zapasowa / slot B stays empty - NOT a backup\"")
-        line("ui \"- ${q(recoveryNote)}\"")
-        line("ui \"- 1/2 Kontrola przed zapisem - nic nie jest zapisywane / pre-flight check - nothing is written\"")
-        line("command -v dd >/dev/null 2>&1 || die \"brak dd w recovery / no dd in recovery\"")
-        line("[ -e \"\$BD/super\" ] || die \"brak partycji super / no super partition\"")
-        line("wok \"\$BD/super\" super")
-        line("v=\$(secs \"\$BD/super\")")
-        line("[ -n \"\$v\" ] || die \"nie mozna odczytac rozmiaru super - nie wiadomo, czy ZIP pasuje do telefonu / cannot read super size\"")
-        line("[ \"\$v\" = ${superSize / 512} ] || die \"super w telefonie: \$v sektorow, w ZIP: ${superSize / 512} - inny model? / super size differs - wrong model?\"")
-        for ((n, e) in phys) line("need $n ${(e.size + 511) / 512}")
-        for (e in images) line("hdr ${e.headerOffset} ${e.headerOffset + 30} ${e.name.toByteArray(Charsets.UTF_8).size} \"${e.name}\"")
-        line("lg \"  partycje i uklad ZIP: ok\"")
-        line("SHA=")
-        line("for c in \"toybox sha256sum\" sha256sum \"busybox sha256sum\"; do")
-        line("  h=\$(printf abc | \$c 2>/dev/null); h=\${h%% *}")
-        line("  [ \"\$h\" = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad ] && { SHA=\$c; break; }")
-        line("done")
-        line("[ -n \"\$SHA\" ] || die \"brak sha256sum w recovery - nie mozna sprawdzic obrazow / no sha256sum in recovery\"")
-        line("ui \"- SHA-256: ${images.size} obrazow, ${images.sumOf { it.size } / MB} MB...\"")
-        for (e in images) line("chk \"${e.name}\" ${e.sha} ${rdArgs(segs(e.dataOffset, 0, e.size))}")
-        line("ui \"- Kontrola OK / check OK\"")
-        line("ui \"- 2/2 Zapis / writing\"")
-        line("for m in /system_root /system /vendor /product /odm /system_ext; do umount -l \$m 2>/dev/null; done")
-        line("ui \"- Partycje fizyczne slot A / physical partitions slot A\"")
-        for ((n, e) in phys) line("pw a $n ${wrArgs(segs(e.dataOffset, 0, e.size))}")
-        line("ui \"- Partycje fizyczne slot B / physical partitions slot B\"")
-        for ((n, e) in phys) line("pw b $n ${wrArgs(segs(e.dataOffset, 0, e.size))}")
-        // stare mapowania partycji logicznych (dm) - recovery (AERA) mogl je miec otwarte; po zmianie tablicy super
-        // zostalyby nieaktualne i odswiezanie partycji w recovery sie zawiesza
-        line("ui \"- super: odmapowanie starych partycji / unmapping old partitions\"")
-        line("for n in ${logical.joinToString(" ") { it.first }}; do for x in _a _b; do d=/dev/block/mapper/\$n\$x; [ -e \$d ] || continue; " +
-            "umount -l \$(grep \"\$(readlink -f \$d) \" /proc/mounts | cut -d' ' -f2) 2>/dev/null; " +
-            "dmctl delete \$n\$x >/dev/null 2>&1 || dmsetup remove \$n\$x >/dev/null 2>&1; lg \"  unmap \$n\$x\"; done; done")
-        // Virtual A/B: niedokonczona aktualizacja OTA (snapshoty) w /metadata zablokowalaby start z nowym super
-        // (to samo robi "fastboot snapshot-update cancel")
-        line("ui \"- Virtual A/B: czyszczenie stanu aktualizacji OTA / clearing OTA update state\"")
-        line("MNT=0; grep -q \" /metadata \" /proc/mounts || { mount /metadata 2>/dev/null && MNT=1; }")
-        line("if [ -d /metadata/ota ]; then rm -f /metadata/ota/state /metadata/ota/snapshot-boot 2>/dev/null; rm -rf /metadata/ota/snapshots/* 2>/dev/null; lg \"  /metadata/ota: stan wyczyszczony\"; fi")
-        line("[ \$MNT = 1 ] && umount /metadata 2>/dev/null")
-        line("ui \"- super: metadane / metadata\"")
-        line("wr \"\$BD/super\" super_meta ${wrArgs(segs(meta.dataOffset, 0, meta.size))}")
-        line("ui \"- super: partycje logiczne / logical partitions (slot a)\"")
-        for ((n, e) in logical) {
-            val off = plan.offsets.getValue(n)
-            line("ui \"  ${n}_a\"")
-            line("wr \"\$BD/super\" ${n}_a ${wrArgs(segs(e.dataOffset, off, e.size))}")
-            val pad = (4096 - e.size % 4096) % 4096
-            if (pad > 0) line("zf \"\$BD/super\" ${n}_a ${off + e.size} $pad")
-        }
-        line("sync")
-        line("echo 3 > /proc/sys/vm/drop_caches 2>/dev/null")
-        line("ui \"- Zapisano wszystko: ${phys.size} x 2 sloty + super (${logical.size}) / all written\"")
-        line("if command -v bootctl >/dev/null 2>&1; then")
-        line("  bootctl set-active-boot-slot 0 || { ui \"! Wszystko zapisane, ale bootctl nie ustawil slotu A - ustaw recznie: Reboot > Slot A\"; ui \"! All written, but bootctl failed - set slot A manually\"; exit 1; }")
-        line("  ui \"- Aktywny slot / active slot: a\"")
-        line("else ui \"- Ustaw slot A w recovery (Reboot > Slot A) / set slot A in recovery\"; fi")
-        line("ui \"- GOTOWE / DONE. Przy zmianie systemu zrob Format Data / Format Data when changing system\"")
-        line("exit 0")
-        return s.toString()
-    }
-
-    private fun pcScriptBat(phys: List<Pair<String, File>>, logical: List<String>, superSize: Long, recoveryNote: String): String {
-        val b = StringBuilder("@echo off\r\ncd /d \"%~dp0\"\r\nset FB=fastboot\r\nif exist platform-tools\\fastboot.exe set FB=platform-tools\\fastboot.exe\r\n")
-        b.append("echo Hybrid super flasher - telefon w BOOTLOADER (fastboot)\r\n")
-        b.append("echo Firmware na oba sloty, system na slot A. Slot B zostaje pusty - to NIE jest kopia zapasowa.\r\n")
-        b.append("echo ${recoveryNote.replace(Regex("[%&|<>^()\"]"), "")}\r\n%FB% devices || goto err\r\npause\r\n")
-        b.append(SuperFlasher.pcSuperCheckBat(superSize))
-        b.append(SuperFlasher.PC_OTA_BAT)
-        for ((g, f) in phys) b.append("%FB% flash --slot=all ${f.name.removeSuffix(".img")} \"$g\\${f.name}\" || goto err\r\n")
-        b.append("%FB% flash super \"SUPER\\super_meta.img\" || goto err\r\necho Ostatni etap w fastbootd / last stage in fastbootd\r\n%FB% reboot fastboot || goto err\r\n").append(SuperFlasher.PC_OTA_BAT)
-        for (n in logical) b.append("%FB% flash ${n}_a \"SYSTEM\\$n.img\" || goto err\r\n")
-        b.append("set \"W=\"\r\nset /p W=Wyczyscic dane / wipe data? (t/n): \r\nif /i \"%W%\"==\"t\" (%FB% -w || goto err)\r\nif /i \"%W%\"==\"y\" (%FB% -w || goto err)\r\n")
-        b.append("%FB% --set-active=a || goto err\r\n%FB% reboot || goto err\r\necho OK\r\npause\r\nexit /b 0\r\n:err\r\necho BLAD - sprawdz stan partycji i slotow / ERROR - check partitions and active slot\r\npause\r\nexit /b 1\r\n")
-        b.append(SuperFlasher.PC_BADSIZE_BAT)
-        return b.toString()
-    }
-
-    private fun pcScriptSh(phys: List<Pair<String, File>>, logical: List<String>, superSize: Long, recoveryNote: String): String {
-        val b = StringBuilder("#!/bin/sh\nset -e\ncd \"$(dirname \"$0\")\"\nFB=fastboot\n[ -x platform-tools/fastboot ] && FB=platform-tools/fastboot\n")
-        b.append("echo 'Hybrid super flasher - telefon w BOOTLOADER (fastboot)'\n")
-        b.append("echo 'Firmware na oba sloty, system na slot A. Slot B zostaje pusty - to NIE jest kopia zapasowa.'\n")
-        b.append("echo '${recoveryNote.replace("'", "")}'\n\$FB devices\n")
-        b.append(SuperFlasher.pcSuperCheckSh(superSize))
-        b.append(SuperFlasher.PC_OTA_SH)
-        for ((g, f) in phys) b.append("\$FB flash --slot=all ${f.name.removeSuffix(".img")} \"$g/${f.name}\"\n")
-        b.append("\$FB flash super SUPER/super_meta.img\necho 'Ostatni etap w fastbootd / last stage in fastbootd'\n\$FB reboot fastboot\n").append(SuperFlasher.PC_OTA_SH)
-        for (n in logical) b.append("\$FB flash ${n}_a \"SYSTEM/$n.img\"\n")
-        b.append("printf 'Wipe data? (y/n): '; read W\ncase \"\$W\" in y|Y|t|T) \$FB -w ;; esac\n\$FB --set-active=a\n\$FB reboot\necho OK\n")
-        return b.toString()
-    }
 }
-
-/** Funkcje skryptu recovery (§ = $). Zmienne bez "local" - zgodne z mksh, ash i dash. */
-private const val SCRIPT_HEAD = """#!/sbin/sh
-# Franken Flasher - hybrid super flasher (recovery)
-# 1) kontrola - nic nie jest zapisywane: rozmiar super, kazda partycja istnieje i miesci obraz,
-#    pliki ZIP leza tam, gdzie zapisal je builder (przepakowany ZIP = odmowa), SHA-256 kazdego obrazu
-# 2) zapis dokladnie tych bajtow; pierwszy blad konczy instalacje; slot A dopiero po zapisaniu wszystkiego
-OUTFD=/proc/self/fd/§2
-ZIP="§3"
-LOG="§{ZIP%.*}.log"
-echo "Franken hybrid §(date)" > "§LOG" 2>/dev/null || LOG=/tmp/franken_hybrid.log
-ui() { echo "ui_print §1" >> §OUTFD; echo "ui_print" >> §OUTFD; echo "§1" >> "§LOG"; }
-lg() { echo "§1" >> "§LOG"; }
-die() {
-  ui "! §1"
-  ui "! PRZERWANO PRZED ZAPISEM - nic nie zostalo zapisane"
-  ui "! ABORTED BEFORE WRITING - nothing was written"
-  exit 1
-}
-fail() {
-  sync
-  ui "! BLAD ZAPISU / WRITE ERROR: §1"
-  ui "! Zapis zatrzymany, slot NIE zostal przelaczony / stopped, slot NOT switched"
-  ui "! Nie uruchamiaj systemu - wgraj ZIP ponownie albo flash_all na PC"
-  ui "! Do not boot - flash the ZIP again or use flash_all on PC"
-  exit 1
-}
-BD=/dev/block/bootdevice/by-name
-[ -d "§BD" ] || BD=/dev/block/by-name
-# rozmiar w sektorach 512 B; liczby porownywane jako tekst albo male (powloka recovery bywa 32-bitowa)
-secs() {
-  v=§(blockdev --getsz "§1" 2>/dev/null)
-  case "§v" in ''|*[!0-9]*) v=§(cat "/sys/class/block/§(basename "§(readlink -f "§1")")/size" 2>/dev/null) ;; esac
-  case "§v" in ''|*[!0-9]*) v= ;; esac
-  echo "§v"
-}
-# wok SCIEZKA NAZWA - partycja zapisywalna (nie zablokowana flaga ro)
-wok() {
-  [ -w "§1" ] || die "§2: brak prawa zapisu / not writable"
-  [ "§(cat "/sys/class/block/§(basename "§(readlink -f "§1")")/ro" 2>/dev/null)" = 1 ] && die "§2: partycja tylko do odczytu (ro) / read-only partition"
-  return 0
-}
-# need NAZWA SEKTORY - partycja fizyczna (para _a/_b albo pojedyncza) istnieje, jest zapisywalna i miesci obraz
-need() {
-  if [ -e "§BD/§{1}_a" ] || [ -e "§BD/§{1}_b" ]; then l="§{1}_a §{1}_b"; else l=§1; fi
-  for p in §l; do
-    [ -e "§BD/§p" ] || die "brak partycji §p / partition §p not found"
-    wok "§BD/§p" §p
-    v=§(secs "§BD/§p")
-    [ -n "§v" ] || die "nie mozna odczytac rozmiaru §p / cannot read size of §p"
-    [ "§v" -ge "§2" ] || die "§p za mala: §v sektorow, obraz potrzebuje §2 / §p too small"
-  done
-}
-# hdr NAGLOWEK POZ_NAZWY DL_NAZWY NAZWA - plik lezy tam, gdzie zapisal go builder
-SIG=§(printf 'PK\003\004')
-hdr() {
-  [ "§(dd if="§ZIP" bs=1 skip=§1 count=4 2>/dev/null)" = "§SIG" ] &&
-  [ "§(dd if="§ZIP" bs=1 skip=§2 count=§3 2>/dev/null)" = "§4" ] ||
-    die "ZIP zmieniony (przepakowany albo uszkodzony): §4 nie lezy tam, gdzie zapisal go Franken / ZIP repacked or damaged"
-}
-# rd bs skip count ... - dane obrazu z ZIP-a na stdout
-rd() { while [ §# -ge 3 ]; do dd if="§ZIP" bs=§1 skip=§2 count=§3 2>/dev/null; shift 3; done; }
-# chk NAZWA SHA256 bs skip count ...
-chk() {
-  n=§1; h0=§2; shift 2
-  h=§(rd "§@" | §SHA); h=§{h%% *}
-  [ "§h" = "§h0" ] || die "§n: SHA-256 niezgodne - ZIP uszkodzony / checksum mismatch, damaged ZIP"
-  lg "  sha256 ok §n"
-}
-# wr CEL NAZWA bs skip seek count ... - zapis dokladnie tych bajtow; blad = koniec
-wr() {
-  t=§1; n=§2; shift 2
-  while [ §# -ge 4 ]; do
-    dd if="§ZIP" of="§t" bs=§1 skip=§2 seek=§3 count=§4 conv=notrunc 2>>"§LOG" || fail "§n"
-    shift 4
-  done
-  lg "  ok §n"
-}
-# zf CEL NAZWA OD ILE - zera do konca ostatniego bloku 4 KB partycji logicznej (jak w super.img)
-zf() { dd if=/dev/zero of="§1" bs=1 seek=§3 count=§4 conv=notrunc 2>>"§LOG" || fail "§2"; }
-# pw a|b NAZWA bs skip seek count ... - partycja fizyczna w slocie a/b (pojedyncza tylko przy a)
-pw() {
-  s=§1; n=§2; shift 2
-  if [ -e "§BD/§{n}_a" ] || [ -e "§BD/§{n}_b" ]; then t=§{n}_§s; else [ "§s" = a ] || return 0; t=§n; fi
-  ui "  §t"
-  wr "§BD/§t" "§t" "§@"
-}
-ui "- Log: §LOG"
-ui "**************************************"
-ui " Franken Flasher - hybrid super flasher"
-ui "**************************************"
-"""

@@ -28,6 +28,8 @@ data class FlashOptions(
     var useSuperImage: Boolean = true,
     /** Hybrid ZIP i flash_all: recovery.img pomijany przez wszystkie instalatory (zostaje obecne recovery). */
     var keepRecovery: Boolean = true,
+    /** Takze lancuch startowy (xbl, tz, abl...): tylko komplet, wymaga CRITICAL + EXTRA. Domyslnie zostaje z telefonu. */
+    var flashBootChain: Boolean = false,
 )
 
 /** Drugi telefon przestal odpowiadac - dalsze flashowanie nie ma sensu. */
@@ -45,12 +47,16 @@ class FirmwareFlasher(
     private lateinit var fb: Fastboot
     private lateinit var plan: FlashPlan
     private var bootloader = false
+    /** Zaczal sie zapis czegos, z czego telefon korzysta (aktywny slot, super). */
+    private var activeTouched = false
     private var attempted = false
+    /** Slot, z ktorego telefon wystartuje po restarcie (set_active). */
+    private var active: String? = null
     private val saved = mutableListOf<String>()
 
     private fun reconnectChecked(timeout: Long): Fastboot {
         val next = reconnect(timeout)
-        plan.requireConnection(next, userspace = !bootloader)
+        plan.requireConnection(next, userspace = !bootloader, active = active)
         return next
     }
 
@@ -78,6 +84,11 @@ class FirmwareFlasher(
         log("OK: $cmd")
     }
 
+    private fun activate(slot: String) {
+        change("set_active:$slot", 30_000L)
+        active = slot
+    }
+
     private fun validatePlan(confirmed: FlashPlan): FlashPlan {
         val actual = FlashPlan.read(fb, fw, options)
         actual.blocker?.let { throw FastbootException(it) }
@@ -93,6 +104,7 @@ class FirmwareFlasher(
         fb = initial
         confirmed.blocker?.let { throw FastbootException(it) }
         plan = validatePlan(confirmed)
+        active = plan.current
         val max = minOf(Fastboot.PIECE_LIMIT, fb.maxDownloadSize())
         val patched = mutableMapOf<DocImage, ImageSource>()
         for (file in plan.images) {
@@ -110,6 +122,7 @@ class FirmwareFlasher(
         if (dryRun) return
         try {
             if (plan.cancelSnapshot) {
+                activeTouched = true
                 change("snapshot-update:cancel")
                 if (fb.getVar("snapshot-update-status").trim() != "none")
                     throw FastbootException("OTA: snapshot-update-status != none")
@@ -119,16 +132,28 @@ class FirmwareFlasher(
                 return
             }
             val deferred = mutableListOf<Pair<String, ImageSource>>()
-            for (write in plan.physical) {
+            val first = plan.firstPass
+            for ((i, write) in plan.physical.withIndex()) {
+                if (i == first) {
+                    // przerwany zapis aktywnego slotu nie moze zostawic telefonu z niepelnym lancuchem startowym
+                    if (plan.chainWritten && first > 0) plan.inactive?.let { activate(it) }
+                    activeTouched = true
+                }
                 step("fastbootd: ${write.target}")
                 val image = patched[write.file] ?: write.file
                 try { transfer(write.target, image) }
                 catch (e: RemoteFailure) {
                     if (e.cmd != "flash:${write.target}" || !e.reason.contains("not permitted", true)) throw e
+                    // restart z czescia lancucha startowego moglby skonczyc sie w trybie 9008
+                    if (write.chain) throw FastbootException(tr("fastbootd nie pozwala zapisać ${write.target}, a łańcuch startowy wgrywam tylko w całości.",
+                        "fastbootd refuses ${write.target}; the boot chain is flashed only as a full set.",
+                        "fastbootd не разрешает запись ${write.target}, а цепочка загрузки прошивается только целиком."))
                     deferred += write.target to image
                     log("${write.target} → bootloader")
                 }
             }
+            if (active != plan.current) plan.current?.let { activate(it) }
+            activeTouched = true
 
             plan.superFile?.let {
                 step("super.img")
@@ -168,14 +193,23 @@ class FirmwareFlasher(
                     change("erase:$p", 600_000L)
                 }
             }
-            if (plan.hasSlots && (plan.slot != plan.current || plan.superFile != null))
-                change("set_active:${plan.slot}", 30_000L)
+            if (plan.hasSlots && (plan.slot != plan.current || plan.superFile != null)) activate(plan.slot)
             if (plan.rebootAtEnd) change("reboot", 30_000L)
             step(tr("Gotowe. Zapisano $count partycji.", "Done. Flashed $count partitions.", "Готово. Записано разделов: $count."))
         } catch (e: Exception) {
             if (attempted) {
                 log(tr("Przerwano. Potwierdzone zapisy: ", "Stopped. Confirmed writes: ") + saved.joinToString().ifEmpty { "—" })
-                log(tr("Sprawdź stan telefonu przed uruchomieniem systemu.", "Check device state before booting."))
+                val done = plan.inactive
+                log(when {
+                    !activeTouched && plan.hasSlots -> tr("Aktywny slot ${plan.current} i system bez zmian - telefon uruchomi się jak wcześniej.",
+                        "Active slot ${plan.current} and the system are untouched - the phone boots as before.",
+                        "Активный слот ${plan.current} и система не изменены - телефон загрузится как раньше.")
+                    active != null && active == done && active != plan.current -> tr(
+                        "Slot $done kompletny i aktywny, slot ${plan.current} zapisany częściowo. Nie uruchamiaj systemu - podłącz telefon i wgraj jeszcze raz.",
+                        "Slot $done is complete and active, slot ${plan.current} is partly written. Do not boot the system - connect the phone and flash again.",
+                        "Слот $done полный и активный, слот ${plan.current} записан частично. Не запускайте систему - подключите телефон и прошейте снова.")
+                    else -> tr("Sprawdź stan telefonu przed uruchomieniem systemu.", "Check device state before booting.")
+                })
             }
             throw e
         }

@@ -24,6 +24,10 @@ data class SingleImagePlan private constructor(
         if (logical && size != capacity) appendLine("resize: $capacity B → $size B")
         else appendLine("$size B")
         if (target == "super") appendLine(tr("Zastąpienie całego układu super.", "Replaces the entire super layout."))
+        if (pl.luki.frankenflasher.franken.BootChain.known(target)) appendLine(tr(
+            "UWAGA: to część łańcucha startowego. Zły obraz albo niższy ARB = telefon nie wstanie (tryb 9008).",
+            "WARNING: this is part of the boot chain. A wrong image or a lower ARB = the phone will not boot (9008 mode).",
+            "ВНИМАНИЕ: это часть цепочки загрузки. Неверный образ или более низкий ARB = телефон не загрузится (режим 9008)."))
     }
 
     fun run(fb: Fastboot, progress: (Long, Long) -> Unit) {

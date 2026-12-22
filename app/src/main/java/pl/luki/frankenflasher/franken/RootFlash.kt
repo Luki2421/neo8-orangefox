@@ -13,14 +13,8 @@ import pl.luki.frankenflasher.tr
  *    dd z pliku (nie z potoku), fsync, oproznienie cache urzadzenia i SHA-256 odczytane z nosnika.
  */
 object RootFlash {
-    private val BOOT_CHAIN = listOf("xbl*", "abl", "tz", "hyp", "devcfg", "keymaster", "aop*", "shrm", "cpucp*", "qupfw",
-        "uefi", "uefisecapp", "imagefv", "multiimg*", "featenabler", "tzsc", "storsec", "apdp", "rtice", "pdp*", "soccp*", "secretkeeper")
-
-    /** Partycja lancucha startowego / TrustZone (nazwa z _a/_b albo bez). */
-    fun bootChain(name: String): Boolean {
-        val n = name.lowercase().removeSuffix("_a").removeSuffix("_b")
-        return BOOT_CHAIN.any { if (it.endsWith("*")) n.startsWith(it.dropLast(1)) else n == it }
-    }
+    /** Partycja lancucha startowego / TrustZone (nazwa z _a/_b albo bez) - wspolna lista [BootChain]. */
+    fun bootChain(name: String): Boolean = BootChain.known(name)
 
     private val SAFE_NAME = Regex("[A-Za-z0-9_][A-Za-z0-9_.\\-]*")
     private val SAFE_PATH = Regex("/[A-Za-z0-9_./\\-]+")

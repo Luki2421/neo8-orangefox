@@ -25,11 +25,16 @@ class FirmwareFolder(
     groups: Map<String, List<DocImage>>,
     missing: Set<String> = emptySet(),
     hashes: Map<String, String> = emptyMap(),
+    /** Podpisane obrazy lancucha startowego odlozone przy rozpakowaniu pakietu EDL - komplet jest niepelny. */
+    val aside: Set<String> = emptySet(),
 ) {
     val missing = missing.toSet()
     val hashes = hashes.toMap()
     val groups = groups.mapValues { it.value.toList() }
     operator fun get(g: String): List<DocImage> = groups[g].orEmpty()
+    private val arb = java.util.concurrent.ConcurrentHashMap<DocImage, Int>()
+    /** Indeks anti-rollback obrazu; null = brak podpisu ELF albo nieczytelny. Czytany raz na folder. */
+    fun arb(img: DocImage): Int? = arb.getOrPut(img) { pl.luki.frankenflasher.franken.BootChain.arbIndex(img.size) { img.open() } ?: -1 }.takeIf { it >= 0 }
     fun summary(): String = GROUPS.joinToString("\n") { g ->
         val l = this[g]
         if (l.isEmpty()) "$g: -" else "$g: ${l.size} (${l.sumOf { it.size } / (1 shl 20)} MB)"
@@ -45,7 +50,8 @@ class FirmwareFolder(
             val available = groups.values.flatten().map { it.base }.toSet()
             val required = mutableSetOf<String>()
             val hashes = mutableMapOf<String, String>()
-            metadata("franken_service.txt")?.lineSequence()?.firstOrNull { it.startsWith("incomplete=") }
+            val service = metadata("franken_service.txt")
+            service?.lineSequence()?.firstOrNull { it.startsWith("incomplete=") }
                 ?.substringAfter('=')?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.let { required.addAll(it) }
             val system = groups["SYSTEM"].orEmpty().map { it.base }.toSet()
             val absent = mutableSetOf<String>()
@@ -69,7 +75,7 @@ class FirmwareFolder(
                     if (digest != "-") hashes[name] = digest
                 }
             }
-            return FirmwareFolder(groups, absent + (required - available), hashes)
+            return FirmwareFolder(groups, absent + (required - available), hashes, pl.luki.frankenflasher.franken.BootChain.aside(service))
         }
 
         fun fromDirectory(dir: java.io.File): FirmwareFolder {

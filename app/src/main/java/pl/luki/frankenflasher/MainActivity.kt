@@ -415,6 +415,9 @@ class MainActivity : Activity() {
         ui.toggle(cOpt, tr("bez przelaczania: oba sloty (fizyczne a+b, logiczne a)", "no switching: both slots (physical a+b, logical a)", "без переключения: оба слота (физические a+b, логические a)"), { opt.bothSlots }, { opt.bothSlots = it })
         ui.toggle(cOpt, tr("vbmeta off (wylacz weryfikacje)", "vbmeta off (disable verification)", "vbmeta выкл. (отключить проверку)"), { opt.disableVbmeta }, { opt.disableVbmeta = it })
         ui.toggle(cOpt, "CRITICAL + EXTRA", { opt.flashCritical }, { opt.flashCritical = it; opt.flashExtra = it })
+        ui.toggle(cOpt, tr("także łańcuch startowy (xbl, tz, abl…) - ryzyko 9008", "also the boot chain (xbl, tz, abl…) - 9008 risk", "также цепочка загрузки (xbl, tz, abl…) - риск 9008"),
+            { opt.flashBootChain }, { opt.flashBootChain = it; if (it) confirmBootChain() }, danger = true)
+        bootChainSwitch = cOpt.getChildAt(cOpt.childCount - 1) as android.widget.Switch
         ui.toggle(cOpt, "MODEM", { opt.flashModem }, { opt.flashModem = it })
         ui.toggle(cOpt, tr("super_empty.img (jesli jest)", "super_empty.img (if present)", "super_empty.img (если есть)"), { opt.useSuperEmpty }, { opt.useSuperEmpty = it }, danger = true)
         ui.toggle(cOpt, tr("bez przełączania: usuń slot przeciwny do docelowego", "delete other-slot partitions from super", "удалить разделы другого слота из super"), { opt.deleteOtherSlot }, { opt.deleteOtherSlot = it }, danger = true)
@@ -807,14 +810,17 @@ class MainActivity : Activity() {
         prefs.getString("frFromBase", null)?.let { v -> frOpt.fromBase = v.split(',').filter { it.isNotBlank() }.toMutableSet() }
         prefs.getString("frResult", null)?.let { txt ->
             val groups = LinkedHashMap<String, MutableList<pl.luki.frankenflasher.firmware.DocImage>>()
+            val aside = HashSet<String>(); val bases = LinkedHashSet<File>()
             var ok = true
             txt.lines().filter { it.contains('|') }.forEach { l ->
                 val (g, path) = l.split('|', limit = 2)
                 val f = File(path)
                 if (!f.isFile) ok = false else groups.getOrPut(g) { ArrayList() } += pl.luki.frankenflasher.firmware.DocImage(f)
+                if (g != "SYSTEM") f.parentFile?.parentFile?.let { bases += it }
             }
+            bases.forEach { aside += pl.luki.frankenflasher.franken.BootChain.aside(it) }
             if (ok && groups.isNotEmpty()) {
-                frResult = FirmwareFolder(groups)
+                frResult = FirmwareFolder(groups, aside = aside)
                 log(tr("Ostatni Franken gotowy do flashowania (bez ponownego budowania):\n", "Last Franken ready to flash (no rebuild needed):\n", "Последний Franken готов к прошивке (без повторной сборки):\n") + frResult!!.summary())
             }
         }
@@ -1835,6 +1841,7 @@ class MainActivity : Activity() {
                         val action = when {
                             plan.cancelSnapshot -> tr("Anuluj OTA", "Cancel OTA")
                             plan.wipeData -> tr("Flash i usuń dane", "Flash and erase data")
+                            plan.chainWritten -> tr("Flash z łańcuchem startowym", "Flash with the boot chain", "Прошить с цепочкой загрузки")
                             else -> "Flash"
                         }
                         dialog.setPositiveButton(action) { _, _ ->
@@ -2015,7 +2022,7 @@ class MainActivity : Activity() {
                 frOpt.extraApks = if (prefs.getBoolean("frApps", true)) extraApks(log = true) else emptyList()
                 frOpt.adbKeys = if (frOpt.bootDebug) readAdbKeys() else null
                 val r = pl.luki.frankenflasher.franken.Franken(b, d, out, File(filesDir, "franken_work"), tools, ::log, ::setStep).build(frOpt)
-                val fw = FirmwareFolder(r.groups.mapValues { (_, l) -> l.map { pl.luki.frankenflasher.firmware.DocImage(it) } })
+                val fw = FirmwareFolder(r.groups.mapValues { (_, l) -> l.map { pl.luki.frankenflasher.firmware.DocImage(it) } }, aside = pl.luki.frankenflasher.franken.BootChain.aside(b))
                 frResult = fw
                 saveFranken(r)
                 log(tr("== FRANKEN GOTOWY (${(System.currentTimeMillis() - t0) / 1000} s) ==\n", "== FRANKEN READY (${(System.currentTimeMillis() - t0) / 1000} s) ==\n", "== FRANKEN ГОТОВ (${(System.currentTimeMillis() - t0) / 1000} с) ==\n") + fw.summary())
@@ -2096,6 +2103,7 @@ class MainActivity : Activity() {
         val sizeFrom = if (typed != null) tr("wpisany recznie", "entered manually", "введён вручную")
             else tr("odczytany z telefonu (getvar partition-size:super)", "read from the phone (getvar partition-size:super)", "прочитан с телефона (getvar partition-size:super)")
         val keepRec = opt.keepRecovery
+        val chain = opt.flashBootChain
         exec.execute {
             busy = true
             try {
@@ -2132,7 +2140,7 @@ class MainActivity : Activity() {
                     val sys = groups["SYSTEM"].orEmpty().associateBy { it.name.removeSuffix(".img") }
                     val deb = debloatTool().apply(sys, debloatSet(), debloatWork(), ::setStep)
                     groups["SYSTEM"] = deb.values.toList()
-                    pl.luki.frankenflasher.franken.HybridZip(::log, ::setProgress).build(groups, folder, size, vbmetaOff(deb != sys), zip, keepRec, sizeFrom)
+                    pl.luki.frankenflasher.franken.HybridZip(::log, ::setProgress).build(groups, folder, size, vbmetaOff(deb != sys), zip, keepRec, sizeFrom, chain, phoneOf(folder))
                     log(tr("Recovery (OrangeFox/AERA/TWRP): Install -> ${zip.name}. PC: rozpakuj ZIP i uruchom flash_all.bat w bootloaderze.",
                         "Recovery (OrangeFox/AERA/TWRP): Install -> ${zip.name}. PC: extract the ZIP and run flash_all.bat in bootloader.",
                         "Recovery (OrangeFox/AERA/TWRP): Install -> ${zip.name}. ПК: распакуйте ZIP и запустите flash_all.bat в режиме bootloader."))
@@ -2140,7 +2148,7 @@ class MainActivity : Activity() {
                     setStep(tr("Budowanie super.img", "Building super.img", "Сборка super.img"))
                     val sys = File(folder, "SYSTEM").listFiles { f -> f.isFile && f.name.endsWith(".img") && f.length() > 0 }.orEmpty().associateBy { it.name.removeSuffix(".img") }
                     val imgs = debloatTool().apply(sys, debloatSet(), debloatWork(), ::setStep)
-                    pl.luki.frankenflasher.franken.SuperFlasher(::log, ::setProgress).build(folder, size, imgs, vbmetaOff(imgs != sys), keepRec, sizeFrom)
+                    pl.luki.frankenflasher.franken.SuperFlasher(::log, ::setProgress).build(folder, size, imgs, vbmetaOff(imgs != sys), keepRec, sizeFrom, chain, phoneOf(folder))
                 }
                 log(tr("Super flasher gotowy w ${(System.currentTimeMillis() - t0) / 1000} s: ${folder.path}", "Super flasher ready in ${(System.currentTimeMillis() - t0) / 1000} s: ${folder.path}", "Super flasher готов за ${(System.currentTimeMillis() - t0) / 1000} с: ${folder.path}"))
                 setStep(tr("Super flasher gotowy", "Super flasher ready", "Super flasher готов"))
@@ -2462,7 +2470,8 @@ class MainActivity : Activity() {
         if (busy) { log(tr("Trwa inna operacja - poczekaj az sie skonczy", "Another operation is running - wait until it finishes", "Выполняется другая операция - дождитесь её окончания")); return }
         val groups = (frankenGroups() ?: return).mapValues { it.value.toMutableList() }.toMutableMap()
         groups.values.flatten().firstOrNull { !it.isFile }?.let { log(tr("Brak pliku ${it.path} - zbuduj Franken ponownie", "Missing ${it.path} - build Franken again", "Отсутствует ${it.path} - соберите Franken заново")); return }
-        val base = frBase ?: groups["SYSTEM"]?.firstOrNull { it.parentFile?.parentFile?.let { d -> File(d, "CRITICAL").isDirectory } == true }?.parentFile?.parentFile
+        // firmware miksu lezy w folderze bazy, z ktorej go zbudowano - to z niego bierzemy uklad, model i ARB
+        val base = listOf("BOOTLOADER", "CRITICAL", "MODEM", "EXTRA").firstNotNullOfOrNull { groups[it]?.firstOrNull()?.parentFile?.parentFile } ?: frBase
         if (base == null) { log(tr("Wybierz folder bazy (Neo 8)", "Pick the base folder (Neo 8)", "Выберите папку базы (Neo 8)")); return }
         if (!hasAllFiles()) { requestAllFiles(); return }
         val typed = superEdit.text.toString().trim().toLongOrNull()?.takeIf { it > 0 }
@@ -2473,6 +2482,7 @@ class MainActivity : Activity() {
         val sizeFrom = if (typed != null) tr("wpisany recznie", "entered manually", "введён вручную")
             else tr("odczytany z telefonu (getvar partition-size:super)", "read from the phone (getvar partition-size:super)", "прочитан с телефона (getvar partition-size:super)")
         val keepRec = opt.keepRecovery
+        val chain = opt.flashBootChain
         if (size == null && !File(base, "super_def.json").isFile && !File(base, "super_groups.txt").isFile) {
             log(tr("Folder bazy nie ma super_groups.txt ani super_def.json - rozpakuj baze w tej aplikacji (zakladka OTA), wpisz rozmiar super (Neo 8: 18790481920) albo raz podlacz telefon (Polacz)",
                 "Base folder has no super_groups.txt or super_def.json - extract the base in this app (OTA tab), enter the super size (Neo 8: 18790481920) or connect the phone once (Connect)",
@@ -2488,7 +2498,7 @@ class MainActivity : Activity() {
                 val sys = groups["SYSTEM"].orEmpty().associateBy { it.name.removeSuffix(".img") }
                 groups["SYSTEM"] = debloatTool().apply(sys, debloatSet(), debloatWork(), ::setStep).values.toMutableList()
                 // Franken zawsze wymaga wylaczonej weryfikacji: obrazy dawcy i poprawione nie pasuja do vbmeta bazy
-                pl.luki.frankenflasher.franken.HybridZip(::log, ::setProgress).build(groups, base, size, vbmetaOff(true), zip, keepRec, sizeFrom)
+                pl.luki.frankenflasher.franken.HybridZip(::log, ::setProgress).build(groups, base, size, vbmetaOff(true), zip, keepRec, sizeFrom, chain, phoneOf(base), mix = true)
                 log(tr("Recovery (TWRP/AERA/OrangeFox): Install -> FrankenFlasher/${zip.name}, potem Format Data (zmiana systemu). Gotowe w ${(System.currentTimeMillis() - t0) / 1000} s",
                     "Recovery (TWRP/AERA/OrangeFox): Install -> FrankenFlasher/${zip.name}, then Format Data (system change). Done in ${(System.currentTimeMillis() - t0) / 1000} s",
                     "Recovery (TWRP/AERA/OrangeFox): Install -> FrankenFlasher/${zip.name}, затем Format Data (смена системы). Готово за ${(System.currentTimeMillis() - t0) / 1000} с"))
@@ -2497,6 +2507,37 @@ class MainActivity : Activity() {
                 log(tr("BLAD Franken hybrid: $e", "Franken hybrid ERROR: $e", "ОШИБКА гибридного Franken: $e")); setStep(tr("BLAD Franken hybrid", "Franken hybrid ERROR", "ОШИБКА гибридного Franken"))
             } finally { debloatWork().deleteRecursively(); busy = false; setProgress(0, 0) }
         }
+    }
+
+    private var bootChainSwitch: android.widget.Switch? = null
+
+    /** Wlaczenie lancucha startowego: co to znaczy i kiedy konczy sie trybem 9008. Bez zgody przelacznik wraca. */
+    private fun confirmBootChain() {
+        fun off() { bootChainSwitch?.isChecked = false }
+        AlertDialog.Builder(this).setTitle(tr("Wgrywać łańcuch startowy?", "Flash the boot chain?", "Прошивать цепочку загрузки?"))
+            .setMessage(tr(
+                "To część firmware, z której startuje sam bootloader: xbl, tz, hyp, abl i podobne. Miks jej nie potrzebuje.\n\n" +
+                    "Zły obraz albo niższy ARB niż w telefonie kończy się trybem 9008, bez fastboota. Wyższy ARB zostaje w telefonie na stałe.\n\n" +
+                    "Aplikacja wgra ją tylko w komplecie. Hybrid ZIP porówna ARB z telefonem w recovery; przez OTG i na PC tego sprawdzić się nie da.",
+                "This is the firmware the bootloader itself starts from: xbl, tz, hyp, abl and similar. A mix does not need it.\n\n" +
+                    "A wrong image, or an ARB lower than the phone's, ends in 9008 mode without fastboot. A higher ARB stays in the phone for good.\n\n" +
+                    "The app flashes it only as a full set. The hybrid ZIP compares ARB with the phone in recovery; over OTG and on a PC this cannot be checked.",
+                "Это часть прошивки, с которой запускается сам загрузчик: xbl, tz, hyp, abl и подобные. Миксу она не нужна.\n\n" +
+                    "Неверный образ или ARB ниже, чем в телефоне, - это режим 9008 без fastboot. Более высокий ARB останется навсегда.\n\n" +
+                    "Приложение прошивает её только целиком. Гибридный ZIP сравнит ARB с телефоном в recovery; через OTG и на ПК это проверить нельзя."))
+            .setPositiveButton(tr("Włącz", "Enable", "Включить"), null)
+            .setNegativeButton(tr("Zostaw z telefonu", "Keep the phone's", "Оставить как в телефоне")) { _, _ -> off() }
+            .setOnCancelListener { off() }.show()
+    }
+
+    /** Telefon, dla ktorego jest firmware w [base]; null = nie odczytano (instalator tylko ostrzeze). */
+    private fun phoneOf(base: File): pl.luki.frankenflasher.franken.PhoneId? {
+        val id = try {
+            pl.luki.frankenflasher.franken.Franken(base, base, base, File(filesDir, "franken_work"), pl.luki.frankenflasher.franken.erofsTools(this, ::log), ::log).phoneId()
+        } catch (e: Exception) { log("${base.name}: $e"); null }
+        log(if (id != null) tr("Instalator sprawdzi telefon: ${id.label}", "The installer will check the phone: ${id.label}", "Установщик проверит телефон: ${id.label}")
+            else tr("Nie odczytano modelu telefonu z bazy - instalator go nie sprawdzi", "Phone model not found in the base - the installer cannot check it", "Модель телефона в базе не найдена - установщик её не проверит"))
+        return id
     }
 
     /** vbmeta: wylaczona weryfikacja, gdy uzytkownik tak ustawil albo obrazy sa zmienione (Franken, debloat). */

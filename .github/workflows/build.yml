@@ -25,9 +25,12 @@ jobs:
         with:
           # cache zalezy takze dla tej galezi (domyslnie zapis tylko na glownej) - mniej pobieran z Maven Central (HTTP 429)
           cache-read-only: ${{ github.event_name == 'pull_request' }}
-      - name: JVM flash regression tests (no device)
+      - name: Flash and installer regression tests (no device)
+        timeout-minutes: 15
         run: |
           set -euo pipefail
+          # powloki jak w recovery (mksh + toybox, busybox) do testow skryptu z hybrid ZIP
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=30 install -y -qq mksh toybox busybox
           curl --retry 3 -fLsS https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip -o "$RUNNER_TEMP/kotlin.zip"
           echo "0352c0a45bd22f80f6b26e485cd04da8047baa5de54865281fb9f89a4a7bcf2a  $RUNNER_TEMP/kotlin.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/kotlin.zip" -d "$RUNNER_TEMP/kotlin"
@@ -46,9 +49,9 @@ jobs:
       - name: Natywny dekoder XZ (liblzma, arm64, NDK)
         timeout-minutes: 8
         run: bash .github/scripts/build-xzjni.sh
-      - name: Build and lint release APK with a temporary test key
+      - name: Build and lint release APK
         run: |
-          if ! bash .github/scripts/build-test-release.sh; then
+          if ! bash .github/scripts/build-release.sh; then
             find app/build -name lint-results-release.txt -exec grep -E 'Error: |errors?, [0-9]+ warnings?' {} \; || true
             exit 1
           fi
@@ -90,10 +93,11 @@ jobs:
           apk_cert=$(signer_digest "$RUNNER_TEMP/app.signers")
           rro_cert=$(signer_digest "$RUNNER_TEMP/rro.signers")
           [[ "$apk_cert" =~ ^[[:xdigit:]]{64}$ && "$apk_cert" == "$rro_cert" ]]
-          [[ "$apk_cert" == "$(cat build/test-signer.sha256)" ]]
-          echo "Verified APK and RRO against the temporary test certificate"
+          # certyfikat app/franken.p12 - inny oznacza, ze APK nie zainstaluje sie jako aktualizacja
+          [[ "$apk_cert" == 31c1659086087449eb328a727927b60854b5d2d2b879999f12e0191998e8a185 ]]
+          echo "Verified APK and RRO against the permanent certificate"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: FrankenFlasher-release-test-build${{ github.run_number }}
+          name: FrankenFlasher-build${{ github.run_number }}
           if-no-files-found: error
           path: app/build/outputs/apk/release/*-release.apk

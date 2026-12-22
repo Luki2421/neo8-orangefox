@@ -5,8 +5,9 @@ local.properties
 .idea/
 app/src/main/jniLibs/
 
-# Local Android signing material
+# Local Android signing material (staly klucz aplikacji jest w repo celowo)
 *.p12
+!app/franken.p12
 *.jks
 *.keystore
 keystore.properties
