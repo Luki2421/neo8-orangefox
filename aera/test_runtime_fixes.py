@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 from boot_ramdisk import read_recovery
 from secure_element_bundle import verified_reference
 from runtime_fixes import (device_usb, init_sections, strongbox_files,
-                           validate_runtime_fixes, STRONGBOX_LAUNCHER, PRIVATE_LIBS)
+                           validate_runtime_fixes, SIDELOAD_ADBD, STRONGBOX_LAUNCHER, PRIVATE_LIBS)
 
 
 class UsbModel:
@@ -31,6 +31,7 @@ class UsbModel:
         self.bound = False
         self.links = {}
         self.stopped = set()
+        self.running = set()
         self.binds = 0
 
     def set(self, key, value):
@@ -68,6 +69,9 @@ class UsbModel:
                     self.props[args[1]] = args[2]
                 elif op == 'stop':
                     self.stopped.add(args[1])
+                    self.running.discard(args[1])
+                elif op == 'start':
+                    self.running.add(args[1])
 
 
 def check_usb(generic, device):
@@ -90,6 +94,8 @@ def check_usb(generic, device):
             assert model.props['sys.usb.ffs.mtp.ready'] == '0'
             model.set('sys.usb.config', mode)
             assert not model.bound, mode
+            # In sideload the endpoint belongs to minadbd, which recovery starts itself.
+            assert ('adbd' in model.running) == (mode in ('adb', 'mtp,adb')), (mode, model.running)
             before = model.binds
             for prop in order:
                 model.set(prop, '1')
@@ -111,7 +117,12 @@ def check_usb(generic, device):
         assert str(exc) == 'MTP not ready'
     else:
         raise AssertionError('Missed premature MTP bind')
-    print(f'PASS: {cases} USB mode transitions, both readiness orders and direct transitions')
+    # Prove the model detects the reference rule that ran adbd beside minadbd.
+    model = UsbModel(source + '\n' + SIDELOAD_ADBD)
+    model.set('sys.usb.config', 'none')
+    model.set('sys.usb.config', 'sideload')
+    assert 'adbd' in model.running, 'Missed adbd during sideload'
+    print(f'PASS: {cases} USB mode transitions, both readiness orders, direct transitions, sideload without adbd')
 
 
 def main():

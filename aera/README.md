@@ -1,6 +1,6 @@
 # AERA dla realme Neo8 — eksperyment kompilacji
 
-## Stan aktualny (15.12.2026)
+## Stan aktualny (23.12.2026)
 
 - Gałąź `aera-neo8-sync`, workflow `.github/workflows/aera-build.yml` (ręcznie lub
   automatycznie po pushu zmian w `aera/**`). Obraz: artefakt
@@ -10,10 +10,11 @@
   dźwięk z głośnika działa, ale to eksperyment.
 - Potwierdzone 15.12.2026: odszyfrowanie z wartościami KeyMint tylko ze stocka (obrazy
   680e2c1 i 4c02e4d).
-- Do potwierdzenia na telefonie: Format Data po ZIP-ie, który przepisuje Super (łatka
-  0013, obraz z 9a72a9a), instalacja ZIP-a po Format Data bez restartu (łatka 0014),
-  oczekiwanie hooka na start sterownika Wi-Fi, restart po instalacji ZIP, backup
-  i przywracanie partycji Super (łatka 0012).
+- Do potwierdzenia na telefonie: krótszy start Wi-Fi (`neo8-wlan-mac`), Format Data po
+  ZIP-ie, który przepisuje Super (łatka 0013), i przy zajętym /data (łatka 0015),
+  instalacja ZIP-a po Format Data bez restartu (łatka 0014), zachowanie AERA po
+  instalacji ROM-u, ADB sideload, oczekiwanie hooka na start sterownika Wi-Fi, restart
+  po instalacji ZIP, backup i przywracanie partycji Super (łatka 0012).
 - Domyślnie Wi-Fi startuje dopiero na żądanie (rozgrzewanie: plik `AERA/wifi-prewarm`).
   persist: do zapisu w vold (Weaver/TEE), tylko do odczytu w chroocie audio.
 - Logi: `AERA/logs/neo8-before-reboot.log` (+ `.prev.log`), `AERA/logs/lastrecoverylog.log`,
@@ -516,8 +517,8 @@ wiązania czytelne) i w `test_install_mounts.py`.
 Wolne Wi-Fi (~30 s po odszyfrowaniu): `icnss2` czeka 2 × 10 s na adres MAC z usługi DMS
 modemu, który w recovery jest wyłączony (`Unable to get MAC from DMS after retries`),
 a HAL kończy pierwszą próbę po 20 s (`Driver Loading Timed-out`). Wymusza to drzewo
-urządzenia (`use-nv-mac`); plik MAC tego nie omija, więc bez modemu lub zmiany jądra/DT
-nie da się tego skrócić.
+urządzenia (`use-nv-mac`); plik MAC tego nie omija. Sprostowanie z 23.12.2026: czekanie
+da się pominąć bez modemu i bez zmiany jądra, zob. ostatnią sekcję.
 
 ## Z drzewa AERA dla GT8 Pro (lafa) — 12.12.2026
 
@@ -668,3 +669,52 @@ odmapowaniu (także nieudanym) i pokazuje `Stopped for Format Data until recover
 restarts: Wi-Fi`. `test_super_unmap.py` kompiluje też prawdziwe `Check_Pending_Merges`;
 bez łatki pierwszy przypadek (Wi-Fi włączone, potem ZIP) kończy się błędem.
 Obejście bez nowego obrazu: po Format Data restart do recovery, potem ZIP.
+
+## Wi-Fi, zajęte /data, zachowanie AERA i sideload — 23.12.2026
+
+Porównanie z oficjalnymi drzewami AERA dla macan (OnePlus 15R, ten sam SM8845), lafa,
+infiniti i dodge. Upstream nie ma nowszych zmian niż przypięte rewizje.
+
+- **Wi-Fi bez czekania na modem.** `icnss2` pyta usługę DMS modemu o adres MAC i dwa razy
+  czeka na nią 200 × 50 ms; w recovery modem nie działa. `aera/wifi/mac/` to adaptacja
+  pomocnika z drzewa infiniti (`f7fca59`): `neo8-wlan-mac` rejestruje lokalnie usługę DMS
+  (QRTR/QMI) i odpowiada na to jedno pytanie. Różnica: nie podaje adresu, tylko błąd
+  „MAC not provisioned” (16), dla którego sterownik ma osobną gałąź, więc używa tego
+  samego adresu co dotąd po czekaniu. Omija to też odwróconą kolejność bajtów, którą
+  AERA znalazła w stockowym module OnePlusa 15. Usługa prawdziwego modemu ma
+  pierwszeństwo, a bez pomocnika sterownik po prostu czeka jak dawniej. Startuje go
+  `neo8-wifi-service.sh` przed ładowaniem modułów i kończy się razem z tą usługą.
+  Prawdziwe funkcje sterownika Neo8 (`icnss_qmi_get_dms_mac`, `icnss_setup_dms_mac`,
+  skompilowane jednorazowo na hoście) czekały 20 s bez pomocnika i 0 s z nim. W maszynie
+  wirtualnej z QRTR jądra 6.11 odpowiedź przychodzi po kilku ms, także gdy sterownik
+  zapyta przed startem pomocnika. Z logu z 19.11 wynika start ok. 12 s zamiast ok. 33 s;
+  na telefonie niesprawdzone. Log: `Neo8 WLAN MAC` w `/tmp/neo8-wifi-service.log`.
+  `qrtr/` to niezmienione pliki linux-msm/qrtr `29e36ae` (BSD-3-Clause, sumy w
+  `wifi_config.py`).
+- **Format Data, gdy coś używa /data (łatka 0015).** Znalezione w kodzie i odtworzone w
+  maszynie wirtualnej; z telefonu nikt tego dotąd nie zgłosił. Terminal otwarty w /data
+  albo przeglądarka i inne aplikacje w piaskownicy (montują katalogi z /data we własnej
+  przestrzeni nazw) trzymają stary system plików i mapowanie `userdata`: `dmctl delete`
+  się nie udaje, a `make_f2fs` kończy się `In use by the system!`. Oficjalne drzewa używają
+  `dmsetup remove -f` (podmiana tablicy na `error`), ale jądro odrzuca ją dla mapowania z
+  szyfrowaniem sprzętowym (`dm_table_construct_crypto_profile`: „more restrictive than
+  the old table's”), więc na tej platformie nic to nie daje. Łatka odłącza pozostałe
+  montowania starego /data, przez 2 s ponawia usunięcie, a potem zatrzymuje stary F2FS
+  (`F2FS_IOC_SHUTDOWN`: zapisuje, co ma, i nic więcej nie pisze) i uruchamia `make_f2fs`
+  przez drugie, tymczasowe mapowanie tej samej partycji; device mapper na to pozwala.
+  Gdy starego systemu plików nie da się zatrzymać, formatowanie się nie zaczyna, a dane
+  zostają. Kto trzyma /data, zapisuje recovery.log (`Neo8: the old /data is still open`).
+  Po takim formatowaniu trzeba uruchomić recovery ponownie, zanim użyje się /data.
+  Sprawdzone w maszynie wirtualnej (jądro 6.11, F2FS, udawane szyfrowanie sprzętowe, 10
+  scenariuszy, także z programem piszącym cały czas): dotychczasowy sposób i
+  `dmsetup remove -f` kończą się tym błędem, nowy formatuje, a `fsck` nie znajduje błędów.
+  `test_userdata_format.py` kompiluje prawdziwe `Wipe_F2FS` z modelem tych reguł jądra.
+- **Zachowanie AERA po instalacji ZIP-a.** `AERA_AB_DEVICE_WITH_RECOVERY_PARTITION := 1`,
+  jak w czterech oficjalnych drzewach. AERA kopiuje działające recovery do /tmp i po
+  ZIP-ie, który je zmienił, przywraca je w obu slotach (z SHA-256). Przełącznik
+  „Zachowaj zainstalowane AERA” w ustawieniach jest domyślnie włączony, ale zapisane
+  ustawienia ze starszego obrazu mogą zawierać 0. Przed ZIP-em, który ma wgrać inne
+  recovery, trzeba go wyłączyć. `test_build_flags.py` sprawdza, że ustawienia drzewa
+  docierają do flag kompilatora.
+- **ADB sideload.** Reguła `sys.usb.config=sideload` nie uruchamia już `adbd`: ten sam
+  punkt końcowy FunctionFS obsługuje wtedy `minadbd`. Tak samo w oficjalnych drzewach.

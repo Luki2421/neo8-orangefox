@@ -310,7 +310,7 @@ def synthetic_tree():
             return entries
         assert rs.validate_reboot_safety_image(image())['wifi_restart_after_install'] == 'disabled'
         expect_error(lambda: rs.validate_reboot_safety_image(image(**{
-            'system/bin/recovery': {'data': b'\x7fELF', 'mode': stat.S_IFREG | 0o755}})), 'patch 0012-0014')
+            'system/bin/recovery': {'data': b'\x7fELF', 'mode': stat.S_IFREG | 0o755}})), 'patch 0012-0015')
         expect_error(lambda: rs.validate_reboot_safety_image(image(**{
             'init.recovery.qcom.rc': {'data': b'on boot\n    start vendor.weaver_tms\n',
                                       'mode': stat.S_IFREG | 0o644}})), 'outside the ordered chain')

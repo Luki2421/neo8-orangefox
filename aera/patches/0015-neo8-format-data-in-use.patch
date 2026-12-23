@@ -1,0 +1,293 @@
+diff --git a/aera_userdata_format.hpp b/aera_userdata_format.hpp
+new file mode 100644
+index 0000000..1e0f2b8
+--- /dev/null
++++ b/aera_userdata_format.hpp
+@@ -0,0 +1,240 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++#pragma once
++
++#include <algorithm>
++#include <cerrno>
++#include <climits>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <dirent.h>
++#include <fcntl.h>
++#include <fstream>
++#include <linux/fs.h>
++#include <sstream>
++#include <string>
++#include <sys/ioctl.h>
++#include <sys/mount.h>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
++#include <unistd.h>
++#include <vector>
++
++#include "aera_image_flash_mounts.hpp"
++
++// Neo8: format the raw userdata partition although the old /data is still open.
++//
++// A terminal opened in /data, or the browser and other sandboxed apps, which
++// bind folders of /data in a mount namespace of their own, keep the old
++// filesystem and its "userdata" mapping alive after /data was detached here.
++// "dmctl delete" then fails, and make_f2fs stops with "In use by the system!".
++//
++// The official AERA trees run "dmsetup remove -f", which first replaces the
++// mapping's table with an error target. This kernel refuses that table for a
++// mapping with inline encryption (dm_table_construct_crypto_profile: "more
++// restrictive than the old table's"), so here it does no more than a delete.
++//
++// Instead the old filesystem is shut down, so that it never writes again, and
++// make_f2fs runs on a second, temporary mapping of the same partition. Device
++// mapper devices may share a partition that is closed to everything else.
++namespace aera {
++
++inline constexpr char kUserdataMapping[] = "/dev/block/mapper/userdata";
++inline constexpr char kFormatMapping[] = "/dev/block/mapper/neo8-format-data";
++
++// make_f2fs opens the device exclusively, which fails with EBUSY while a mount
++// or a mapping claims it. Every other error is left for make_f2fs to report.
++inline bool DeviceIsClaimed(const std::string& device) {
++  const int fd = open(device.c_str(), O_RDONLY | O_EXCL | O_CLOEXEC);
++  if (fd >= 0) {
++    close(fd);
++    return false;
++  }
++  return errno == EBUSY;
++}
++
++inline uint64_t DeviceSize(const std::string& device) {
++  uint64_t bytes = 0;
++  const int fd = open(device.c_str(), O_RDONLY | O_CLOEXEC);
++  if (fd < 0) return 0;
++  if (ioctl(fd, BLKGETSIZE64, &bytes) != 0) bytes = 0;
++  close(fd);
++  return bytes;
++}
++
++inline std::vector<std::string> DirectoryNames(const std::string& path) {
++  std::vector<std::string> names;
++  DIR* directory = opendir(path.c_str());
++  if (!directory) return names;
++  while (const dirent* entry = readdir(directory))
++    if (entry->d_name[0] != '.') names.emplace_back(entry->d_name);
++  closedir(directory);
++  return names;
++}
++
++inline std::string LinkText(const std::string& path) {
++  char target[PATH_MAX];
++  const ssize_t size = readlink(path.c_str(), target, sizeof(target));
++  return size > 0 ? std::string(target, static_cast<size_t>(size)) : std::string();
++}
++
++// /sdcard and other binds of the old /data can be left mounted here.
++inline void DetachMounts(dev_t device, const char* table = "/proc/self/mountinfo") {
++  std::ifstream input(table);
++  std::stringstream text;
++  text << input.rdbuf();
++  std::vector<FlashMount> mounts;
++  if (!ParseFlashMounts(text.str(), mounts)) return;
++  for (auto mount = mounts.rbegin(); mount != mounts.rend(); ++mount)
++    if (mount->device == device) umount2(mount->target.c_str(), MNT_DETACH);
++}
++
++// For the log: what keeps the filesystem on |device| open - a mount in another
++// namespace, a working directory, a mapped file or an open one.
++inline std::string DeviceUsers(dev_t device) {
++  char mount_field[32], map_field[32];
++  snprintf(mount_field, sizeof(mount_field), " %u:%u ", major(device), minor(device));
++  snprintf(map_field, sizeof(map_field), " %02x:%02x ", major(device), minor(device));
++  const auto contains = [](const std::string& path, const char* field) {
++    std::ifstream input(path);
++    std::stringstream text;
++    text << input.rdbuf();
++    return text.str().find(field) != std::string::npos;
++  };
++  const auto on_device = [device](const std::string& path) {
++    // DONT_SYNC: never wait for a FUSE or network filesystem that is gone.
++    struct statx status{};
++    return statx(AT_FDCWD, path.c_str(), AT_STATX_DONT_SYNC, 0, &status) == 0 &&
++        makedev(status.stx_dev_major, status.stx_dev_minor) == device;
++  };
++  std::string users;
++  if (contains("/proc/self/mountinfo", mount_field)) users = "a mount left in recovery";
++  const std::string own_namespace = LinkText("/proc/self/ns/mnt");
++  size_t count = 0;
++  for (const std::string& pid : DirectoryNames("/proc")) {
++    if (pid.find_first_not_of("0123456789") != std::string::npos) continue;
++    const std::string process = "/proc/" + pid;
++    std::string use;
++    if (LinkText(process + "/ns/mnt") != own_namespace &&
++        contains(process + "/mountinfo", mount_field)) use = "own mount";
++    else if (on_device(process + "/cwd")) use = "working directory";
++    else if (contains(process + "/maps", map_field)) use = "mapped file";
++    else {
++      for (const std::string& fd : DirectoryNames(process + "/fd")) {
++        if (!on_device(process + "/fd/" + fd)) continue;
++        use = "open file";
++        break;
++      }
++    }
++    if (use.empty()) continue;
++    if (!users.empty()) users += ", ";
++    if (++count > 8) {
++      users += "...";
++      break;
++    }
++    std::ifstream input(process + "/comm");
++    std::string name;
++    std::getline(input, name);
++    users += name + " (" + pid + ": " + use + ")";
++  }
++  return users.empty() ? "no process found" : users;
++}
++
++// Ends all writing of the F2FS on |mapping|. Mounting the device once more
++// reaches the live filesystem even when only other processes still use it.
++inline bool ShutDownF2fs(const char* mapping, std::string& error) {
++  char directory[] = "/tmp/neo8-old-data-XXXXXX";
++  if (!mkdtemp(directory)) {
++    error = strerror(errno);
++    return false;
++  }
++  bool stopped = false;
++  if (mount(mapping, directory, "f2fs", MS_NOATIME | MS_NODEV | MS_NOEXEC | MS_NOSUID, "") == 0) {
++    const int fd = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++    if (fd >= 0) {
++      // F2FS_IOC_SHUTDOWN: write pending data and stop, or else stop at once.
++      uint32_t full_sync = 0, no_sync = 2;
++      stopped = ioctl(fd, _IOR('X', 125, uint32_t), &full_sync) == 0 ||
++          ioctl(fd, _IOR('X', 125, uint32_t), &no_sync) == 0 ||
++          errno == EIO;  // Only a filesystem that is already stopped refuses both.
++    }
++    if (!stopped) error = strerror(errno);
++    if (fd >= 0) close(fd);
++    umount2(directory, MNT_DETACH);
++  } else {
++    error = strerror(errno);
++  }
++  rmdir(directory);
++  return stopped;
++}
++
++// Returns true when |device| (raw userdata) can be formatted. |device| changes to
++// the temporary mapping when the old one could not be removed; remove that with
++// FinishUserdataFormat. |run| executes a command and returns 0 on success.
++template <typename Log, typename Run>
++bool PrepareUserdataFormat(std::string& device, Log log, Run run) {
++  if (!DeviceIsClaimed(device)) return true;
++  std::string output;
++  if (DeviceSize(kFormatMapping)) {
++    // Left over from an earlier attempt.
++    run("dmctl delete neo8-format-data", output);
++    if (!DeviceIsClaimed(device)) return true;
++  }
++  struct stat partition{}, mapped{};
++  if (stat(device.c_str(), &partition) != 0 || stat(kUserdataMapping, &mapped) != 0 ||
++      partition.st_rdev == mapped.st_rdev) {
++    // Mounted directly, or the mapping is itself the device to format.
++    log(device + " is in use: " + DeviceUsers(partition.st_rdev));
++    return false;
++  }
++  DetachMounts(mapped.st_rdev);
++  const auto unmapped = [&] {
++    output.clear();
++    run("dmctl delete userdata", output);
++    return !DeviceIsClaimed(device);
++  };
++  // A program that is just closing needs a moment.
++  for (int attempt = 0; attempt < 4; ++attempt) {
++    usleep(500000);
++    if (unmapped()) return true;
++  }
++  log("the old /data is still open: " + DeviceUsers(mapped.st_rdev));
++  std::string error;
++  if (!ShutDownF2fs(kUserdataMapping, error)) {
++    log("cannot stop the old /data: " + error);
++    return false;
++  }
++  if (unmapped()) return true;
++
++  const uint64_t bytes = DeviceSize(device);
++  output.clear();
++  bool ready = false;
++  if (bytes >= 512 && run("dmctl create neo8-format-data linear 0 " + std::to_string(bytes / 512) +
++                          " " + device + " 0", output) == 0) {
++    // ueventd creates the device node a little later.
++    for (int attempt = 0; attempt < 50 && !ready; ++attempt) {
++      ready = DeviceSize(kFormatMapping) == bytes && !DeviceIsClaimed(kFormatMapping);
++      if (!ready) usleep(100000);
++    }
++  }
++  if (!ready) {
++    std::replace(output.begin(), output.end(), '\n', ' ');
++    log("cannot map " + device + " for formatting: " + output);
++    run("dmctl delete neo8-format-data", output);
++    return false;
++  }
++  device = kFormatMapping;
++  log("the old /data is stopped; formatting through " + device);
++  return true;
++}
++
++template <typename Run>
++void FinishUserdataFormat(const std::string& device, Run run) {
++  if (device != kFormatMapping) return;
++  std::string output;
++  for (int attempt = 0; attempt < 10 && run("dmctl delete neo8-format-data", output) != 0; ++attempt)
++    usleep(200000);
++}
++
++}  // namespace aera
+diff --git a/partition.cpp b/partition.cpp
+index 7b5a244..e52be46 100644
+--- a/partition.cpp
++++ b/partition.cpp
+@@ -59,6 +59,7 @@
+ #include "infomanager.hpp"
+ #include "set_metadata.h"
+ #include "aeraui/platform/aera_ui_host.hpp"
++#include "aera_userdata_format.hpp"
+ #include "adbbu/libtwadbbu.hpp"
+ #ifdef TW_INCLUDE_CRYPTO
+ 	#include "cryptfs.h"
+@@ -2885,7 +2886,33 @@ bool TWPartition::Wipe_F2FS() {
+ 	}
+ 	#endif
+ 
+-	if (TWFunc::Exec_Cmd(f2fs_command) == 0) {
++	#ifdef TW_USE_DMCTL
++	// Neo8: the delete above fails while something still uses the old /data, and
++	// make_f2fs would then stop with "In use by the system!".
++	std::string format_device = Actual_Block_Device;
++	const auto run_dmctl = [](const std::string& command, std::string& output) {
++		return TWFunc::Exec_Cmd(command, output, true);
++	};
++	if (Mount_Point == "/data") {
++		if (!aera::PrepareUserdataFormat(format_device,
++				[](const std::string& line) { LOGINFO("Neo8: %s\n", line.c_str()); }, run_dmctl)) {
++			LOGERR("Data is still in use and was not formatted. Restart recovery and format it again.\n");
++			gui_msg(Msg(msg::kError, "unable_to_wipe=Unable to wipe {1}.")(Display_Name));
++			return false;
++		}
++		if (format_device != Actual_Block_Device) {
++			gui_print_color("warning", "The old Data was still in use and has been stopped. Restart recovery before using Data again.\n");
++			for (size_t at = 0; (at = f2fs_command.find(Actual_Block_Device, at)) != std::string::npos; at += format_device.size())
++				f2fs_command.replace(at, Actual_Block_Device.size(), format_device);
++		}
++	}
++	#endif
++
++	const bool formatted = TWFunc::Exec_Cmd(f2fs_command) == 0;
++	#ifdef TW_USE_DMCTL
++	aera::FinishUserdataFormat(format_device, run_dmctl);
++	#endif
++	if (formatted) {
+ 		if (NeedPreserveFooter)
+ 			Wipe_Crypto_Key();
+ 		Recreate_AndSec_Folder();

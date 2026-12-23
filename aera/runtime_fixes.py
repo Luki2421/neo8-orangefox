@@ -14,6 +14,13 @@ PRIVATE_LIBS = 'system/lib64/neo8_strongbox'
 REFERENCE_LIB_DIRS = ('system/lib64', 'vendor/lib64/hw', 'vendor/lib64', 'vendor/odm/lib64')
 
 
+# minadbd owns the ADB FunctionFS endpoint during sideload; adbd started by this
+# rule would open the same endpoint. AERA's macan, lafa, infiniti and dodge trees
+# dropped it as well. The "none" step before sideload has already stopped adbd.
+SIDELOAD_ADBD = ('on property:sys.usb.config=sideload && property:sys.usb.configfs=1\n'
+                 '    start adbd\n\n')
+
+
 def init_sections(source):
     return re.split(r'(?=^(?:on |service |import ))', source, flags=re.M)
 
@@ -40,6 +47,9 @@ def fix_generic_usb(source):
 
 def device_usb(reference):
     source = reference['init.recovery.usb.rc']['data'].decode()
+    if source.count(SIDELOAD_ADBD) != 1:
+        raise ValueError('Unexpected reference ADB sideload rule')
+    source = source.replace(SIDELOAD_ADBD, '')
     result = []
     for block in init_sections(source):
         lines = block.splitlines()

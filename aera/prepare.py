@@ -102,6 +102,9 @@ def main():
                 'AERA_INCLUDE_OMAPI := true\nAERA_UI_ADAPTIVE_RESOLUTION := true\n'
                 'AERA_ENABLE_WLAN := 1\nWPA_SUPPLICANT_VERSION := VER_0_8_X\n'
                 'BOARD_WPA_SUPPLICANT_DRIVER := NL80211\n'
+                # recovery_a/_b exist here, as on AERA's macan, lafa, infiniti and dodge:
+                # offers "Keep AERA installed" (restores AERA after a ZIP replaced it).
+                'AERA_AB_DEVICE_WITH_RECOVERY_PARTITION := 1\n'
                 'AERA_DEFAULT_LANGUAGE := en\nAERA_EXTRA_LANGUAGES := true\nAERA_DEVICE_VERSION := Neo8-experimental\n')
     (device / 'vendorsetup.sh').write_text(
         'if [ "${AERA_BUILD_DEVICE:-}" = "RE6402L1" ]; then\n'
@@ -124,6 +127,7 @@ def main():
                              ('0012-neo8-reboot-safety.patch', recovery),
                              ('0013-neo8-unmap-after-super-rewrite.patch', recovery),
                              ('0014-neo8-format-data-stopped-services.patch', recovery),
+                             ('0015-neo8-format-data-in-use.patch', recovery),
                              ('0005-fastboot-manifest-owner.patch', root / 'hardware/interfaces'),
                              ('0006-fastboot-recovery-domain.patch', root / 'hardware/interfaces')]:
         run('git', 'apply', '--check', str(HERE / 'patches' / patch), cwd=directory)

@@ -37,7 +37,9 @@ PATCH_MARKERS = (b'Neo8: not restarting Wi-Fi after the partition operation',
                  # Patch 0013: Format Data after a ZIP that rewrote Super.
                  b'is no longer mapped; nothing to remove',
                  # Patch 0014: Format Data forgets the services it stopped.
-                 b'Stopped for Format Data until recovery restarts')
+                 b'Stopped for Format Data until recovery restarts',
+                 # Patch 0015: Format Data although something still uses /data.
+                 b'the old /data is stopped; formatting through ')
 
 
 def script_files():
@@ -188,6 +190,6 @@ def validate_reboot_safety_image(entries):
     recovery = entry('system/bin/recovery')['data']
     for marker in PATCH_MARKERS:
         if marker not in recovery:
-            raise ValueError('Recovery lacks patch 0012-0014: ' + marker.decode())
+            raise ValueError('Recovery lacks patch 0012-0015: ' + marker.decode())
     return {'before_reboot_hook': BEFORE_REBOOT, 'crypto_order': CRYPTO_RC,
             'wifi_restart_after_install': 'disabled'}
