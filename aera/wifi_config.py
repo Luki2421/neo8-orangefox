@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Connect AERA WLAN to the pinned Neo8 hardware loader, on demand only."""
 from pathlib import Path
+import hashlib
 import re
 import stat
 
@@ -16,7 +17,31 @@ FIRMWARE_DIRS = (
     '/tmp/aera-wifi/vendor/firmware/', '/tmp/aera-wifi/odm/firmware/',
     '/tmp/aera-wifi/odm/etc/wifi/',
 )
-BUILT_BINARIES = ('wpa_supplicant', 'wpa_cli', 'dhcptool')
+BUILT_BINARIES = ('wpa_supplicant', 'wpa_cli', 'dhcptool', 'neo8-wlan-mac')
+# neo8-wlan-mac answers the WLAN driver's MAC question to the modem, which is
+# offline in recovery; without an answer the driver waits 2 x 10 s per start.
+MAC_MODULE = 'neo8-wlan-mac'
+MAC_DIR = 'wlan-mac'
+MAC_PACKAGES = 'PRODUCT_PACKAGES += ' + MAC_MODULE
+MAC_MARKER = b'Neo8 WLAN MAC (uptime '
+# Unmodified files of https://github.com/linux-msm/qrtr at
+# 29e36ae164389580a0f8ea7a7fdb728140ae978d, as in AERA's infiniti tree (f7fca59).
+QRTR_SHA256 = {
+    'qrtr/LICENSE':
+        'e04f492e71bc5cfe131942eb127c7906d2627831ab910bb894402b476b5d7488',
+    'qrtr/include/libqrtr.h':
+        '32c6fd7e26eaa70086d4af6fa3011ec227e130659125f813ffc51ac833deca1f',
+    'qrtr/include/logging.h':
+        '2d5be650fa9881bddfbaa9c116f4454f10921b9db28ec34ea52b44f4932ff274',
+    'qrtr/include/ns.h':
+        '4c8045f90d3131bf21a78cce14f9cac21983bca7f31925b2640bdd8aee3712a7',
+    'qrtr/lib/logging.c':
+        'a40eb62226579806fd258f0ecd454892f986877f6c3d9acf6ace5c1de5c4f005',
+    'qrtr/lib/qmi.c':
+        'dc5e608ed83348a1536b93877596a8bf4a32498e2b740d18f0f7b3a4951cf04b',
+    'qrtr/lib/qrtr.c':
+        'e2aaa6829bb109c22f2b97c6eca8a1cbf6ff4d1c65d5283c83aa58bc89d91391',
+}
 
 
 def replace_once(source, old, new):
@@ -104,6 +129,46 @@ def expected_files(reference):
     return files
 
 
+def mac_module_files():
+    """Sources of the MAC helper; its host test stays out of the device tree."""
+    root = HERE / 'wifi/mac'
+    files = {p.relative_to(root).as_posix(): p.read_bytes()
+             for p in sorted(root.rglob('*')) if p.is_file() and p.name != 'mac_test.c'}
+    qrtr = {n: hashlib.sha256(d).hexdigest() for n, d in files.items() if n.startswith('qrtr/')}
+    if qrtr != QRTR_SHA256:
+        raise ValueError('The bundled QRTR library differs from linux-msm/qrtr')
+    if sorted(set(files) - set(qrtr)) != ['Android.bp', 'neo8_wlan_mac.c']:
+        raise ValueError('Unexpected files in the WLAN MAC helper')
+    return files
+
+
+def configure_mac_helper(device):
+    target = Path(device) / MAC_DIR
+    if target.exists():
+        raise ValueError(MAC_DIR + '/ already exists in the Neo8 device tree')
+    for name, data in mac_module_files().items():
+        path = target / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    mk = Path(device) / 'device.mk'
+    source = mk.read_text()
+    if MAC_MODULE in source:
+        raise ValueError(MAC_MODULE + ' is already listed in device.mk')
+    mk.write_text(source.rstrip('\n') + "\n\n# Answers the WLAN driver's MAC question without the modem\n"
+                  + MAC_PACKAGES + '\n')
+
+
+def validate_mac_helper(device):
+    device = Path(device)
+    expected = mac_module_files()
+    actual = {p.relative_to(device / MAC_DIR).as_posix(): p.read_bytes()
+              for p in (device / MAC_DIR).rglob('*') if p.is_file()}
+    if actual != expected:
+        raise ValueError('WLAN MAC helper sources differ from the checked ones')
+    if (device / 'device.mk').read_text().splitlines().count(MAC_PACKAGES) != 1:
+        raise ValueError('device.mk must list %s exactly once' % MAC_MODULE)
+
+
 def configure_wifi(device, reference):
     device = Path(device)
     files = expected_files(reference)
@@ -129,7 +194,8 @@ def configure_wifi(device, reference):
         '    $(DEVICE_PATH)/prebuilt/sbin/' + manifest + ':recovery/root/' + manifest,
         '$(DEVICE_PATH)/recovery.fstab:recovery/root/system/etc/recovery.fstab')
     mk.write_text(source)
-    return {'files': sorted(files), 'stock_mount_root': '/tmp/aera-wifi',
+    configure_mac_helper(device)
+    return {'files': sorted(files), 'mac_helper': MAC_MODULE, 'stock_mount_root': '/tmp/aera-wifi',
             'firmware_directories': list(FIRMWARE_DIRS)}
 
 
@@ -145,6 +211,9 @@ def validate_wifi_image(entries, reference):
         if (not entry or not stat.S_ISREG(entry['mode']) or not entry['mode'] & 0o111
                 or not entry['data'].startswith(b'\x7fELF')):
             raise ValueError('Missing executable Wi-Fi ELF: ' + path)
+    helper = entries['system/bin/' + MAC_MODULE]['data']
+    if MAC_MARKER not in helper or helper[4] != 2 or helper[18] != 0xb7:
+        raise ValueError('system/bin/%s is not the AArch64 MAC helper' % MAC_MODULE)
     for path in FIRMWARE_DIRS:
         if path.encode() not in entries['system/etc/ueventd.rc']['data']:
             raise ValueError('Missing Wi-Fi firmware search path: ' + path)
@@ -161,5 +230,6 @@ def validate_wifi_image(entries, reference):
         raise ValueError('Wi-Fi may only start on a UI request or after decryption')
     if not entries['system/bin/neo8-wifi-prewarm.sh']['mode'] & 0o111:
         raise ValueError('Non-executable Wi-Fi pre-warm script')
-    return {'wlan_backend': True, 'on_demand_service': True, 'prewarm_after_decrypt': 'opt-in (AERA/wifi-prewarm)',
+    return {'wlan_backend': True, 'on_demand_service': True, 'mac_helper': MAC_MODULE,
+            'prewarm_after_decrypt': 'opt-in (AERA/wifi-prewarm)',
             'stock_mount_root': '/tmp/aera-wifi'}

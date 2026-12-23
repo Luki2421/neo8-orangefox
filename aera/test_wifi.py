@@ -13,7 +13,10 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 from boot_ramdisk import read_recovery
 from secure_element_bundle import verified_reference
-from wifi_config import expected_files, make_loader, validate_wifi_image, FIRMWARE_DIRS, BUILT_BINARIES
+from wifi_config import (expected_files, make_loader, validate_wifi_image, validate_mac_helper,
+                         FIRMWARE_DIRS, BUILT_BINARIES, MAC_MARKER, MAC_MODULE)
+
+WIFI = Path(__file__).resolve().parent / 'wifi'
 
 
 def check_module_traversal(loader):
@@ -183,6 +186,58 @@ sleep() {{ echo "$1" >> {root}/sleeps; }}
     print(f'PASS: {len(cases)} Wi-Fi pre-warm scenarios')
 
 
+def check_mac_helper():
+    """Compile the real helper and check its replies and decisions on the host."""
+    wrapped = ('qrtr_open', 'qrtr_new_lookup', 'qrtr_new_server', 'qrtr_remove_server',
+               'qrtr_close', 'qrtr_poll', 'qrtr_sendto', 'recvfrom', 'getsockname', 'usleep')
+    with tempfile.TemporaryDirectory() as tmp:
+        program = Path(tmp) / 'mac_test'
+        subprocess.run(['cc', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror', '-Wno-sign-compare',
+                        '-Wno-missing-field-initializers', '-I', str(WIFI / 'mac/qrtr/include'),
+                        str(WIFI / 'mac/mac_test.c'),
+                        *(str(WIFI / 'mac/qrtr/lib' / n) for n in ('qrtr.c', 'qmi.c', 'logging.c')),
+                        *('-Wl,--wrap=' + name for name in wrapped), '-o', str(program)], check=True)
+        result = subprocess.run([str(program)], capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stderr
+        print(result.stdout.strip())
+
+
+def check_service_start():
+    """Run the real service script up to the loader with stand-in programs."""
+    source = (WIFI / 'neo8-wifi-service.sh').read_text()
+    # The helper must be up before the loader inserts the WLAN driver.
+    assert source.index('/system/bin/neo8-wlan-mac &') < source.index('/system/bin/neo8-wifi-loader.sh')
+    for label, helper, expect_helper in (
+            ('answering', '#!/bin/sh\ntouch "$TEST_ROOT/helper"\nexec sleep 3\n', True),
+            ('failing', '#!/bin/sh\ntouch "$TEST_ROOT/helper"\nexit 1\n', True),
+            ('missing', None, False)):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'bin').mkdir()
+            programs = {
+                'toybox': '#!/bin/sh\nshift 4\nexec "$@"\n',  # timeout -k 5 100 <command>
+                'sh': '#!/bin/sh\nexec /bin/sh "$@"\n',
+                # Fail on purpose: the script must stop here with status 1.
+                'neo8-wifi-loader.sh': 'n=0\nwhile [ "$EXPECT_HELPER" = 1 ] && [ ! -e "$TEST_ROOT/helper" ]; do\n'
+                                       '    n=$((n + 1)); [ "$n" -lt 50 ] || break; sleep 0.1\ndone\n'
+                                       'touch "$TEST_ROOT/loader"\nexit 9\n'}
+            if helper:
+                programs['neo8-wlan-mac'] = helper
+            for name, text in programs.items():
+                (root / 'bin' / name).write_text(text)
+                (root / 'bin' / name).chmod(0o755)
+            script = source.replace('export PATH=/system/bin:/sbin:/vendor/bin', '')
+            script = script.replace('/system/bin/', f'{root}/bin/').replace('/tmp/recovery', f'{root}/recovery')
+            script = script.replace('/tmp/neo8-wifi-service.log', f'{root}/log')
+            result = subprocess.run(['/bin/sh', '-c', script], timeout=20, env={
+                'PATH': '/usr/bin:/bin', 'TEST_ROOT': tmp, 'EXPECT_HELPER': '1' if expect_helper else '0'})
+            log = (root / 'log').read_text()
+            assert result.returncode == 1 and (root / 'loader').exists(), (label, log)
+            assert (root / 'helper').exists() == expect_helper, (label, log)
+            assert 'Neo8 Wi-Fi setup failed' in (root / 'recovery.log').read_text()
+    print('PASS: MAC helper starts before the loader and never blocks it (3 scenarios)')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--device', required=True, type=Path)
@@ -207,11 +262,16 @@ def main():
     check_library_environments(loader)
     check_hal_start_retry(loader)
     check_prewarm()
+    check_mac_helper()
+    check_service_start()
+    validate_mac_helper(args.device)
     fixture = {p: {'mode': 0o100755, 'data': data} for p, data in expected.items()}
     fixture['system/etc/ueventd.rc'] = {'mode': 0o100644, 'data': ' '.join(FIRMWARE_DIRS).encode()}
     fixture['system/bin/recovery'] = {'mode': 0o100755, 'data': b'WLAN: triggering supplicant bring-up'}
     for name in BUILT_BINARIES:
         fixture['system/bin/' + name] = {'mode': 0o100755, 'data': b'\x7fELFtest'}
+    mac_elf = b'\x7fELF\x02' + bytes(13) + b'\xb7\x00' + MAC_MARKER
+    fixture['system/bin/' + MAC_MODULE]['data'] = mac_elf
     validate_wifi_image(fixture, reference)
     cases = []
     for path in (*expected, *('system/bin/' + n for n in BUILT_BINARIES)):
@@ -224,6 +284,10 @@ def main():
     broken = deepcopy(fixture)
     broken['vendor/etc/init/duplicate.rc'] = {'mode': 0o100644, 'data': b'service wpa_supplicant /other\n'}
     cases.append(broken)
+    for data in (mac_elf.replace(MAC_MARKER, b'other'), mac_elf.replace(b'\xb7', b'\x3e')):
+        broken = deepcopy(fixture)
+        broken['system/bin/' + MAC_MODULE]['data'] = data
+        cases.append(broken)
     for broken in cases:
         try:
             validate_wifi_image(broken, reference)

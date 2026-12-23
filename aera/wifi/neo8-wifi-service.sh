@@ -7,6 +7,15 @@ exec >>/tmp/neo8-wifi-service.log 2>&1
 uptime_s() { cut -d' ' -f1 /proc/uptime; }
 echo "Starting Neo8 Wi-Fi (uptime $(uptime_s)s)"
 
+# The WLAN driver asks the modem for its MAC address and waits 2 x 10 s for an
+# answer; the modem does not run in recovery. This helper answers "not
+# provisioned" at once and the driver uses the same address as after the wait.
+# Best effort: without it the driver only waits as before. It ends with this
+# service, and a second copy leaves when one is already answering.
+if [ -x /system/bin/neo8-wlan-mac ]; then
+    /system/bin/neo8-wlan-mac &
+fi
+
 # Bound the complete loader, including synchronous calls to the vendor HAL.
 if ! /system/bin/toybox timeout -k 5 100 /system/bin/sh /system/bin/neo8-wifi-loader.sh; then
     echo "Neo8 Wi-Fi setup failed; see /tmp/neo8-wifi-loader.log" >>/tmp/recovery.log

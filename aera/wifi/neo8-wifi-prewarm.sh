@@ -3,9 +3,9 @@
 # so the firmware wait is over before the user opens Wi-Fi. Runs only after the
 # Secure Element, Weaver and KeyMint work for decryption has finished.
 # Opt in (off by default since 14.12.2026): create an empty file
-# AERA/wifi-prewarm in internal storage. Every start loads the WLAN driver,
-# which waits about 20 s for the modem's MAC service, and the GPU module; a
-# reboot during that start is the risky window the reboot hook has to cover.
+# AERA/wifi-prewarm in internal storage. Every start loads the WLAN driver and
+# the GPU module; a reboot during that start is the risky window the reboot
+# hook has to cover.
 export PATH=/system/bin:/sbin:/vendor/bin
 exec >>/tmp/neo8-wifi-service.log 2>&1
 MEDIA=/data/media/0
